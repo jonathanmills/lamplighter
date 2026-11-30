@@ -4,6 +4,8 @@
 
 Lamplighter is a fork of the [Robinhood Policy Engine](https://github.com/cea-hpc/robinhood) by CEA. As a firm project goal, out of respect for Robinhood and to make trying Lamplighter safe, **a site running Robinhood can move to Lamplighter, or back, without converting anything.**
 
+**Who the promise covers.** It is a qualified promise, for the sites Lamplighter is built for: **Robinhood 3.2.0 with a MySQL or MariaDB database.** Such a site can run Lamplighter on the same terms (the same database, configuration and data). Other installations are outside it, in particular Robinhood with SQLite, which Lamplighter does not support (it does not scale to the target sites; such a site first moves its database to MariaDB), and Robinhood versions other than 3.2.0.
+
 ## 1. The database: unchanged
 
 - **No changes to Robinhood's database schema or its data structures.** Lamplighter uses Robinhood 3.2's tables, columns, triggers, stored functions and `VARS` entries exactly as they are.

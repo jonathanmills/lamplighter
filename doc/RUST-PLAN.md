@@ -91,10 +91,13 @@ site), and a review by the maintainer of anything that deletes data.
   the C list manager (about 15 functions). Connections, sockets, TLS and
   error messages are then identical, and no client crate is vendored.
   Like libc and GLib, it is a system library, not engine code.
-- **Lamplighter requires MariaDB** (decided 2026-11-30). SQLite is not
-  supported: it does not scale to the target sites, and configure already
-  builds only the MySQL/MariaDB backend (Robinhood had deprecated SQLite).
-  The Rust list manager implements MariaDB only.
+- **Lamplighter requires a MySQL or MariaDB database** (decided
+  2026-11-30; MariaDB is what the target sites run and what Lamplighter is
+  tested on). SQLite is not supported: it does not scale to the target
+  sites, and configure already builds only the MySQL/MariaDB backend
+  (Robinhood had deprecated SQLite). The Rust list manager has no SQLite
+  code. The compatibility promise is scoped the same way
+  (doc/COMPATIBILITY.md).
 - Stage 2b is done in two steps: 2b.1 the list manager layer `lux-du`
   needs (connection, schema and filesystem checks, variables, report
   queries, entry reads, the directory walk), 2b.2 `lux-du` itself. The
