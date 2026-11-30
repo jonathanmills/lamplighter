@@ -161,6 +161,15 @@ listed here:
   **Decided 2026-11-30 (maintainer): fail closed.** A rule must never act
   on an unidentified user's files, so loading the configuration stops; this
   holds for policy scopes, fileclasses and rules alike.
+  **Decided 2026-11-30 (maintainer), for stage 2b on: read-only tools
+  warn.** The loader takes a strict or lenient mode, chosen by each tool
+  in code, never by configuration. Tools that never act on files
+  (`lux-du`, `lux-find`, `lamplighter-report`) load leniently: the
+  condition is marked unresolved (never given a guessed id), a warning on
+  stderr names the user or group and the rule or fileclass it disables,
+  and the tool stops with a clear error only if it ever has to evaluate
+  that condition. The daemon and everything that runs policy actions stay
+  strict, with no way to change that.
 - **A fileclass named in a `Filesets` section before its own block** (`Filesets { FileClass a { definition { b } } FileClass b { ... } }`):
   C has already allocated b's slot without initialising it, and compares
   its name with memory left by malloc. The reference build never matches,
