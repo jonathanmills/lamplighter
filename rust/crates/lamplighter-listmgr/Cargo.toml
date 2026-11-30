@@ -1,0 +1,19 @@
+[package]
+name = "lamplighter-listmgr"
+description = "Lamplighter's list manager in Rust: the database layer of the read-only tools, on libmariadb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Mirror configure's choices (see ../../Makefile.am); default: POSIX build.
+lustre = ["lamplighter-config/lustre"]
+fid = ["lamplighter-config/fid"]
+changelogs = ["lamplighter-config/changelogs"]
+
+[dependencies]
+libc.workspace = true
+lamplighter-config = { path = "../lamplighter-config" }

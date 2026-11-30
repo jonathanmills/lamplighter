@@ -24,6 +24,13 @@ pub const BUILD_DATE: &str = match option_env!("LAMPLIGHTER_BUILD_DATE") {
     None => "unknown",
 };
 /// `PACKAGE_BUGREPORT` (configure.ac).
+/// SYSCONFDIR (configure's sysconfdir): configurations are in
+/// SYSCONFDIR/lamplighter.d
+pub const SYSCONFDIR: &str = match option_env!("LAMPLIGHTER_SYSCONFDIR") {
+    Some(v) => v,
+    None => "/etc",
+};
+
 pub const BUGREPORT: &str = "https://github.com/jonathanmills/lamplighter/issues";
 /// `LUSTRE_VERSION`, when configure found one (make passes "" otherwise).
 pub fn lustre_version() -> Option<&'static str> {

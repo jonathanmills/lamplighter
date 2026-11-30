@@ -22,12 +22,26 @@
 //! compare it with the C parser on every test configuration and on
 //! randomly mutated ones.
 
+pub mod access;
+pub mod attrs;
+pub mod boolexpr;
+pub mod cvt;
+pub mod helpers;
 mod lexer;
+pub mod load;
+pub mod logs;
+pub mod modules;
 mod parser;
+pub mod policies;
+pub mod smcfg;
+pub mod smi;
 mod tables;
 pub mod tree;
 
 pub use tree::{c_print, dump, BoolExpr, Item, Op, SetExpr};
+
+/// A C string's bytes: up to the first NUL.
+pub use lexer::cstr;
 
 /// Why a configuration could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]

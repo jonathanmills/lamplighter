@@ -17,6 +17,7 @@ if RUST
 DATE = `date --utc --date @$${SOURCE_DATE_EPOCH:-$$(date +%s)} '+%F %T'`
 CARGO_ENV = LAMPLIGHTER_VERSION="$(PACKAGE_VERSION)" LAMPLIGHTER_RELEASE="$(RELEASE)" \
 	LAMPLIGHTER_BUILD_DATE="$(DATE)" LAMPLIGHTER_LUSTRE_VERSION="$(LVERSION)" \
+	LAMPLIGHTER_SYSCONFDIR="$(sysconfdir)" LAMPLIGHTER_PKGLIBDIR="$(pkglibdir)" \
 	CARGO_TARGET_DIR="$(abs_builddir)/target"
 # Offline when building from a tarball with vendored crates. RUST_FEATURES
 # comes from configure (Lustre, FID and changelog support).
@@ -29,6 +30,18 @@ all-local:
 check-local:
 	+cd "$(srcdir)" && $(CARGO_ENV) "$(CARGO)" test $(CARGO_FLAGS) --workspace
 	cd "$(srcdir)" && python3 tools/check_licences.py Cargo.toml
+
+# The Rust tools that replace C ones (doc/RUST-PLAN.md): lux-du
+RUST_BIN = lux-du
+
+install-exec-local:
+	$(MKDIR_P) "$(DESTDIR)$(bindir)"
+	for b in $(RUST_BIN); do \
+		$(INSTALL_PROGRAM) "$(abs_builddir)/target/release/$$b" "$(DESTDIR)$(bindir)/$$b" || exit 1; \
+	done
+
+uninstall-local:
+	for b in $(RUST_BIN); do rm -f "$(DESTDIR)$(bindir)/$$b"; done
 
 clean-local:
 	-rm -rf target

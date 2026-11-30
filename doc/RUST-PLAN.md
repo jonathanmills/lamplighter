@@ -47,8 +47,9 @@ come from redesign that Rust makes less risky.
 | Stage | Branch | What | Risk | Status |
 |---|---|---|---|---|
 | 0 | `rust/0-foundations` | Cargo workspace, build and RPM integration (vendored crates), crate licence check, the side-by-side test harness (C reference from `v1.0.0`) | none: no shipped behaviour changes | done (merged) |
-| 1 | `rust/1-config` | The configuration parser (Robinhood syntax), proven against every test configuration and template, then fuzzed | reads text only | done: see below |
-| 2 | `rust/2-lux-du` | `lux-du` in Rust, replacing the C binary | reads the database only | |
+| 1 | `rust/1-config` | The configuration parser (Robinhood syntax), proven against every test configuration and template, then fuzzed | reads text only | done (merged); see below |
+| 2a | `rust/2-lux-du` | The configuration-loading layer every tool loads (General, Log, ListManager, update parameters, fileclasses and policy definitions, status managers), proven identical to C | reads text only | done (on the branch) |
+| 2b | `rust/2-lux-du` | `lux-du` in Rust on that layer, replacing the C binary in both packages | reads the database only | done (on the branch): the Rust `lux-du` replaces the C one |
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | |
 | 4 | | `lamplighter-report` | reads the database only | |
 | 5+ | | The changelog reader, then the scanner and the pipeline | writes the database | |
@@ -58,6 +59,50 @@ come from redesign that Rust makes less risky.
 
 Stages 5 and later need a real Lustre test system (not a production
 site), and a review by the maintainer of anything that deletes data.
+
+**Decided 2026-11-28 for stage 2:**
+- `lux-du` turned out to load and validate the whole common
+  configuration layer, as every C tool does. That layer is ported first
+  (2a), once, for every later tool.
+- **The Rust `lux-du` ships in both packages.** Its Lustre-specific parts
+  (FID arguments through liblustreapi, Lustre filesystem keys) mirror
+  the C code but **are tested only on POSIX until a Lustre system is
+  available**. Release notes must say so.
+
+**Decided 2026-11-28 for stage 2a (status managers):**
+- **The Rust tools know the engine modules from built-in tables.** Each C
+  module's status manager (name, flags, statuses, attributes, implemented
+  actions) and action names are translated into Rust; the Rust tools never
+  dlopen `librbh_mod_*.so` or run C code. They still look for each module
+  file where the dynamic loader would, so a module that is not installed
+  fails with C's messages. A third-party module that the C daemon could
+  load is reported as unsupported by the Rust tools.
+- Stage 2a is done in four steps: 2a.1 the configuration access layer,
+  2a.2 the General, Log, update and ListManager modules, 2a.3 the module
+  tables, boolean expressions and policy definitions, 2a.4 fileclasses,
+  policy rules and the status managers' own configuration blocks. The
+  order is forced by the C code: fileclass expressions can name status
+  manager attributes (`lhsm.status`), and status managers are created by
+  the policy definitions.
+
+**Decided 2026-11-30 for stage 2b on (database access):**
+- **The Rust tools use libmariadb (MariaDB Connector/C) through a small
+  hand-written binding**, the same system library and the same calls as
+  the C list manager (about 15 functions). Connections, sockets, TLS and
+  error messages are then identical, and no client crate is vendored.
+  Like libc and GLib, it is a system library, not engine code.
+- **Lamplighter requires a MySQL or MariaDB database** (decided
+  2026-11-30; MariaDB is what the target sites run and what Lamplighter is
+  tested on). SQLite is not supported: it does not scale to the target
+  sites, and configure already builds only the MySQL/MariaDB backend
+  (Robinhood had deprecated SQLite). The Rust list manager has no SQLite
+  code. The compatibility promise is scoped the same way
+  (doc/COMPATIBILITY.md).
+- Stage 2b is done in two steps: 2b.1 the list manager layer `lux-du`
+  needs (connection, schema and filesystem checks, variables, report
+  queries, entry reads, the directory walk), 2b.2 `lux-du` itself. The
+  side-by-side tests also compare the SQL each side sends, logged by a
+  preload shim on libmariadb's query function.
 
 ## Stage 1: how the parser was made identical
 
@@ -98,4 +143,75 @@ The evidence (`devenv.sh rust-test`):
 
 Stage 1 replaces no binary: the parser is a library, used from stage 2
 by the Rust tools.
+
+## Stage 2a: C behaviour kept on purpose
+
+Behaviour that looks wrong but is defined, so the Rust code keeps it:
+- **A fileclass that names itself** (`FileClass a { definition { a } }`)
+  is accepted and matches nothing: C copies its own still-empty definition
+  (a constant false).
+- **`modeguard_config` masks**: an invalid octal value (`set_mask = "77x"`)
+  is reported, but the digits read before the error are kept (077).
+- **Within one rule**, a fileclass can be named twice as a target; only
+  other rules are checked.
+- **Two status managers without attributes** (two `basic` or `modeguard`
+  policies, with no instance holding attributes before them): the second
+  one fails with `Could not load status manager '...'`. C grows its
+  attribute array with `realloc(ptr, 0)`, which glibc defines as freeing
+  it and returning NULL. Found by the fuzzer.
+- **Names longer than 127 bytes** (fileclasses, rules) are cut to 127 for
+  storage but compared in full, so such duplicates are not detected.
+
+## Stage 2b: C behaviour kept on purpose
+
+- **The read-only tools write two variables.** Before its queries,
+  `lux-du` checks (CheckLastFS) that the filesystem path and root id
+  recorded in `VARS` are this configuration's, and records them when they
+  are missing. That is metadata about the filesystem, never entry data,
+  and it is what the C tools do.
+- **The report-only schema checks change nothing.** ListMgr_Init in
+  report-only mode only warns about what `lamplighter --alter-db` would
+  change; the Rust list manager has no code that alters the schema.
+- **An `ENUM` column's values are not compared.** The C type check
+  truncates both types to `enu` (`drop_parenthesis_for` skips 3
+  characters for any pattern), so a status column with other values passes.
+- **Lustre builds** also check the `STRIPE_INFO` and `STRIPE_ITEMS` tables;
+  those checks come with the Lustre build of the Rust tools.
+
+## Stage 2a: undefined behaviour in the C code
+
+Making the Rust loader identical means pinning down what the C code does
+where its behaviour is undefined. Where the reference build shows one
+stable result, the Rust code reproduces it; where it cannot be
+reproduced, the Rust code does what the C code intends, and the case is
+listed here:
+- **Status manager attributes in conditions** (`last_check > 1d`): C reads
+  the condition's flags past the end of `criteria_descr[]`. The reference
+  build reads 0, and the Rust code uses 0.
+- **Unknown user or group names with `uid_gid_as_numbers`**: C does not
+  check getpwnam_r's "not found" result and uses an uninitialised uid or
+  gid (whatever was on the stack). The Rust code fails, as C intends:
+  `couldn't resolve uid for user '...'`. There is no comparison case for it,
+  and the fuzzer counts such mutants as this known divergence.
+  **Decided 2026-11-30 (maintainer): fail closed.** A rule must never act
+  on an unidentified user's files, so loading the configuration stops; this
+  holds for policy scopes, fileclasses and rules alike.
+  **Decided 2026-11-30 (maintainer), for stage 2b on: read-only tools
+  warn.** The loader takes a strict or lenient mode, chosen by each tool
+  in code, never by configuration. Tools that never act on files
+  (`lux-du`, `lux-find`, `lamplighter-report`) load leniently: the
+  condition is marked unresolved (never given a guessed id), a warning on
+  stderr names the user or group and the rule or fileclass it disables,
+  and the tool stops with a clear error only if it ever has to evaluate
+  that condition. The daemon and everything that runs policy actions stay
+  strict, with no way to change that.
+- **A fileclass named in a `Filesets` section before its own block** (`Filesets { FileClass a { definition { b } } FileClass b { ... } }`):
+  C has already allocated b's slot without initialising it, and compares
+  its name with memory left by malloc. The reference build never matches,
+  so the Rust code reports `FileClass 'b' is undefined`, as for any name
+  not defined yet.
+- **Buffer overflows on hostile input** (a module name prefix of 128 bytes
+  or more in `<module>.<action>`; a `tree`/`path` condition whose `?`
+  wildcards grow it past 1023 or 4095 bytes): C overwrites its stack. The
+  Rust code handles them as ordinary values.
 

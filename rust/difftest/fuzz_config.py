@@ -18,6 +18,7 @@ Usage: fuzz_config.py --cdump C --rdump RUST [--iterations N] [--seed S] CORPUS.
 """
 
 import argparse
+import re
 import glob
 import os
 import random
@@ -30,10 +31,52 @@ TOKENS = [b"{", b"}", b"(", b")", b";", b",", b"=", b"==", b"!=", b"<>", b">", b
           b" and ", b" or ", b" not ", b" union ", b" inter ", b" AND ", b"Not", b"\"", b"'", b"\\",
           b"#", b"//", b"%include ", b"%include \"", b"\n", b"\\\n", b"$", b"$LL_TEST_VAR",
           b"$LL_TEST_UNDEFINED", b"x", b"10GB", b"/a/b", b"name", b" ", b"\t", b"\r", b"\f",
-          b"\x00", b"\xff", b"\xe9", b"block id { ", b"a == 1", b"k = v;", b"f(x)", b"(a, b)"]
+          b"\x00", b"\xff", b"\xe9", b"block id { ", b"a == 1", b"k = v;", b"f(x)", b"(a, b)",
+          # policies (stage 2a.3)
+          b"define_policy p { scope = all; status_manager = none; default_action = none; default_lru_sort_attr = none; }\n",
+          b"scope { size > 1 }", b" status == ok", b" p.status != failed", b" last_check > 1d", b" output == x",
+          b" xattr.user.a == b", b" tree == \"/a/**/b\"", b" owner == root", b" rm_time > 1", b" type == file",
+          b"status_manager = basic;", b"status_manager = checker;", b"status_manager = alerter;", b"**", b"?",
+          # fileclasses and rules (stage 2a.4)
+          b"FileClass f { definition { size > 1 } }\n", b"Filesets { FileClass g { definition { f } } }\n",
+          b" union ", b" inter ", b"target_fileclass = f;", b"ignore_fileclass = f;", b"rule default { condition = true; }",
+          b"ignore { size > 1 }", b"purge_action_params { a = \"{path}\"; }", b"action_params { k = v; }",
+          b"condition = true;", b"report = no;", b"action = common.log;",
+          b"modeguard_config { set_mask = \"2770\"; }\n"]
+
+
+VALUES = [b"0", b"1", b"-1", b"+5", b" 7", b"12abc", b"99999999999", b"-99999999999", b"4294967296",
+          b"18446744073709551615", b"18446744073709551616", b"1.5", b"1e3", b"0x10", b"10%", b"50 %",
+          b"yes", b"No", b"TRUE", b"off", b"maybe", b"", b"''", b'""', b"10s", b"5min", b"2h", b"3d", b"1w",
+          b"1y", b"-2s", b"10 parsecs", b"10GB", b"3k", b"1Q", b"7EB", b"/abs/path", b"/abs/path/", b"rel/path",
+          b"/wild*", b"a@b", b"@b", b"a@", b"stderr", b"syslog", b"local3.warn", b"user.none", b"mark",
+          b"fsname", b"devid", b"fsid", b"uuid", b"autocommit", b"transaction", b"periodic", b"periodic(10)",
+          b"periodic(0)", b"periodic(1,2)", b"on_event_periodic(1s, 5min)", b"never", b"on_event", b"CRIT",
+          b"full", b"loud", b"x" * 300, b"y" * 1100, b"$LL_TEST_VAR", b"$LL_TEST_UNDEFINED", b"a (1, 2)",
+          # policies (stage 2a.3)
+          b"none", b"basic", b"checker", b"alerter", b"modeguard", b"common", b"test", b"lhsm", b"backup",
+          b"BASIC", b"foo", b"basic(removed)", b"basic(archive)", b"lhsm(archive)", b"common.unlink",
+          b"common.log", b"COMMON.unlink", b"common.nothing", b"alerter.alert", b"modeguard.enforce_mode",
+          b"nomod", b'cmd("/bin/true {path}")', b'cmd("rbh-find {fullpath} {name}")', b'cmd("a \\"b")', b'cmd("")',
+          b"cmd", b'cmd("{}")', b"last_access", b"last_mod", b"size", b"size(desc)", b"size(up)", b"rm_time",
+          b"creation", b"last_check", b"last_alert", b"output", b"p.last_check", b"ok", b"failed", b"all",
+          b"all(1)", b"f", b"F", b"default", b"true", b"\"{name}\"", b"\"{}\"", b"\"2770\"", b"\"77x\"", b"0007"]
+
+
+def mutate_value(rng: random.Random, data: bytes) -> bytes:
+    """Replace one parameter value: syntax stays valid, semantics change."""
+    spots = [m for m in re.finditer(rb"=\s*([^;{}\n]*);", data)]
+    if not spots:
+        return data
+    m = rng.choice(spots)
+    return data[:m.start(1)] + rng.choice(VALUES) + data[m.end(1):]
 
 
 def mutate(rng: random.Random, data: bytes, corpus: list[bytes]) -> bytes:
+    if rng.random() < 0.5:
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            data = mutate_value(rng, data)
+        return data
     b = bytearray(data)
     for _ in range(rng.choice([1, 1, 1, 1, 2, 3, 6])):   # mostly light: more mutants still parse
         op = rng.random()
@@ -71,18 +114,31 @@ def deep(rng: random.Random) -> bytes:
     return b"a " + b"b { " * n + b"x = 1;" + b"}" * n + b"\n"
 
 
+# log lines carry the time and process ID, different in any two runs
+LOG_PREFIX = re.compile(rb"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] ", re.M)
+
+
 def run(cmd: list[str]) -> tuple[int, bytes, bytes]:
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=20)
-        return p.returncode, p.stdout, p.stderr
+        return p.returncode, p.stdout, LOG_PREFIX.sub(b"<log> ", p.stderr)
     except subprocess.TimeoutExpired:
         return -999, b"TIMEOUT", b""
+
+
+def known_divergence(c: tuple[int, bytes, bytes], r: tuple[int, bytes, bytes]) -> bool:
+    """A documented difference (doc/RUST-PLAN.md, "undefined behaviour"):
+    an unknown user or group name with uid_gid_as_numbers, which C turns
+    into an uninitialised id while Rust fails as C intends."""
+    msgs = (b"couldn't resolve uid for user '", b"couldn't resolve gid for group '")
+    return c[0] == 0 and r[0] == 1 and any(m in r[2] for m in msgs) and not any(m in c[2] for m in msgs)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cdump", required=True)
     ap.add_argument("--rdump", required=True)
+    ap.add_argument("--args", default="", help="arguments before the file (e.g. a module list)")
     ap.add_argument("--iterations", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--save", default="/build/fuzz-failures")
@@ -93,6 +149,7 @@ def main() -> int:
     corpus = [Path(f).read_bytes() for f in files]
     rng = random.Random(a.seed)
     failures = 0
+    known = 0
     outcomes = {"ok": 0, "error": 0, "other": 0}
     others: dict = {}
     # mutants live next to the corpus' include files, so relative %include
@@ -102,13 +159,16 @@ def main() -> int:
         for i in range(a.iterations):
             data = deep(rng) if i % 200 == 199 else mutate(rng, rng.choice(corpus), corpus)
             Path(path).write_bytes(data)
-            c, r = run([a.cdump, path]), run([a.rdump, path])
+            pre = a.args.split() if a.args else []
+            c, r = run([a.cdump, *pre, path]), run([a.rdump, *pre, path])
             kind = "ok" if c[0] == 0 else "error" if c[0] == 1 else "other"
             outcomes[kind] += 1
             if kind == "other":
                 others.setdefault((c[0], c[2][:60]), 0)
                 others[(c[0], c[2][:60])] += 1
-            if c != r:
+            if c != r and known_divergence(c, r):
+                known += 1
+            elif c != r:
                 failures += 1
                 os.makedirs(a.save, exist_ok=True)
                 base = os.path.join(a.save, f"seed{a.seed}-{i}")
@@ -120,6 +180,8 @@ def main() -> int:
                     break
     print(f"fuzz: {a.iterations if failures < a.max_failures else i + 1} mutants, {failures} different "
           f"(C outcomes: {outcomes['ok']} parsed, {outcomes['error']} errors, {outcomes['other']} other)")
+    if known:
+        print(f"      known divergence x{known}: unknown user or group with uid_gid_as_numbers (doc/RUST-PLAN.md)")
     for (rc, err), n in sorted(others.items(), key=lambda kv: -kv[1]):
         print(f"      other outcome x{n}: exit {rc}, stderr {err!r}")
     if any(rc == -999 for rc, _ in others):

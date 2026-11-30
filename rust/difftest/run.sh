@@ -25,6 +25,27 @@ mkdir -p /build/difftest-c
 gcc -O1 -Wall -I"$ref/src/include" -I"$ref/src/cfg_parsing" $(pkg-config --cflags glib-2.0) \
     -o /build/difftest-c/cfgdump "$here/c/cfgdump.c" \
     "$ref/src/cfg_parsing/.libs/libconfigparsing.a" $(pkg-config --libs glib-2.0)
+# The C cfgload: the reference configuration modules, linked as the tools are
+# (jemalloc too: the engine modules it dlopens need it loaded at start)
+r=$ref/src
+gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/include" -I"$r/list_mgr" \
+    -I"$r/cfg_parsing" -DPOLICY_LOADER_C="\"$r/policies/policy_loader.c\"" $(pkg-config --cflags glib-2.0) \
+    -o /build/difftest-c/cfgload "$here/c/cfgload.c" \
+    -Wl,--start-group "$r/cfg_parsing/.libs/librbhcfg.a" "$r/fs_scan/.libs/libfsscan.a" \
+    "$r/entry_processor/.libs/libentryproc.a" "$r/policies/.libs/libpolicies.a" \
+    "$r/robinhood/.libs/librbhhelpers.a" "$r/list_mgr/.libs/liblistmgr.a" "$r/common/.libs/libcommontools.a" \
+    "$r/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+    $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -lmariadb -lz -lpthread -ldl -lm -ljemalloc
+# Stage 2b: dbtest (configuration, connection, queries through the
+# reference list manager) and the SQL-logging shim on libmariadb
+gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/include" -I"$r/list_mgr" \
+    -I"$r/cfg_parsing" $(pkg-config --cflags glib-2.0) -o /build/difftest-c/dbtest "$here/c/dbtest.c" \
+    -Wl,--start-group "$r/cfg_parsing/.libs/librbhcfg.a" "$r/fs_scan/.libs/libfsscan.a" \
+    "$r/entry_processor/.libs/libentryproc.a" "$r/policies/.libs/libpolicies.a" \
+    "$r/robinhood/.libs/librbhhelpers.a" "$r/list_mgr/.libs/liblistmgr.a" "$r/common/.libs/libcommontools.a" \
+    "$r/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+    $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -lmariadb -lz -lpthread -ldl -lm -ljemalloc
+gcc -O1 -Wall -shared -fPIC -o /build/difftest-c/sqllog.so "$here/c/sqllog.c" -ldl
 
 # Environment variables some configuration cases refer to ($VAR values and
 # %include "$VAR"); both sides see the same environment.
@@ -41,7 +62,7 @@ echo "building the Rust candidates ($version-$release)"
  LAMPLIGHTER_VERSION="$version" LAMPLIGHTER_RELEASE="$release" \
  LAMPLIGHTER_BUILD_DATE="$(date --utc --date "@$SOURCE_DATE_EPOCH" '+%F %T')" \
  LAMPLIGHTER_LUSTRE_VERSION="" CARGO_TARGET_DIR="$target" \
- cargo build -q --release --locked --workspace --examples)
+ cargo build -q --release --locked --workspace --bins --examples)
 
 src=$(cd "$here/../.." && pwd)
 # Stage 1: the Rust parser's tables must be Bison's for the committed grammar
@@ -56,3 +77,19 @@ python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release
     --cdump /build/difftest-c/cfgdump --rdump "$target/release/examples/cfgdump" \
     --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
     "$here/config-cases/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
+
+# Stage 2a: the same for the configuration modules (values mutated too)
+(cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
+    --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr \
+    --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
+    "$here/config-cases/modules/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
+
+# Stages 2a.3 and 2a.4: the policies and status managers modules, on the
+# test suite's configurations too (with the test suite's tmpfs policies)
+(cd "$here/config-cases/inc" && \
+ RBH_TEST_POLICIES=/build/difftest-env/policies-tmpfs.inc RH_ROOT=/tmp/mnt.rbh FS_TYPE=ext4 RH_DB=robinhood_test \
+ RBH_TEST_LAST_ACCESS_ONLY_ATIME=no RBH_NUM_UIDGID=no LD_LIBRARY_PATH="$ref/src/modules/.libs" \
+ python3.12 "$here/fuzz_config.py" \
+    --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr,policies,smi \
+    --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
+    "$here/config-cases/defs/*.conf" "$here/config-cases/policies/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")

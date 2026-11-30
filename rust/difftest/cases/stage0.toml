@@ -3,9 +3,10 @@
 #
 # Stage 0 (doc/RUST-PLAN.md): the harness itself.
 # - The Rust --version banner must equal the C one, byte for byte.
-# - The current C tools must equal the v1.0.0 C tools on real queries:
-#   this proves the harness drives the database tools, and that master's
-#   C code has not drifted from the reference.
+# - The current build's tools must equal the v1.0.0 C tools on real
+#   queries: this proves the harness drives the database tools, and that
+#   master has not drifted from the reference. The current lux-du is the
+#   Rust one (stage 2).
 
 [[case]]
 name = "banner: Rust version_banner = C lux-du --version"
@@ -16,17 +17,17 @@ stderr = true
 [[case]]
 name = "self-check: lux-du /data"
 reference = ["{ref}/src/robinhood/lux-du", "-f", "{conf}", "/data"]
-candidate = ["{cur}/src/robinhood/lux-du", "-f", "{conf}", "/data"]
+candidate = ["{cur}/rust/target/release/lux-du", "-f", "{conf}", "/data"]
 
 [[case]]
 name = "self-check: lux-du -d (details) per project"
 reference = ["{ref}/src/robinhood/lux-du", "-f", "{conf}", "-d", "/data/projects/proj-genomics", "/data/projects/proj-climate", "/data/home"]
-candidate = ["{cur}/src/robinhood/lux-du", "-f", "{conf}", "-d", "/data/projects/proj-genomics", "/data/projects/proj-climate", "/data/home"]
+candidate = ["{cur}/rust/target/release/lux-du", "-f", "{conf}", "-d", "/data/projects/proj-genomics", "/data/projects/proj-climate", "/data/home"]
 
 [[case]]
 name = "self-check: lux-du -c -u alice -H"
 reference = ["{ref}/src/robinhood/lux-du", "-f", "{conf}", "-c", "-u", "alice", "-H", "/data"]
-candidate = ["{cur}/src/robinhood/lux-du", "-f", "{conf}", "-c", "-u", "alice", "-H", "/data"]
+candidate = ["{cur}/rust/target/release/lux-du", "-f", "{conf}", "-c", "-u", "alice", "-H", "/data"]
 
 [[case]]
 name = "self-check: lux-find -size +10G"

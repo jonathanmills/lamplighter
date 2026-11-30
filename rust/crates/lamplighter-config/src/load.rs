@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: CECILL-C
+// Copyright (C) 2026 Jonathan Mills
+// Translated from Robinhood's src/cfg_parsing/rbh_cfg.c
+// (Copyright (C) CEA/DAM, CeCILL-C).
+
+//! rbh_cfg_load(): parse the file, then load each module in order (its
+//! defaults, its reader, then apply it). A reader's error stops loading
+//! with "Error <rc> reading <module> configuration:\n<message>". The Log
+//! module, once applied, changes how later warnings are displayed.
+
+use crate::access::Config;
+use crate::cat;
+use crate::helpers::CfgError;
+use crate::logs::LogState;
+use crate::modules::{self, GlobalConfig, LmgrConfig, LogConfig, UpdtParams};
+use crate::policies::{self, Policies};
+use crate::smi::Registry;
+
+/// The settings the modules produced (the C code's globals).
+#[derive(Default)]
+pub struct Loaded {
+    pub global: Option<GlobalConfig>,
+    pub log: Option<LogConfig>,
+    pub updt: Option<UpdtParams>,
+    pub lmgr: Option<LmgrConfig>,
+    /// the policy definitions only (stage 2a.3: "defs")
+    pub defs: Option<Policies>,
+    /// the whole policies module (stage 2a.4)
+    pub policies: Option<Policies>,
+    /// the status managers' configurations (stage 2a.4)
+    pub smi: Option<Vec<crate::smcfg::SmConfig>>,
+    /// loaded modules and status manager instances (process-wide in C)
+    pub registry: Registry,
+    /// log_config as the C code would hold it (initial value, then Log's)
+    pub log_state: LogState,
+}
+
+/// The modules, in rbh_cfg.c's order, with the C module names.
+pub const MODULES: &[(&str, &str)] = &[("global", "global"), ("log", "logs"), ("updt", "updt params"), ("lmgr", "list manager"),
+                                       ("defs", "policies"), ("policies", "policies"), ("smi", "status managers")];
+
+/// Why loading failed: rbh_cfg_load's message.
+pub struct LoadError(pub Vec<u8>);
+
+/// The modules every tool loads (rbh_cfg_load with mask 0).
+pub const ALWAYS: &[&str] = &["global", "log", "updt", "lmgr", "policies", "smi"];
+
+/// Load the named modules (a subset of MODULES, in that order) from a file.
+pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
+    load_with(path, wanted, &LoadOptions::default())
+}
+
+/// How a tool loads its configuration.
+#[derive(Clone, Debug, Default)]
+pub struct LoadOptions {
+    /// force_debug_level (a -l option): the Log module keeps it
+    pub forced_level: Option<i32>,
+    /// read-only tools (decided 2026-11-30, doc/RUST-PLAN.md): an unknown
+    /// user or group in a condition is reported, not fatal
+    pub lenient: bool,
+}
+
+/// Load the named modules, as a tool with these options does.
+pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loaded, LoadError> {
+    let parsed = crate::parse_file(path);
+    // the parser's warnings (undefined variables) print as the C parser does
+    for w in &parsed.warnings {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(w);
+    }
+    let items = match parsed.result {
+        Ok(items) => items,
+        Err(crate::ParseError::Syntax(m)) => return Err(LoadError(m)),
+        Err(crate::ParseError::Fatal(m)) => {
+            eprintln!("{m}");
+            std::process::exit(2);
+        }
+    };
+    let cfg = Config::new(items);
+    let mut out = Loaded::default();
+    if let Some(l) = opts.forced_level {
+        out.log_state.debug_level = l;
+    }
+    for (key, cname) in MODULES {
+        if !wanted.contains(key) {
+            continue;
+        }
+        let state = out.log_state.clone();
+        crate::logs::display(&state, crate::logs::LVL_DEBUG, "CfgLoader", format!("Loading {cname} config").as_bytes());
+        let r: Result<(), CfgError> = match *key {
+            "global" => modules::read_global(&cfg, &state).map(|c| out.global = Some(c)),
+            "log" => modules::read_log(&cfg, &state).map(|c| {
+                out.log_state = LogState {
+                    debug_level: opts.forced_level.unwrap_or(c.debug_level),
+                    log_process: c.log_process,
+                    log_host: c.log_host,
+                    ..LogState::default()
+                };
+                out.log = Some(c);
+            }),
+            "updt" => modules::read_updt(&cfg, &state).map(|c| out.updt = Some(c)),
+            "lmgr" => modules::read_lmgr(&cfg, &state).map(|c| out.lmgr = Some(c)),
+            "defs" => {
+                // global_config as the General module set it (its default otherwise)
+                let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
+                let env = policies::Env { log: &state, uid_gid_as_numbers: numbers, lenient: opts.lenient };
+                policies::read_definitions(&cfg, &mut out.registry, &env).map(|p| out.defs = Some(p))
+            }
+            "policies" => {
+                let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
+                let env = policies::Env { log: &state, uid_gid_as_numbers: numbers, lenient: opts.lenient };
+                policies::read_policies(&cfg, &mut out.registry, &env).map(|p| out.policies = Some(p))
+            }
+            "smi" => crate::smcfg::read_all(&cfg, &mut out.registry, &state).map(|c| out.smi = Some(c)),
+            _ => unreachable!(),
+        };
+        if let Err(e) = r {
+            return Err(LoadError(cat!(format!("Error {} reading {} configuration:\n", e.rc, cname), e.msg)));
+        }
+    }
+    Ok(out)
+}
