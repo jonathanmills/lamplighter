@@ -25,12 +25,36 @@ const MAX_LINE_LEN: usize = 2048;
 pub struct LogState {
     pub debug_level: i32,
     pub log_process: bool,
+    pub log_host: bool,
+    /// set by InitializeLogs (the program name): lines then carry it, not
+    /// "lamplighter", and the host name with log_host
+    pub prog: Option<Vec<u8>>,
+    pub machine: Vec<u8>,
 }
 
 impl Default for LogState {
     /// log_config's initial value in rbh_logs.c
     fn default() -> LogState {
-        LogState { debug_level: LVL_EVENT, log_process: false }
+        LogState { debug_level: LVL_EVENT, log_process: false, log_host: false, prog: None, machine: Vec::new() }
+    }
+}
+
+impl LogState {
+    /// InitializeLogs(program_name), logging to stderr: the short host name
+    pub fn initialize(&mut self, program: &[u8]) {
+        let mut machine = b"???".to_vec();
+        // SAFETY: uname into a zeroed struct.
+        unsafe {
+            let mut u: libc::utsname = std::mem::zeroed();
+            if libc::uname(&mut u) == 0 {
+                machine = std::ffi::CStr::from_ptr(u.nodename.as_ptr()).to_bytes().to_vec();
+            }
+        }
+        if let Some(dot) = machine.iter().position(|&c| c == b'.') {
+            machine.truncate(dot);
+        }
+        self.machine = machine;
+        self.prog = Some(program.to_vec());
     }
 }
 
@@ -55,8 +79,20 @@ pub fn format_line(state: &LogState, tag: &[u8], msg: &[u8]) -> Vec<u8> {
         libc::localtime_r(&now, &mut tm);
         (1900 + tm.tm_year, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
     };
-    let mut head = format!("{y:04}/{mo:02}/{d:02} {h:02}:{mi:02}:{s:02} {}[{}/{}] ",
-        if state.log_process { "lamplighter" } else { "" }, std::process::id(), THREAD_INDEX).into_bytes();
+    let mut head = format!("{y:04}/{mo:02}/{d:02} {h:02}:{mi:02}:{s:02} ").into_bytes();
+    match &state.prog {
+        None => head.extend_from_slice(if state.log_process { b"lamplighter" } else { b"" }),
+        Some(prog) => {
+            if state.log_process {
+                head.extend_from_slice(prog);
+            }
+            if state.log_host {
+                head.push(b'@');
+                head.extend_from_slice(&state.machine);
+            }
+        }
+    }
+    head.extend_from_slice(format!("[{}/{}] ", std::process::id(), THREAD_INDEX).as_bytes());
     if !tag.is_empty() {
         head.extend_from_slice(crate::lexer::cstr(tag));
         head.extend_from_slice(b" | ");

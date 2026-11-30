@@ -95,6 +95,9 @@ pub enum Value {
     Int(u32),
     Duration(i64),
     Type(i32),
+    /// a user or group that could not be resolved, in a read-only tool's
+    /// lenient load: evaluating the condition is an error
+    Unresolved(Vec<u8>),
 }
 
 /// compare_triplet_t
@@ -379,6 +382,9 @@ pub struct Ctx<'a> {
     pub uid_gid_as_numbers: bool,
     /// the policy's status manager instance, in a policy scope
     pub smi: Option<u32>,
+    /// read-only tools: an unknown user or group disables its conditions
+    /// instead of failing (decided 2026-11-30, doc/RUST-PLAN.md)
+    pub lenient: bool,
 }
 
 /// strncpy into a C buffer of `size` bytes
@@ -425,6 +431,13 @@ fn criteria2condition(ctx: &Ctx, name: &[u8], op: Op, value: &[u8], mask: &mut A
             }
             if ctx.uid_gid_as_numbers && (crit == Crit::Owner || crit == Crit::Group) {
                 let Some(id) = name2id(ctx.log, value, crit == Crit::Group) else {
+                    if ctx.lenient {
+                        let kind = if crit == Crit::Group { "group" } else { "user" };
+                        logs::display(ctx.log, logs::LVL_MAJOR, "Config Check", &cat!(b"WARNING: ", kind, b" '", value,
+                            b"' is unknown: the conditions on it are disabled (this tool never acts on files)"));
+                        t.val = Value::Unresolved(value.to_vec());
+                        return Ok(t);
+                    }
                     return fail(Vec::new());
                 };
                 t.val = Value::Int(id);
@@ -755,6 +768,10 @@ pub fn dump(out: &mut Vec<u8>, n: &Node) {
                 Value::Int(i) => out.extend_from_slice(format!(" int={i}").as_bytes()),
                 Value::Duration(x) => out.extend_from_slice(format!(" duration={x}").as_bytes()),
                 Value::Type(x) => out.extend_from_slice(format!(" type={x}").as_bytes()),
+                Value::Unresolved(n) => {
+                    out.extend_from_slice(b" unresolved=");
+                    esc(out, n);
+                }
             }
             out.push(b'}');
         }

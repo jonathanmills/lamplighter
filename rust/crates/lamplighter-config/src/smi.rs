@@ -476,7 +476,7 @@ impl Registry {
     }
 
     /// smi_by_name (strcmp)
-    fn by_name(&self, name: &[u8]) -> Option<&Smi> {
+    pub fn by_name(&self, name: &[u8]) -> Option<&Smi> {
         self.instances.iter().find(|i| i.instance_name == name)
     }
 

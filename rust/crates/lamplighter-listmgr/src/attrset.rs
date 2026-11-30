@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: CECILL-C
+// Copyright (C) 2026 Jonathan Mills
+// Translated from Robinhood's src/include/list_mgr.h, src/list_mgr/
+// listmgr_common.c (entry_id2pk, pk2entry_id, parsedbtype) and
+// src/common/rbh_misc.c (stat2rbh_attrs, uid2str) (Copyright (C)
+// CEA/DAM, CeCILL-C).
+
+//! Entry attributes (attr_set_t), as far as the read-only tools use
+//! them, and the conversions between entry ids, database keys and values.
+
+use lamplighter_config::attrs::*;
+
+use crate::fsinfo::EntryId;
+
+/// STR_TYPE_*, in obj_type_t order (index 0: none)
+pub const TYPE_DB_NAMES: [&str; 8] = ["", "symlink", "dir", "file", "chr", "blk", "fifo", "sock"];
+
+/// db2type (0 when unknown)
+pub fn db2type(s: &[u8]) -> usize {
+    (1..TYPE_DB_NAMES.len()).find(|&i| lamplighter_config::cvt::eq_nocase(s, TYPE_DB_NAMES[i].as_bytes())).unwrap_or(0)
+}
+
+/// entry_id2pk (POSIX: "<fs_key>:<inode>", both in hexadecimal)
+pub fn id2pk(id: &EntryId) -> String {
+    format!("{:X}:{:X}", id.fs_key, id.inode)
+}
+
+/// pk2entry_id (sscanf "%lX:%LX")
+pub fn pk2id(pk: &[u8]) -> Option<EntryId> {
+    let s = std::str::from_utf8(lamplighter_config::cstr(pk)).ok()?;
+    let (a, b) = s.split_once(':')?;
+    let hex = |t: &str| -> Option<u64> {
+        let t = t.trim_start();
+        let t = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+        let end = t.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(t.len());
+        if end == 0 {
+            return None;
+        }
+        u64::from_str_radix(&t[..end], 16).ok()
+    };
+    Some(EntryId { fs_key: hex(a)?, inode: hex(b)? })
+}
+
+/// A user or group: a name, or a number with uid_gid_as_numbers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Owner {
+    pub txt: Vec<u8>,
+    pub num: i32,
+}
+
+/// attr_set_t: the values whose bit is set in `mask` are meaningful.
+#[derive(Clone, Debug, Default)]
+pub struct AttrSet {
+    pub mask: AttrMask,
+    pub name: Vec<u8>,
+    pub fullpath: Vec<u8>,
+    pub uid: Owner,
+    pub gid: Owner,
+    pub size: u64,
+    pub blocks: u64,
+    pub type_: Vec<u8>,
+    pub creation_time: u64,
+    pub last_access: u64,
+    pub last_mod: u64,
+    pub last_mdchange: u64,
+    pub nlink: u64,
+    pub mode: u32,
+    /// status values, by status manager instance (None: not set)
+    pub status: Vec<Option<Vec<u8>>>,
+}
+
+impl AttrSet {
+    pub fn has(&self, index: u32) -> bool {
+        crate::schema::mask_test(&self.mask, index)
+    }
+
+    /// The status of an instance, if set.
+    pub fn status_of(&self, smi: u32) -> Option<&[u8]> {
+        if self.mask.status & (1 << smi) == 0 {
+            return None;
+        }
+        self.status.get(smi as usize).and_then(|s| s.as_deref())
+    }
+}
+
+/// uid2str: the user name, or the number
+pub fn uid2str(uid: u32) -> Vec<u8> {
+    lamplighter_common_names_uid(uid).unwrap_or_else(|| (uid as i32).to_string().into_bytes())
+}
+
+/// gid2str: the group name, or the number
+pub fn gid2str(gid: u32) -> Vec<u8> {
+    lamplighter_common_names_gid(gid).unwrap_or_else(|| (gid as i32).to_string().into_bytes())
+}
+
+fn lamplighter_common_names_uid(uid: u32) -> Option<Vec<u8>> {
+    let mut buf = vec![0 as libc::c_char; 16384];
+    // SAFETY: valid buffers; the result points into buf.
+    unsafe {
+        let mut pw: libc::passwd = std::mem::zeroed();
+        let mut r: *mut libc::passwd = std::ptr::null_mut();
+        if libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut r) == 0 && !r.is_null() {
+            let n = std::ffi::CStr::from_ptr(pw.pw_name).to_bytes();
+            return Some(n[..n.len().min(127)].to_vec());
+        }
+    }
+    None
+}
+
+fn lamplighter_common_names_gid(gid: u32) -> Option<Vec<u8>> {
+    let mut buf = vec![0 as libc::c_char; 16384];
+    // SAFETY: valid buffers; the result points into buf.
+    unsafe {
+        let mut gr: libc::group = std::mem::zeroed();
+        let mut r: *mut libc::group = std::ptr::null_mut();
+        if libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr(), buf.len(), &mut r) == 0 && !r.is_null() {
+            let n = std::ffi::CStr::from_ptr(gr.gr_name).to_bytes();
+            return Some(n[..n.len().min(127)].to_vec());
+        }
+    }
+    None
+}
+
+/// mode2type
+pub fn mode2type(mode: u32) -> Option<&'static str> {
+    Some(match mode & libc::S_IFMT {
+        libc::S_IFREG => "file",
+        libc::S_IFDIR => "dir",
+        libc::S_IFLNK => "symlink",
+        libc::S_IFCHR => "chr",
+        libc::S_IFBLK => "blk",
+        libc::S_IFIFO => "fifo",
+        libc::S_IFSOCK => "sock",
+        _ => return None,
+    })
+}
+
+/// stat2rbh_attrs(st, attrs, size_info=true)
+pub fn stat2attrs(st: &libc::stat, a: &mut AttrSet, uid_gid_as_numbers: bool, last_access_only_atime: bool) {
+    a.mask.set_index(ATTR_INDEX_UID);
+    a.mask.set_index(ATTR_INDEX_GID);
+    if uid_gid_as_numbers {
+        a.uid.num = st.st_uid as i32;
+        a.gid.num = st.st_gid as i32;
+    } else {
+        a.uid.txt = uid2str(st.st_uid);
+        a.gid.txt = gid2str(st.st_gid);
+    }
+    a.mask.set_index(ATTR_INDEX_SIZE);
+    a.size = st.st_size as u64;
+    a.mask.set_index(ATTR_INDEX_BLOCKS);
+    a.blocks = st.st_blocks as u64;
+    a.mask.set_index(ATTR_INDEX_LAST_ACCESS);
+    a.last_access = if last_access_only_atime { st.st_atime as u64 } else { st.st_atime.max(st.st_mtime) as u64 };
+    a.mask.set_index(ATTR_INDEX_LAST_MOD);
+    a.last_mod = st.st_mtime as u64;
+    a.mask.set_index(ATTR_INDEX_LAST_MDCHANGE);
+    a.last_mdchange = st.st_ctime as u64;
+    if a.has(ATTR_INDEX_CREATION_TIME) {
+        if (st.st_ctime as u64) < a.creation_time {
+            a.creation_time = st.st_ctime as u64;
+        }
+    } else {
+        a.mask.set_index(ATTR_INDEX_CREATION_TIME);
+        a.creation_time = st.st_ctime as u64;
+    }
+    if let Some(t) = mode2type(st.st_mode) {
+        a.mask.set_index(ATTR_INDEX_TYPE);
+        a.type_ = t.as_bytes().to_vec();
+    }
+    a.mask.set_index(ATTR_INDEX_NLINK);
+    a.nlink = st.st_nlink as u64;
+    a.mask.set_index(ATTR_INDEX_MODE);
+    a.mode = st.st_mode & 0o7777;
+}

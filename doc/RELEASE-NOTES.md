@@ -1,5 +1,26 @@
 # Lamplighter release notes
 
+## 1.1.0 (in preparation)
+
+### lux-du is now written in Rust
+
+The first Lamplighter tool to move from Robinhood's C code to Rust
+(`doc/RUST-PLAN.md`, stage 2). It is a translation, not a rewrite: the
+same options, output, messages and exit codes as the C `lux-du` of
+Lamplighter 1.0, proven side by side on the same database, down to the
+SQL it sends. It ships in both packages, in place of the C binary.
+
+- **Lustre:** the Lustre-specific parts (FID arguments, the `STRIPE_INFO`
+  and `STRIPE_ITEMS` schema checks) are not yet in the Rust `lux-du`.
+  It has been tested only on POSIX filesystems; testing on Lustre comes
+  with a Lustre test system.
+- **Unknown users and groups** in policy conditions (with
+  `uid_gid_as_numbers`) no longer stop `lux-du`: it reports them and
+  goes on, since it never acts on files. The daemon still refuses to start
+  on them (the C code used whatever id was in memory).
+- **Database:** Lamplighter requires MySQL or MariaDB; the Rust tools use
+  the same client library as the C ones (libmariadb).
+
 ## 1.0.0
 
 The first release of Lamplighter, a fork of the **Robinhood Policy

@@ -42,3 +42,286 @@ candidate = ["{rust}/examples/dbtest", "{file}", "DELETE FROM VARS WHERE varname
 stderr = true
 sql = true
 files = ["/build/difftest-env/schema/vars_write.conf"]
+
+# Stage 2b.2: lux-du itself, against the C lux-du of the reference, on
+# the difftest database: output, messages, exit code and SQL.
+
+[[case]]
+name = "lux-du: whole filesystem"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: user and type"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-u", "root", "-t", "f"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-u", "root", "-t", "f"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: status and group pattern"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-S", "alert:alert", "-g", "proj*"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-S", "alert:alert", "-g", "proj*"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: one directory"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "/data/scratch"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "/data/scratch"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: sum, details, two trees"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-s", "-d", "/data/scratch", "/data/projects"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "-d", "/data/scratch", "/data/projects"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: human-readable"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-H", "/data/projects"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-H", "/data/projects"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: count from the root path"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-c", "/data"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-c", "/data"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: bytes then mega"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-b", "-m", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-b", "-m", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: details in kilobytes"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-d", "-k", "/data/home", "/data/scratch"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-d", "-k", "/data/home", "/data/scratch"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: directories only"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-t", "d", "/data"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-t", "d", "/data"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: invalid type"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-t", "x"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-t", "x"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: unknown status manager"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-S", "bogus:x"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-S", "bogus:x"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: invalid status value"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-S", "alert:bogus"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-S", "alert:bogus"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: status name with _status"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-S", "alert_status:clear", "/data/scratch"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-S", "alert_status:clear", "/data/scratch"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: status without value"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-S", "alert"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-S", "alert"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: missing path"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "/nonexistent"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "/nonexistent"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: path outside the filesystem"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "/etc"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "/etc"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: an id argument"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "0X84ABCC3/1"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "0X84ABCC3/1"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: FULL logging"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-l", "FULL", "/data/scratch/x"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-l", "FULL", "/data/scratch/x"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: DEBUG logging and a user"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-l", "DEBUG", "-u", "nobody", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-l", "DEBUG", "-u", "nobody", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: invalid log level"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-l", "BOGUS"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-l", "BOGUS"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: sum of the same tree twice"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "--sum", "--count", "/data/home", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "--sum", "--count", "/data/home", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: sum including the root"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-s", "/data", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "/data", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: unknown option"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-z"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-z"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: unmatched bracket in a user pattern"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-u", "a[b"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-u", "a[b"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: several conditions"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-u", "root", "-g", "root", "-t", "f", "-S", "alert:clear", "-d", "/data/projects"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-u", "root", "-g", "root", "-t", "f", "-S", "alert:clear", "-d", "/data/projects"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: long options"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "--user=root", "--type", "d", "--details", "--human-readable", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "--user=root", "--type", "d", "--details", "--human-readable", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: abbreviated long option"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "--hum", "/data/scratch"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "--hum", "/data/scratch"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+
+[[case]]
+name = "lux-du: no configuration"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/no/such.conf"]
+candidate = ["{rust}/lux-du", "-f", "/no/such.conf"]
+argv0 = "lux-du"
+stderr = true
+
+[[case]]
+name = "lux-du: configuration name"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "nosuchname"]
+candidate = ["{rust}/lux-du", "-f", "nosuchname"]
+argv0 = "lux-du"
+stderr = true
+
+[[case]]
+name = "lux-du: help"
+reference = ["{ref}/src/robinhood/lux-du", "--help"]
+candidate = ["{rust}/lux-du", "--help"]
+argv0 = "lux-du"
+stderr = true
+
+[[case]]
+name = "lux-du: version"
+reference = ["{ref}/src/robinhood/lux-du", "-V"]
+candidate = ["{rust}/lux-du", "-V"]
+argv0 = "lux-du"
+stderr = true
+
+# every schema case: accounting missing, columns missing or extra, other
+# policies, numeric uids, fs_key, filesystem type...
+[[case]]
+name = "lux-du: schema cases, whole filesystem"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{file}"]
+candidate = ["{rust}/lux-du", "-f", "{file}"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+files = ["/build/difftest-env/schema/*.conf"]
+
+[[case]]
+name = "lux-du: schema cases, one tree with conditions"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{file}", "-u", "root", "-t", "f", "-d", "/data/scratch"]
+candidate = ["{rust}/lux-du", "-f", "{file}", "-u", "root", "-t", "f", "-d", "/data/scratch"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+files = ["/build/difftest-env/schema/*.conf"]
+
+[[case]]
+name = "lux-du: numeric uids"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/schema/cfg_numbers.conf", "-u", "0", "-g", "0", "-d", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/schema/cfg_numbers.conf", "-u", "0", "-g", "0", "-d", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true

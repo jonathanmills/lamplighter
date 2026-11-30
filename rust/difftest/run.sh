@@ -62,7 +62,7 @@ echo "building the Rust candidates ($version-$release)"
  LAMPLIGHTER_VERSION="$version" LAMPLIGHTER_RELEASE="$release" \
  LAMPLIGHTER_BUILD_DATE="$(date --utc --date "@$SOURCE_DATE_EPOCH" '+%F %T')" \
  LAMPLIGHTER_LUSTRE_VERSION="" CARGO_TARGET_DIR="$target" \
- cargo build -q --release --locked --workspace --examples)
+ cargo build -q --release --locked --workspace --bins --examples)
 
 src=$(cd "$here/../.." && pwd)
 # Stage 1: the Rust parser's tables must be Bison's for the committed grammar

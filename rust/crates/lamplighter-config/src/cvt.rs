@@ -146,6 +146,12 @@ pub fn str2size(s: &[u8]) -> u64 {
     }
 }
 
+/// atoi(3)
+pub fn str2int_atoi(s: &[u8]) -> i32 {
+    // SAFETY: a valid C string.
+    unsafe { libc::atoi(c(s).as_ptr()) }
+}
+
 /// str2int: an int, or -1 when invalid (sscanf "%d%s": a suffix makes it
 /// invalid).
 pub fn str2int(s: &[u8]) -> i32 {
@@ -195,7 +201,7 @@ pub fn strtol(s: &[u8], base: c_int) -> (i64, c_int, usize) {
 }
 
 /// snprintf with one double argument, via the C library.
-fn fmt_f64(format: &[u8], v: f64) -> Vec<u8> {
+pub fn fmt_f64(format: &[u8], v: f64) -> Vec<u8> {
     let mut buf = vec![0u8; 512];
     // SAFETY: format is NUL-terminated and takes one double.
     let n = unsafe { libc::snprintf(buf.as_mut_ptr() as *mut c_char, buf.len(), format.as_ptr() as *const c_char, v) };

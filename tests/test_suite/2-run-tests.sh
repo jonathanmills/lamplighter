@@ -87,7 +87,12 @@ fi
 RH="$VALGRIND $RBH_SBINDIR/lamplighter $RBH_OPT"
 REPORT="$VALGRIND $RBH_SBINDIR/lamplighter-report $RBH_OPT"
 FIND="$VALGRIND $RBH_BINDIR/lux-find"
-DU="$VALGRIND $RBH_BINDIR/lux-du"
+# lux-du is built by cargo (rust/target) in the source tree
+if [ -d "../../src/robinhood" ]; then
+    DU="$VALGRIND ../../rust/target/release/lux-du"
+else
+    DU="$VALGRIND $RBH_BINDIR/lux-du"
+fi
 DIFF="$VALGRIND $RBH_SBINDIR/lamplighter-diff"
 UNDELETE="$VALGRIND $RBH_SBINDIR/lamplighter-undelete"
 #IMPORT="$VALGRIND $RBH_SBINDIR/rbh-import $RBH_OPT"

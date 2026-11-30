@@ -47,6 +47,21 @@ pub const ALWAYS: &[&str] = &["global", "log", "updt", "lmgr", "policies", "smi"
 
 /// Load the named modules (a subset of MODULES, in that order) from a file.
 pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
+    load_with(path, wanted, &LoadOptions::default())
+}
+
+/// How a tool loads its configuration.
+#[derive(Clone, Debug, Default)]
+pub struct LoadOptions {
+    /// force_debug_level (a -l option): the Log module keeps it
+    pub forced_level: Option<i32>,
+    /// read-only tools (decided 2026-11-30, doc/RUST-PLAN.md): an unknown
+    /// user or group in a condition is reported, not fatal
+    pub lenient: bool,
+}
+
+/// Load the named modules, as a tool with these options does.
+pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loaded, LoadError> {
     let parsed = crate::parse_file(path);
     // the parser's warnings (undefined variables) print as the C parser does
     for w in &parsed.warnings {
@@ -63,6 +78,9 @@ pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
     };
     let cfg = Config::new(items);
     let mut out = Loaded::default();
+    if let Some(l) = opts.forced_level {
+        out.log_state.debug_level = l;
+    }
     for (key, cname) in MODULES {
         if !wanted.contains(key) {
             continue;
@@ -72,7 +90,12 @@ pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
         let r: Result<(), CfgError> = match *key {
             "global" => modules::read_global(&cfg, &state).map(|c| out.global = Some(c)),
             "log" => modules::read_log(&cfg, &state).map(|c| {
-                out.log_state = LogState { debug_level: c.debug_level, log_process: c.log_process };
+                out.log_state = LogState {
+                    debug_level: opts.forced_level.unwrap_or(c.debug_level),
+                    log_process: c.log_process,
+                    log_host: c.log_host,
+                    ..LogState::default()
+                };
                 out.log = Some(c);
             }),
             "updt" => modules::read_updt(&cfg, &state).map(|c| out.updt = Some(c)),
@@ -80,12 +103,12 @@ pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
             "defs" => {
                 // global_config as the General module set it (its default otherwise)
                 let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
-                let env = policies::Env { log: &state, uid_gid_as_numbers: numbers };
+                let env = policies::Env { log: &state, uid_gid_as_numbers: numbers, lenient: opts.lenient };
                 policies::read_definitions(&cfg, &mut out.registry, &env).map(|p| out.defs = Some(p))
             }
             "policies" => {
                 let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
-                let env = policies::Env { log: &state, uid_gid_as_numbers: numbers };
+                let env = policies::Env { log: &state, uid_gid_as_numbers: numbers, lenient: opts.lenient };
                 policies::read_policies(&cfg, &mut out.registry, &env).map(|p| out.policies = Some(p))
             }
             "smi" => crate::smcfg::read_all(&cfg, &mut out.registry, &state).map(|c| out.smi = Some(c)),

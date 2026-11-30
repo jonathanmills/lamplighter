@@ -299,6 +299,8 @@ fn lower(s: &[u8]) -> Vec<u8> {
 pub struct Env<'a> {
     pub log: &'a LogState,
     pub uid_gid_as_numbers: bool,
+    /// read-only tools' lenient load (see boolexpr::Ctx::lenient)
+    pub lenient: bool,
 }
 
 /// parse_policy_decl
@@ -433,7 +435,7 @@ fn parse_policy_decl(cfg: &Config, blk: &Item, block_name: &[u8], pols: &Policie
             p.scope_mask = AttrMask::NULL;
         }
         Kind::Block => {
-            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: p.status_mgr };
+            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: p.status_mgr, lenient: env.lenient };
             let (n, m) = boolexpr::get_bool_expr(&ctx, scope, b"scope")?;
             p.scope = n;
             p.scope_mask = m;
@@ -575,7 +577,7 @@ fn read_fileclass_block(blk: &Item, pols: &mut Policies, reg: &Registry, env: &E
                     }
                     let (def, mask) = match access::content_kind(sub) {
                         Some(Kind::BoolExpr) => {
-                            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: None };
+                            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: None, lenient: env.lenient };
                             boolexpr::get_bool_expr(&ctx, sub, b"definition")?
                         }
                         Some(Kind::Set) => {
@@ -728,7 +730,7 @@ fn parse_rule_block(item: &Item, block_name: &[u8], policy: &PolicyDescr, filese
                 return Err(CfgError::inval(cat!(b"Double condition in policy rule '", rule_name, b"', line ",
                     line_of(sub), b".")));
             }
-            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: policy.status_mgr };
+            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: policy.status_mgr, lenient: env.lenient };
             let (cond, mask) = boolexpr::get_bool_expr(&ctx, sub, b"condition")?;
             rule.condition = cond;
             rule.attr_mask = rule.attr_mask.or(&mask);
@@ -837,7 +839,7 @@ fn read_policy(cfg: &Config, pols: &mut Policies, index: usize, reg: &mut Regist
         if access::kind(item) == Kind::Block {
             let item_name = access::name(item).expect("a block");
             if eq_nocase(item_name, b"ignore") {
-                let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: policy.status_mgr };
+                let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: policy.status_mgr, lenient: env.lenient };
                 let (expr, mask) = boolexpr::get_bool_expr(&ctx, item, item_name)?;
                 policy.run_attr_mask = policy.run_attr_mask.or(&mask);
                 policy.whitelist.push(Whitelist { expr, mask });

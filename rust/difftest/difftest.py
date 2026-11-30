@@ -14,6 +14,7 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
     sort = false        # optional: compare sorted lines (no defined order)
     stderr = true       # optional: also compare standard error
     env = { NAME = "value" }   # optional: environment for both commands
+    argv0 = "lux-du"    # optional: the program name both commands run as
     sql = true          # optional: also compare the SQL each side sends
                         # (logged by c/sqllog.so, preloaded on libmariadb)
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
@@ -49,7 +50,8 @@ LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] "
 SQL_SHIM = "/build/difftest-c/sqllog.so"
 
 
-def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: bool = False) -> tuple[int, str, str, str]:
+def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: bool = False,
+        argv0: str | None = None) -> tuple[int, str, str, str]:
     import os
     import tempfile
     env = dict(os.environ)
@@ -63,7 +65,10 @@ def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: boo
         env["LL_SQL_LOG"] = log
         env["LD_PRELOAD"] = SQL_SHIM
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env, timeout=300)
+        exe = cmd[0]
+        if argv0:
+            cmd = [argv0, *cmd[1:]]
+        p = subprocess.run(cmd, executable=exe, capture_output=True, text=True, errors="replace", env=env, timeout=300)
         queries = Path(log).read_text(errors="replace") if log else ""
     finally:
         if log:
@@ -123,7 +128,8 @@ def main() -> int:
             ref, cand = expand(case["reference"], file), expand(case["candidate"], file)
             env = {k: v.format(**subst, file=file or "") for k, v in case.get("env", {}).items()}
             sql = case.get("sql", False)
-            r, c = run(ref, libs(ref), env, sql), run(cand, libs(cand), env, sql)
+            argv0 = case.get("argv0")
+            r, c = run(ref, libs(ref), env, sql, argv0), run(cand, libs(cand), env, sql, argv0)
             sort, with_err = case.get("sort", False), case.get("stderr", False)
             parts = [("exit code", [str(r[0])], [str(c[0])]),
                      ("stdout", normalize(r[1], sort), normalize(c[1], sort))]
