@@ -5,11 +5,14 @@
 // CeCILL-C).
 
 //! The policies module: policy definitions (`define_policy` blocks),
-//! with their actions, status managers, sort attributes and scopes.
-//! Fileclasses and policy rules follow in stage 2a.4.
+//! with their actions, status managers, sort attributes and scopes
+//! (stage 2a.3); fileclasses, their action parameters, and each policy's
+//! rules, ignore conditions and ignored fileclasses (stage 2a.4).
+
+use std::collections::BTreeMap;
 
 use crate::access::{self, Config, Kind};
-use crate::attrs::{AttrMask, ATTR_INDEX_FULLPATH, ATTR_INDEX_NAME, ATTR_INDEX_PARENT_ID, ATTR_INDEX_STRIPE_INFO};
+use crate::attrs::{self, AttrMask, ATTR_INDEX_FULLPATH, ATTR_INDEX_NAME, ATTR_INDEX_PARENT_ID, ATTR_INDEX_STRIPE_INFO};
 use crate::boolexpr::{self, Ctx, Node, LRU_ATTR_INVAL};
 use crate::cat;
 use crate::cvt::eq_nocase;
@@ -61,6 +64,46 @@ pub struct PolicyDescr {
     /// rules.run_attr_mask
     pub run_attr_mask: AttrMask,
     pub manage_deleted: bool,
+    /// rules.whitelist_rules: `ignore { ... }` conditions
+    pub whitelist: Vec<Whitelist>,
+    /// rules.ignore_list: `ignore_fileclass`, as fileclass indexes
+    pub ignore_list: Vec<usize>,
+    pub rules: Vec<Rule>,
+}
+
+/// action_params_t: key/value pairs (case-sensitive keys)
+pub type Params = BTreeMap<Vec<u8>, Vec<u8>>;
+
+/// whitelist_item_t
+#[derive(Clone, Debug)]
+pub struct Whitelist {
+    pub expr: Node,
+    pub mask: AttrMask,
+}
+
+/// rule_item_t
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub id: Vec<u8>,
+    /// target fileclasses, as indexes
+    pub targets: Vec<usize>,
+    pub condition: Node,
+    pub action: Action,
+    pub params: Params,
+    pub attr_mask: AttrMask,
+}
+
+/// fileset_item_t
+#[derive(Clone, Debug)]
+pub struct Fileset {
+    pub id: Vec<u8>,
+    pub definition: Node,
+    pub attr_mask: AttrMask,
+    /// `report = yes|no`
+    pub matchable: bool,
+    pub used_in_policy: bool,
+    /// <policy>_action_params, by lower-case policy name
+    pub params: BTreeMap<Vec<u8>, Params>,
 }
 
 /// policies_t
@@ -68,6 +111,8 @@ pub struct PolicyDescr {
 pub struct Policies {
     pub policy_list: Vec<PolicyDescr>,
     pub manage_deleted: bool,
+    pub filesets: Vec<Fileset>,
+    pub global_fileset_mask: AttrMask,
 }
 
 // --- cmd() actions ---------------------------------------------------------------
@@ -127,7 +172,7 @@ fn translate_renamed_cmd(log: &LogState, argv: &mut [Vec<u8>], param: &[u8], cmd
 }
 
 /// g_shell_parse_argv, from GLib itself (as the C code calls it)
-mod glib {
+pub(crate) mod glib {
     use std::os::raw::{c_char, c_int};
 
     #[repr(C)]
@@ -279,6 +324,9 @@ fn parse_policy_decl(cfg: &Config, blk: &Item, block_name: &[u8], pols: &Policie
         default_lru_sort_order: 0,
         run_attr_mask: AttrMask::NULL,
         manage_deleted: false,
+        whitelist: Vec::new(),
+        ignore_list: Vec::new(),
+        rules: Vec::new(),
     };
     let blk_and_name = cat!(block_name, b" ", name);
 
@@ -436,10 +484,463 @@ pub fn read_definitions(cfg: &Config, reg: &mut Registry, env: &Env) -> Result<P
     Ok(pols)
 }
 
+// --- action parameters --------------------------------------------------------
+
+const ACT_PARAMS: &[u8] = b"action_params";
+const ACT_PARAMS_SFX: &[u8] = b"_action_params";
+const FILESET_BLOCK: &[u8] = b"FileClass";
+const FILESETS_SECTION: &[u8] = b"Filesets";
+const FILESET_ID_LEN: usize = 128;
+const RULE_ID_LEN: usize = 128;
+const CHK_TAG: &str = "PolicyCheck";
+
+fn ends_nocase(s: &[u8], suffix: &[u8]) -> bool {
+    s.len() >= suffix.len() && eq_nocase(&s[s.len() - suffix.len()..], suffix)
+}
+
+/// match_policy_action_params: "*_action_params" or "action_params"
+fn is_action_params(s: &[u8]) -> bool {
+    ends_nocase(s, ACT_PARAMS_SFX) || eq_nocase(s, ACT_PARAMS)
+}
+
+/// match_policy_action_hints: "*_hints" or "hints" (no longer supported)
+fn is_action_hints(s: &[u8]) -> bool {
+    ends_nocase(s, b"_hints") || eq_nocase(s, b"hints")
+}
+
+fn line_of(item: &Item) -> String {
+    access::line(item).to_string()
+}
+
+/// The error C returns when an item is not `key = value`: -1, and the
+/// message buffer as it was (empty at these points).
+fn not_a_var() -> CfgError {
+    CfgError::new(-1, Vec::new())
+}
+
+/// read_action_params
+fn read_action_params(log: &LogState, block: &Item, params: &mut Params, mask: &mut AttrMask) -> Result<(), CfgError> {
+    let bname = access::name(block).unwrap_or(b"");
+    for item in access::content(block) {
+        let Some((name, value, extra)) = access::key_value(item) else { return Err(not_a_var()) };
+        if extra {
+            return Err(CfgError::inval(cat!(b"Unexpected extra argument for parameter '", name, b"' in ", bname,
+                b", line ", line_of(item), b".")));
+        }
+        if params.contains_key(name) {
+            return Err(CfgError::new(EEXIST, cat!(b"Duplicate key '", name, b"' in block ", bname, b", line ",
+                line_of(item), b".")));
+        }
+        params.insert(name.to_vec(), value.to_vec());
+        let descr = cat!(bname, b"::", name, b" parameter, line ", line_of(item));
+        let Some(m) = params_mask(log, value, &descr) else {
+            return Err(CfgError::inval(cat!(b"Unexpected parameters in ", bname, b", line ", line_of(item), b".")));
+        };
+        *mask = mask.or(&m);
+    }
+    Ok(())
+}
+
+// --- fileclasses ------------------------------------------------------------------
+
+/// read_fileclass_block: the fileclass, or the error. `pols` holds the
+/// fileclasses read so far (and the policies, for action parameters).
+fn read_fileclass_block(blk: &Item, pols: &mut Policies, reg: &Registry, env: &Env) -> Result<Fileset, CfgError> {
+    let log = env.log;
+    let name = crate::lexer::cstr(access::block_id(blk).unwrap_or(b""));
+    if name.is_empty() {
+        return Err(CfgError::inval(cat!(b"Fileclass name expected for block FileClass, line ", line_of(blk),
+            b". e.g. FileClass myclass { ...")));
+    }
+    if pols.filesets.iter().any(|f| eq_nocase(&f.id, name)) {
+        return Err(CfgError::inval(cat!(b"Duplicate fileclass declaration: '", name, b"', line ", line_of(blk), b".")));
+    }
+    let mut cur = Fileset {
+        id: crate::lexer::strncpy(name, FILESET_ID_LEN),
+        definition: Node::Constant(false),
+        attr_mask: AttrMask::NULL,
+        matchable: true,
+        used_in_policy: false,
+        params: BTreeMap::new(),
+    };
+    let mut definition_done = false;
+    for sub in access::content(blk) {
+        match access::kind(sub) {
+            Kind::Block => {
+                let sub_name = access::name(sub).unwrap_or(b"");
+                if eq_nocase(sub_name, b"definition") {
+                    if definition_done {
+                        return Err(CfgError::inval(cat!(b"Double fileclass definition in FileClass block, line ",
+                            line_of(sub), b".")));
+                    }
+                    let (def, mask) = match access::content_kind(sub) {
+                        Some(Kind::BoolExpr) => {
+                            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: None };
+                            boolexpr::get_bool_expr(&ctx, sub, b"definition")?
+                        }
+                        Some(Kind::Set) => {
+                            // every slot allocated so far, the current one included
+                            // (still empty: a constant false, no attributes)
+                            let (done, me) = (&pols.filesets, &cur);
+                            let lookup = |n: &[u8]| -> Option<(Node, AttrMask)> {
+                                done.iter().chain(std::iter::once(me)).find(|f| eq_nocase(&f.id, n))
+                                    .map(|f| (f.definition.clone(), f.attr_mask))
+                            };
+                            boolexpr::get_set_expr(sub, b"definition", &lookup)?
+                        }
+                        _ => {
+                            return Err(CfgError::inval(cat!(b"Boolean expression or set-based definition expected in block '",
+                                sub_name, b"', line ", line_of(sub))));
+                        }
+                    };
+                    cur.definition = def;
+                    cur.attr_mask = mask;
+                    pols.global_fileset_mask = pols.global_fileset_mask.or(&mask);
+                    if mask.std & (attrs::mask(attrs::ATTR_INDEX_LAST_ACCESS) | attrs::mask(attrs::ATTR_INDEX_LAST_MOD)) != 0 {
+                        logs::display(log, LVL_MAJOR, CHK_TAG, &cat!(b"WARNING: in FileClass '", cur.id, b"', line ",
+                            line_of(sub), b": time-based conditions should be specified in policy condition instead of file class definition"));
+                    }
+                    definition_done = true;
+                } else if is_action_params(sub_name) {
+                    // read_fset_action_params
+                    if sub_name.len() < ACT_PARAMS_SFX.len() {
+                        return Err(CfgError::inval(cat!(b"unexpected block name '", sub_name, b"' in this context, line ",
+                            line_of(sub), b": <policy_name>_action_params expected")));
+                    }
+                    let pol_name = &sub_name[..sub_name.len() - ACT_PARAMS_SFX.len()];
+                    let Some(idx) = pols.policy_list.iter().position(|p| eq_nocase(&p.name, pol_name)) else {
+                        return Err(CfgError::new(ENOENT, cat!(b"No declaration found for policy '", pol_name,
+                            b"' while processing block '", sub_name, b"' line ", line_of(sub), b".")));
+                    };
+                    let params = cur.params.entry(lower(pol_name)).or_default();
+                    read_action_params(log, sub, params, &mut pols.policy_list[idx].run_attr_mask)?;
+                } else {
+                    return Err(CfgError::inval(cat!(b"'", sub_name, b"' sub-block unexpected in FileClass block, line ",
+                        line_of(sub), b".")));
+                }
+            }
+            Kind::Var => {
+                let (vname, value, extra) = access::key_value(sub).expect("a variable");
+                if eq_nocase(vname, b"report") {
+                    if extra {
+                        return Err(CfgError::inval(cat!(b"Unexpected arguments for 'report' parameter, line ",
+                            line_of(sub), b".")));
+                    }
+                    let b = crate::cvt::str2bool(value);
+                    if b == -1 {
+                        return Err(CfgError::inval(cat!(b"Boolean expected for 'report' parameter, line ",
+                            line_of(sub), b".")));
+                    }
+                    cur.matchable = b != 0;
+                } else if eq_nocase(vname, b"archive_id") || eq_nocase(vname, b"archive_num") {
+                    return Err(CfgError::inval(cat!(b"archive_id parameter (line ", line_of(sub),
+                        b") must be specified in a <policy>_action_params block.")));
+                } else if is_action_hints(vname) {
+                    return Err(CfgError::inval(cat!(b"line ", line_of(sub),
+                        b": '<policy>_hints' parameters are no longer supported. Define a '<policy>_action_params' block instead.")));
+                } else {
+                    logs::display(log, LVL_CRIT, "Config Check", &cat!(b"WARNING: unknown parameter '", vname,
+                        b"' in block '", FILESET_BLOCK, b"' line ", line_of(sub)));
+                }
+            }
+            _ => {
+                return Err(CfgError::inval(cat!(b"Unexpected item in FileClass block, line ", line_of(sub), b".")));
+            }
+        }
+    }
+    if !definition_done {
+        return Err(CfgError::new(ENOENT, cat!(b"No definition in file class '", name, b"', line ", line_of(blk))));
+    }
+    Ok(cur)
+}
+
+/// read_filesets: FileClass blocks at the top level, and in Filesets
+/// sections (the C code allocates a section's slots first; a fileclass
+/// named before its definition is not found).
+fn read_filesets(cfg: &Config, pols: &mut Policies, reg: &Registry, env: &Env) -> Result<(), CfgError> {
+    pols.global_fileset_mask = AttrMask::NULL;
+    pols.filesets.clear();
+    for item in &cfg.items {
+        if access::kind(item) != Kind::Block {
+            continue;
+        }
+        let name = access::name(item).expect("a block");
+        if eq_nocase(name, FILESET_BLOCK) {
+            let f = read_fileclass_block(item, pols, reg, env)?;
+            pols.filesets.push(f);
+        } else if eq_nocase(name, FILESETS_SECTION) {
+            for sub in access::content(item) {
+                if access::kind(sub) != Kind::Block {
+                    return Err(CfgError::inval(b"Only FileClass sub-blocks are expected in Filesets section".to_vec()));
+                }
+                let sub_name = access::name(sub).expect("a block");
+                if !eq_nocase(sub_name, FILESET_BLOCK) {
+                    return Err(CfgError::inval(cat!(b"'", sub_name, b"' sub-block unexpected in Filesets section, line ",
+                        line_of(sub), b".")));
+                }
+                let f = read_fileclass_block(sub, pols, reg, env)?;
+                pols.filesets.push(f);
+            }
+        }
+    }
+    Ok(())
+}
+
+// --- policy rules ----------------------------------------------------------------
+
+/// parse_rule_block
+fn parse_rule_block(item: &Item, block_name: &[u8], policy: &PolicyDescr, filesets: &mut [Fileset],
+                    reg: &mut Registry, env: &Env) -> Result<Rule, CfgError> {
+    let log = env.log;
+    let rule_name = crate::lexer::cstr(access::block_id(item).unwrap_or(b""));
+    if policy.rules.iter().any(|r| eq_nocase(rule_name, &r.id)) {
+        return Err(CfgError::inval(cat!(b"Rule name '", rule_name, b"' (line ", line_of(item),
+            b") is already used by another rule in the policy.")));
+    }
+    let is_default = eq_nocase(rule_name, b"default");
+    let mut rule = Rule {
+        id: crate::lexer::strncpy(rule_name, RULE_ID_LEN),
+        targets: Vec::new(),
+        condition: Node::Constant(false),
+        action: Action::Unset,
+        params: Params::new(),
+        attr_mask: AttrMask::NULL,
+    };
+    let mut has_target = false;
+    let mut definition_done = false;
+    let blk_and_rule = cat!(block_name, b" ", rule_name);
+    for sub in access::content(item) {
+        if access::kind(sub) == Kind::Block {
+            let sub_name = access::name(sub).unwrap_or(b"");
+            if is_action_params(sub_name) {
+                // read_policy_action_params
+                if !eq_nocase(sub_name, ACT_PARAMS) && !eq_nocase(sub_name, &cat!(policy.name, ACT_PARAMS_SFX)) {
+                    return Err(CfgError::inval(cat!(b"Unexpected block name '", sub_name, b"' (line ", line_of(sub),
+                        b"): action_params or ", policy.name, b"_action_params expected.")));
+                }
+                read_action_params(log, sub, &mut rule.params, &mut rule.attr_mask)?;
+                continue;
+            } else if !eq_nocase(sub_name, b"condition") {
+                return Err(CfgError::inval(cat!(b"'", sub_name, b"' sub-block unexpected in ", block_name,
+                    b" block, line ", line_of(sub), b".")));
+            }
+            if definition_done {
+                return Err(CfgError::inval(cat!(b"Double condition in policy rule '", rule_name, b"', line ",
+                    line_of(sub), b".")));
+            }
+            let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: policy.status_mgr };
+            let (cond, mask) = boolexpr::get_bool_expr(&ctx, sub, b"condition")?;
+            rule.condition = cond;
+            rule.attr_mask = rule.attr_mask.or(&mask);
+            definition_done = true;
+            continue;
+        }
+        let Some((vname, value, extra)) = access::key_value(sub) else {
+            return Err(CfgError::new(-1, cat!(b"Failed to parse configuration item line ", line_of(sub),
+                b" (block or key=value expected)")));
+        };
+        if eq_nocase(vname, b"target_fileclass") {
+            if is_default {
+                return Err(CfgError::inval(cat!(b"No target_fileclass expected for default policy, line ",
+                    line_of(sub), b".")));
+            }
+            if extra {
+                return Err(CfgError::inval(cat!(b"Unexpected arguments for ", vname, b" parameter, line ",
+                    line_of(sub), b".")));
+            }
+            let Some(fs) = filesets.iter().position(|f| eq_nocase(&f.id, value)) else {
+                return Err(CfgError::inval(cat!(b"Policy rule references unknown fileclass '", value, b"', line ",
+                    line_of(sub), b".")));
+            };
+            filesets[fs].used_in_policy = true;
+            if let Some(r) = policy.rules.iter().find(|r| r.targets.contains(&fs)) {
+                return Err(CfgError::inval(cat!(b"Fileclass '", value, b"' is already a target of policy rule '",
+                    r.id, b"'")));
+            }
+            if policy.ignore_list.contains(&fs) {
+                return Err(CfgError::inval(cat!(b"Fileclass '", value,
+                    b"' is simultaneously ignored and referenced as a target for policy '", rule_name, b"'")));
+            }
+            has_target = true;
+            rule.targets.push(fs);
+            rule.attr_mask = rule.attr_mask.or(&filesets[fs].attr_mask);
+        } else if eq_nocase(vname, b"action") {
+            let args = if extra { access::extra_args(sub) } else { Vec::new() };
+            rule.action = parse_policy_action(reg, log, b"action", value, &args, &mut rule.attr_mask)?;
+        } else if is_action_hints(vname) {
+            return Err(CfgError::inval(cat!(b"line ", line_of(sub), b": '", vname,
+                b"' parameters are no longer supported. Define an 'action_params' block instead.")));
+        } else if eq_nocase(vname, b"archive_id") || eq_nocase(vname, b"archive_num") {
+            return Err(CfgError::inval(cat!(b"archive_id parameter (line ", line_of(sub),
+                b") must be specified in a <policy>_action_params block.")));
+        } else if eq_nocase(vname, b"condition") {
+            if !eq_nocase(value, b"true") {
+                return Err(CfgError::inval(cat!(b"Sub-block (or 'condition = true') is expected for '", vname,
+                    b"' item in block '", blk_and_rule, b"', line ", line_of(sub))));
+            }
+            if extra {
+                return Err(CfgError::inval(cat!(b"Unexpected argument after 'condition = true' in block '",
+                    blk_and_rule, b"', line ", line_of(sub))));
+            }
+            if definition_done {
+                return Err(CfgError::inval(cat!(b"Double condition in policy rule '", rule_name, b"', line ",
+                    line_of(sub), b".")));
+            }
+            rule.condition = Node::Constant(true);
+            definition_done = true;
+        } else {
+            logs::display(log, LVL_CRIT, "Config Check", &cat!(b"WARNING: unknown parameter '", vname,
+                b"' in block '", block_name, b"' line ", line_of(sub)));
+        }
+    }
+    if !definition_done {
+        return Err(CfgError::inval(cat!(b"No condition specified in policy rule '", rule_name, b"', line ",
+            line_of(item))));
+    }
+    if !has_target && !is_default {
+        return Err(CfgError::inval(cat!(b"No target fileclass specified in policy rule '", rule_name, b"', line ",
+            line_of(item), b" (or define a 'default' rule to match all entries).")));
+    }
+    Ok(rule)
+}
+
+/// read_policy: the <policy>_rules block (or the deprecated
+/// <policy>_policies), if any.
+fn read_policy(cfg: &Config, pols: &mut Policies, index: usize, reg: &mut Registry, env: &Env) -> Result<(), CfgError> {
+    let log = env.log;
+    let pname = pols.policy_list[index].name.clone();
+    let mut section_name = cat!(pname, b"_rules");
+    let section = match h::get_block(cfg, &section_name) {
+        Ok(s) => s,
+        Err(e) if e.rc == ENOENT => {
+            section_name = cat!(pname, b"_policies");
+            match h::get_block(cfg, &section_name) {
+                Ok(s) => {
+                    logs::display(log, LVL_MAJOR, LOADER_TAG, &cat!(b"WARNING: '*_policies' block names are deprecated. Rename '",
+                        section_name, b"' block to '", pname, b"_rules'."));
+                    s
+                }
+                Err(e) if e.rc == ENOENT => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    // rh_config_CountItemNames fails on any item that is neither a block
+    // nor a variable, before anything is read
+    if access::content(section).iter().any(|i| !matches!(access::kind(i), Kind::Block | Kind::Var)) {
+        return Err(CfgError::new(-1, Vec::new()));
+    }
+    let Policies { policy_list, filesets, .. } = pols;
+    for item in access::content(section) {
+        let policy = &mut policy_list[index];
+        if access::kind(item) == Kind::Block {
+            let item_name = access::name(item).expect("a block");
+            if eq_nocase(item_name, b"ignore") {
+                let ctx = Ctx { reg, log, uid_gid_as_numbers: env.uid_gid_as_numbers, smi: policy.status_mgr };
+                let (expr, mask) = boolexpr::get_bool_expr(&ctx, item, item_name)?;
+                policy.run_attr_mask = policy.run_attr_mask.or(&mask);
+                policy.whitelist.push(Whitelist { expr, mask });
+            } else if eq_nocase(item_name, b"rule") || eq_nocase(item_name, b"policy") {
+                let rule = parse_rule_block(item, item_name, policy, filesets, reg, env)?;
+                policy.run_attr_mask = policy.run_attr_mask.or(&rule.attr_mask);
+                policy.rules.push(rule);
+            } else {
+                return Err(CfgError::inval(cat!(b"'", item_name, b"' sub-block unexpected in ", section_name,
+                    b" block, line ", line_of(item), b".")));
+            }
+        } else {
+            let (vname, value, extra) = access::key_value(item).expect("a variable");
+            if !eq_nocase(vname, b"ignore_fileclass") {
+                return Err(CfgError::inval(cat!(b"'", vname, b"' parameter unexpected in ", section_name,
+                    b" block, line ", line_of(item), b".")));
+            }
+            if extra {
+                return Err(CfgError::inval(cat!(b"Unexpected arguments for ", vname, b" parameter, line ",
+                    line_of(item), b".")));
+            }
+            let Some(fs) = filesets.iter().position(|f| eq_nocase(&f.id, value)) else {
+                return Err(CfgError::inval(cat!(b"Policy definition references unknown fileclass '", value, b"', line ",
+                    line_of(item), b".")));
+            };
+            filesets[fs].used_in_policy = true;
+            if let Some(r) = policy.rules.iter().find(|r| r.targets.contains(&fs)) {
+                return Err(CfgError::inval(cat!(b"Fileclass '", value,
+                    b"' is simultaneously ignored and referenced as a target for policy '", r.id, b"'")));
+            }
+            policy.run_attr_mask = policy.run_attr_mask.or(&filesets[fs].attr_mask);
+            policy.ignore_list.push(fs);
+        }
+    }
+    Ok(())
+}
+
+/// read_policies (all of the module) and set_policies (which translates
+/// the status managers' masks once they all exist).
+pub fn read_policies(cfg: &Config, reg: &mut Registry, env: &Env) -> Result<Policies, CfgError> {
+    let mut pols = read_definitions(cfg, reg, env)?;
+    read_filesets(cfg, &mut pols, reg, env)?;
+    for i in 0..pols.policy_list.len() {
+        read_policy(cfg, &mut pols, i, reg, env)?;
+    }
+    reg.update_masks();
+    Ok(pols)
+}
+
 // --- the harness's dump (dump_defs in rust/difftest/c/cfgload.c) -------------------
 
+fn dump_action(o: &mut Vec<u8>, a: &Action) {
+    o.extend_from_slice(format!(" action={}", a.type_value()).as_bytes());
+    match a {
+        Action::Function(f) => {
+            o.push(b':');
+            boolexpr::esc(o, f);
+        }
+        Action::Command(argv) => {
+            for (i, x) in argv.iter().enumerate() {
+                o.push(if i == 0 { b':' } else { b',' });
+                boolexpr::esc(o, x);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn dump_params(o: &mut Vec<u8>, p: &Params) {
+    o.push(b'{');
+    for (i, (k, v)) in p.iter().enumerate() {
+        if i > 0 {
+            o.push(b',');
+        }
+        boolexpr::esc(o, k);
+        o.push(b':');
+        boolexpr::esc(o, v);
+    }
+    o.push(b'}');
+}
+
+fn dump_str(o: &mut Vec<u8>, n: &Node, numbers: bool) {
+    match boolexpr::to_str(n, numbers) {
+        Some(s) => boolexpr::esc(o, &s),
+        None => boolexpr::esc(o, b"<error>"),
+    }
+}
+
+/// The harness's "policies" dump: definitions, rules, fileclasses, and
+/// the status managers' translated masks.
+pub fn dump_full(pols: &Policies, reg: &Registry, numbers: bool) -> Vec<u8> {
+    let mut o = b"policies\n".to_vec();
+    o.extend_from_slice(&dump_with(pols, reg, numbers, true));
+    o
+}
+
 pub fn dump(pols: &Policies, reg: &Registry, uid_gid_as_numbers: bool) -> Vec<u8> {
+    dump_with(pols, reg, uid_gid_as_numbers, false)
+}
+
+fn dump_with(pols: &Policies, reg: &Registry, uid_gid_as_numbers: bool, full: bool) -> Vec<u8> {
     use boolexpr::esc;
+    let numbers = uid_gid_as_numbers;
     let mut o = format!("defs count={} manage_deleted={}\n", pols.policy_list.len(), pols.manage_deleted as u32).into_bytes();
     for s in &reg.instances {
         o.extend_from_slice(format!("smi {} name=", s.smi_index).as_bytes());
@@ -450,7 +951,12 @@ pub fn dump(pols: &Policies, reg: &Registry, uid_gid_as_numbers: bool) -> Vec<u8
         esc(&mut o, &s.user_name);
         o.extend_from_slice(b" sm=");
         esc(&mut o, s.sm.name.as_bytes());
-        o.extend_from_slice(format!(" info_offset={}\n", s.sm_info_offset).as_bytes());
+        o.extend_from_slice(format!(" info_offset={}", s.sm_info_offset).as_bytes());
+        if full {
+            o.extend_from_slice(format!(" fresh={} cached={} softrm_filter={} softrm_table={}", s.status_mask_fresh.dump(),
+                s.status_mask_cached.dump(), s.softrm_filter_mask.dump(), s.softrm_table_mask.dump()).as_bytes());
+        }
+        o.push(b'\n');
     }
     for (i, a) in reg.attrs.iter().enumerate() {
         o.extend_from_slice(format!("sm_attr {i} db=").as_bytes());
@@ -462,20 +968,7 @@ pub fn dump(pols: &Policies, reg: &Registry, uid_gid_as_numbers: bool) -> Vec<u8
     for p in &pols.policy_list {
         o.extend_from_slice(b"policy ");
         esc(&mut o, &p.name);
-        o.extend_from_slice(format!(" action={}", p.default_action.type_value()).as_bytes());
-        match &p.default_action {
-            Action::Function(f) => {
-                o.push(b':');
-                esc(&mut o, f);
-            }
-            Action::Command(argv) => {
-                for (i, a) in argv.iter().enumerate() {
-                    o.push(if i == 0 { b':' } else { b',' });
-                    esc(&mut o, a);
-                }
-            }
-            _ => {}
-        }
+        dump_action(&mut o, &p.default_action);
         o.extend_from_slice(format!(" run_mask={}", p.run_attr_mask.dump()).as_bytes());
         match p.status_mgr {
             Some(s) => o.extend_from_slice(format!(" smi={s}").as_bytes()),
@@ -495,11 +988,55 @@ pub fn dump(pols: &Policies, reg: &Registry, uid_gid_as_numbers: bool) -> Vec<u8
         o.extend_from_slice(b"\n  scope ");
         boolexpr::dump(&mut o, &p.scope);
         o.extend_from_slice(b"\n  scope_str ");
-        match boolexpr::to_str(&p.scope, uid_gid_as_numbers) {
-            Some(s) => esc(&mut o, &s),
-            None => esc(&mut o, b"<error>"),
-        }
+        dump_str(&mut o, &p.scope, numbers);
         o.push(b'\n');
+        if !full {
+            continue;
+        }
+        for (i, w) in p.whitelist.iter().enumerate() {
+            o.extend_from_slice(format!("  ignore {i} mask={} ", w.mask.dump()).as_bytes());
+            boolexpr::dump(&mut o, &w.expr);
+            o.push(b' ');
+            dump_str(&mut o, &w.expr, numbers);
+            o.push(b'\n');
+        }
+        for f in &p.ignore_list {
+            o.extend_from_slice(format!("  ignore_fileclass {f}\n").as_bytes());
+        }
+        for r in &p.rules {
+            o.extend_from_slice(b"  rule ");
+            esc(&mut o, &r.id);
+            o.extend_from_slice(b" targets=");
+            o.extend_from_slice(r.targets.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(",").as_bytes());
+            dump_action(&mut o, &r.action);
+            o.extend_from_slice(format!(" mask={} params=", r.attr_mask.dump()).as_bytes());
+            dump_params(&mut o, &r.params);
+            o.extend_from_slice(b"\n    condition ");
+            boolexpr::dump(&mut o, &r.condition);
+            o.extend_from_slice(b"\n    condition_str ");
+            dump_str(&mut o, &r.condition, numbers);
+            o.push(b'\n');
+        }
+    }
+    if full {
+        o.extend_from_slice(format!("filesets count={} mask={}\n", pols.filesets.len(), pols.global_fileset_mask.dump()).as_bytes());
+        for (i, f) in pols.filesets.iter().enumerate() {
+            o.extend_from_slice(format!("fileclass {i} ").as_bytes());
+            esc(&mut o, &f.id);
+            o.extend_from_slice(format!(" matchable={} used_in_policy={} mask={}\n  definition ", f.matchable as u32,
+                f.used_in_policy as u32, f.attr_mask.dump()).as_bytes());
+            boolexpr::dump(&mut o, &f.definition);
+            o.extend_from_slice(b"\n  definition_str ");
+            dump_str(&mut o, &f.definition, numbers);
+            o.push(b'\n');
+            for (pol, params) in &f.params {
+                o.extend_from_slice(b"  params ");
+                esc(&mut o, pol);
+                o.push(b' ');
+                dump_params(&mut o, params);
+                o.push(b'\n');
+            }
+        }
     }
     o
 }

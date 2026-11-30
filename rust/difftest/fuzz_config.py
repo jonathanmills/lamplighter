@@ -36,7 +36,13 @@ TOKENS = [b"{", b"}", b"(", b")", b";", b",", b"=", b"==", b"!=", b"<>", b">", b
           b"define_policy p { scope = all; status_manager = none; default_action = none; default_lru_sort_attr = none; }\n",
           b"scope { size > 1 }", b" status == ok", b" p.status != failed", b" last_check > 1d", b" output == x",
           b" xattr.user.a == b", b" tree == \"/a/**/b\"", b" owner == root", b" rm_time > 1", b" type == file",
-          b"status_manager = basic;", b"status_manager = checker;", b"status_manager = alerter;", b"**", b"?"]
+          b"status_manager = basic;", b"status_manager = checker;", b"status_manager = alerter;", b"**", b"?",
+          # fileclasses and rules (stage 2a.4)
+          b"FileClass f { definition { size > 1 } }\n", b"Filesets { FileClass g { definition { f } } }\n",
+          b" union ", b" inter ", b"target_fileclass = f;", b"ignore_fileclass = f;", b"rule default { condition = true; }",
+          b"ignore { size > 1 }", b"purge_action_params { a = \"{path}\"; }", b"action_params { k = v; }",
+          b"condition = true;", b"report = no;", b"action = common.log;",
+          b"modeguard_config { set_mask = \"2770\"; }\n"]
 
 
 VALUES = [b"0", b"1", b"-1", b"+5", b" 7", b"12abc", b"99999999999", b"-99999999999", b"4294967296",
@@ -54,7 +60,7 @@ VALUES = [b"0", b"1", b"-1", b"+5", b" 7", b"12abc", b"99999999999", b"-99999999
           b"nomod", b'cmd("/bin/true {path}")', b'cmd("rbh-find {fullpath} {name}")', b'cmd("a \\"b")', b'cmd("")',
           b"cmd", b'cmd("{}")', b"last_access", b"last_mod", b"size", b"size(desc)", b"size(up)", b"rm_time",
           b"creation", b"last_check", b"last_alert", b"output", b"p.last_check", b"ok", b"failed", b"all",
-          b"all(1)"]
+          b"all(1)", b"f", b"F", b"default", b"true", b"\"{name}\"", b"\"{}\"", b"\"2770\"", b"\"77x\"", b"0007"]
 
 
 def mutate_value(rng: random.Random, data: bytes) -> bytes:

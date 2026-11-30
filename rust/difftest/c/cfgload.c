@@ -8,7 +8,8 @@
  * print the settings they produced, for the side-by-side tests of stage
  * 2a (doc/RUST-PLAN.md). The Rust example `cfgload` prints the same.
  *
- * Usage: cfgload MODULES FILE    (MODULES: e.g. global,log,updt,lmgr,defs)
+ * Usage: cfgload MODULES FILE    (MODULES: e.g. global,log,updt,lmgr,policies,smi;
+ *                                  defs: policies up to their definitions)
  * Output: "OK" and one line per module, or the error rbh_cfg_load would
  * return ("ERROR <message>", exit 1). Warnings go to stderr, through the
  * C logging code, as in the real programs.
@@ -172,9 +173,139 @@ static void dump_action(const policy_action_t *a)
     }
 }
 
-static void dump_defs(void)
+static char str[1 << 20];
+
+static void dump_str(const bool_node_t *n)
 {
-    static char str[1 << 20];
+    if (BoolExpr2str((bool_node_t *)n, str, sizeof(str)) < 0)
+        strcpy(str, "<error>");
+    esc(str);
+}
+
+static int cmp_str(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* action params, sorted by key (a hash table has no defined order) */
+static void dump_params(const action_params_t *params)
+{
+    GHashTableIter iter;
+    gpointer key, value;
+    char **keys;
+    unsigned int n = 0, i;
+
+    printf("{");
+    if (params->param_set == NULL) {
+        printf("}");
+        return;
+    }
+    keys = calloc(g_hash_table_size(params->param_set) + 1, sizeof(char *));
+    g_hash_table_iter_init(&iter, params->param_set);
+    while (g_hash_table_iter_next(&iter, &key, &value))
+        keys[n++] = key;
+    qsort(keys, n, sizeof(char *), cmp_str);
+    for (i = 0; i < n; i++) {
+        if (i)
+            printf(",");
+        esc(keys[i]);
+        printf(":");
+        esc(g_hash_table_lookup(params->param_set, keys[i]));
+    }
+    printf("}");
+    free(keys);
+}
+
+static int fset_index(const fileset_item_t *f)
+{
+    return (int)(f - policies.fileset_list);
+}
+
+/* fileclasses (2a.4) */
+static void dump_filesets(void)
+{
+    unsigned int i;
+
+    printf("filesets count=%u", policies.fileset_count);
+    dump_mask("mask", policies.global_fileset_mask);
+    printf("\n");
+    for (i = 0; i < policies.fileset_count; i++) {
+        const fileset_item_t *f = &policies.fileset_list[i];
+
+        printf("fileclass %u ", i);
+        esc(f->fileset_id);
+        printf(" matchable=%u used_in_policy=%u", f->matchable,
+               f->used_in_policy);
+        dump_mask("mask", f->attr_mask);
+        printf("\n  definition ");
+        dump_node(&f->definition, NULL);
+        printf("\n  definition_str ");
+        dump_str(&f->definition);
+        printf("\n");
+        if (f->policy_action_params) {
+            GHashTableIter iter;
+            gpointer key, value;
+            char **keys;
+            unsigned int n = 0, j;
+
+            keys = calloc(g_hash_table_size(f->policy_action_params) + 1,
+                          sizeof(char *));
+            g_hash_table_iter_init(&iter, f->policy_action_params);
+            while (g_hash_table_iter_next(&iter, &key, &value))
+                keys[n++] = key;
+            qsort(keys, n, sizeof(char *), cmp_str);
+            for (j = 0; j < n; j++) {
+                printf("  params ");
+                esc(keys[j]);
+                printf(" ");
+                dump_params(g_hash_table_lookup(f->policy_action_params,
+                                                keys[j]));
+                printf("\n");
+            }
+            free(keys);
+        }
+    }
+}
+
+/* a policy's rules (2a.4) */
+static void dump_rules(const policy_descr_t *p)
+{
+    const policy_rules_t *r = &p->rules;
+    unsigned int i, j;
+
+    for (i = 0; i < r->whitelist_count; i++) {
+        printf("  ignore %u", i);
+        dump_mask("mask", r->whitelist_rules[i].attr_mask);
+        printf(" ");
+        dump_node(&r->whitelist_rules[i].bool_expr, p->status_mgr);
+        printf(" ");
+        dump_str(&r->whitelist_rules[i].bool_expr);
+        printf("\n");
+    }
+    for (i = 0; i < r->ignore_count; i++)
+        printf("  ignore_fileclass %d\n", fset_index(r->ignore_list[i]));
+    for (i = 0; i < r->rule_count; i++) {
+        const rule_item_t *ru = &r->rules[i];
+
+        printf("  rule ");
+        esc(ru->rule_id);
+        printf(" targets=");
+        for (j = 0; j < ru->target_count; j++)
+            printf(j ? ",%d" : "%d", fset_index(ru->target_list[j]));
+        dump_action(&ru->action);
+        dump_mask("mask", ru->attr_mask);
+        printf(" params=");
+        dump_params(&ru->action_params);
+        printf("\n    condition ");
+        dump_node(&ru->condition, p->status_mgr);
+        printf("\n    condition_str ");
+        dump_str(&ru->condition);
+        printf("\n");
+    }
+}
+
+static void dump_defs(bool full)
+{
     unsigned int i;
     sm_instance_t *smi;
 
@@ -189,7 +320,14 @@ static void dump_defs(void)
         esc(smi->user_name);
         printf(" sm=");
         esc(smi->sm->name);
-        printf(" info_offset=%u\n", smi->sm_info_offset);
+        printf(" info_offset=%u", smi->sm_info_offset);
+        if (full) {
+            dump_mask("fresh", smi->status_mask_fresh);
+            dump_mask("cached", smi->status_mask_cached);
+            dump_mask("softrm_filter", smi->softrm_filter_mask);
+            dump_mask("softrm_table", smi->softrm_table_mask);
+        }
+        printf("\n");
     }
     for (i = 0; i < sm_attr_count; i++) {
         printf("sm_attr %u db=", i);
@@ -225,10 +363,39 @@ static void dump_defs(void)
             printf("-");
         printf("\n  scope ");
         dump_node(&p->scope, p->status_mgr);
-        if (BoolExpr2str((bool_node_t *)&p->scope, str, sizeof(str)) < 0)
-            strcpy(str, "<error>");
         printf("\n  scope_str ");
-        esc(str);
+        dump_str(&p->scope);
+        printf("\n");
+        if (full)
+            dump_rules(p);
+    }
+    if (full)
+        dump_filesets();
+}
+
+/* the status managers' own configuration (2a.4): the modules' config
+ * structures, from the configuration tab smi_cfg_hdlr filled */
+typedef struct {
+    mode_t set_mask;
+    mode_t clear_mask;
+} modeguard_cfg_t;
+
+static void **smi_tab;
+
+static void dump_smi(void)
+{
+    unsigned int i;
+    sm_instance_t *smi;
+
+    printf(" count=%u\n", sm_inst_count);
+    for (i = 0; (smi = get_sm_instance(i)) != NULL; i++) {
+        printf("smicfg %u ", i);
+        esc(smi->sm->name);
+        if (!strcmp(smi->sm->name, "modeguard") && smi_tab && smi_tab[i]) {
+            modeguard_cfg_t *c = smi_tab[i];
+
+            printf(" set_mask=%o clear_mask=%o", c->set_mask, c->clear_mask);
+        }
         printf("\n");
     }
 }
@@ -290,7 +457,14 @@ static void dump_module(const char *m)
         I("connect_retry_max", lmgr_config.connect_retry_max);
         I("acct", lmgr_config.acct);
     } else if (!strcmp(m, "defs")) {
-        dump_defs();
+        dump_defs(false);
+        return;
+    } else if (!strcmp(m, "policies")) {
+        printf("\ndefs");
+        dump_defs(true);
+        return;
+    } else if (!strcmp(m, "smi")) {
+        dump_smi();
         return;
     }
     putchar('\n');
@@ -323,6 +497,10 @@ static mod_cfg_funcs_t *handler(const char *m)
 {
     if (!strcmp(m, "defs"))
         return &defs_hdlr;
+    if (!strcmp(m, "policies"))
+        return &policies_cfg_hdlr;
+    if (!strcmp(m, "smi"))
+        return &smi_cfg_hdlr;
     if (!strcmp(m, "global"))
         return &global_cfg_hdlr;
     if (!strcmp(m, "log"))
@@ -385,6 +563,8 @@ int main(int argc, char **argv)
             putchar('\n');
             return 1;
         }
+        if (!strcmp(m, "smi"))
+            smi_tab = cfg;
         snprintf(done[ndone++], 32, "%s", m);
     }
     printf("OK\n");

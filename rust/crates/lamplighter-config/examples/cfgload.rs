@@ -51,6 +51,11 @@ fn main() {
                         let numbers = l.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
                         lamplighter_config::policies::dump(p, &l.registry, numbers)
                     }),
+                    "policies" => l.policies.as_ref().map(|p| {
+                        let numbers = l.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
+                        lamplighter_config::policies::dump_full(p, &l.registry, numbers)
+                    }),
+                    "smi" => l.smi.as_ref().map(|c| lamplighter_config::smcfg::dump(c, &l.registry)),
                     _ => None,
                 };
                 if let Some(line) = line {

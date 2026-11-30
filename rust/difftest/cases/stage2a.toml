@@ -44,66 +44,85 @@ stderr = true
 files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{here}/config-cases/modules/*.conf",
          "{src}/webui/devenv/engine/lamplighter.conf", "{here}/difftest.conf"]
 
+# Stage 2a.4: the whole policies module (fileclasses, rules, ignore
+# conditions, action parameters) and the status managers' own
+# configuration blocks, with the masks set_policies() translates.
+
 [[case]]
-name = "defs: test suite, tmpfs policies, numeric uid/gid no"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: edge cases"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
+stderr = true
+files = ["{here}/config-cases/policies/*.conf", "{here}/config-cases/defs/*.conf"]
+
+[[case]]
+name = "policies: templates, parser and module cases"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
+stderr = true
+files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{here}/config-cases/modules/*.conf",
+         "{src}/webui/devenv/engine/lamplighter.conf", "{here}/difftest.conf"]
+
+[[case]]
+name = "policies: test suite, tmpfs policies, numeric uid/gid no"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-tmpfs.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "no" }
 
 [[case]]
-name = "defs: test suite, tmpfs policies, numeric uid/gid yes"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: test suite, tmpfs policies, numeric uid/gid yes"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-tmpfs.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "yes" }
 
 [[case]]
-name = "defs: test suite, lhsm policies, numeric uid/gid no"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: test suite, lhsm policies, numeric uid/gid no"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-lhsm.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "no" }
 
 [[case]]
-name = "defs: test suite, lhsm policies, numeric uid/gid yes"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: test suite, lhsm policies, numeric uid/gid yes"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-lhsm.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "yes" }
 
 [[case]]
-name = "defs: test suite, backup policies, numeric uid/gid no"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: test suite, backup policies, numeric uid/gid no"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-backup.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "no" }
 
 [[case]]
-name = "defs: test suite, backup policies, numeric uid/gid yes"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: test suite, backup policies, numeric uid/gid yes"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-backup.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "yes" }
 
 [[case]]
-name = "defs: test suite, shook policies, numeric uid/gid no"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: test suite, shook policies, numeric uid/gid no"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-shook.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "no" }
 
 [[case]]
-name = "defs: test suite, shook policies, numeric uid/gid yes"
-reference = ["{cload}", "global,log,updt,lmgr,defs", "{file}"]
-candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,defs", "{file}"]
+name = "policies: test suite, shook policies, numeric uid/gid yes"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{src}/tests/test_suite/cfg/*.conf"]
 env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-shook.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "yes" }

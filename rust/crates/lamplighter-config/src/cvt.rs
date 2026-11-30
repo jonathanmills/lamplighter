@@ -177,14 +177,20 @@ fn errno_ptr() -> *mut c_int {
 
 /// strtol(s, &end, 0): (value, errno, whether any digit was read)
 pub fn strtol0(s: &[u8]) -> (i64, c_int, bool) {
+    let (n, e, end) = strtol(s, 0);
+    (n, e, end != 0)
+}
+
+/// strtol(s, &end, base): (value, errno, offset of end)
+pub fn strtol(s: &[u8], base: c_int) -> (i64, c_int, usize) {
     let v = c(s);
     let mut end: *mut c_char = std::ptr::null_mut();
     // SAFETY: a valid C string; errno is this thread's.
     unsafe {
         *errno_ptr() = 0;
-        let n = libc::strtol(v.as_ptr(), &mut end, 0);
+        let n = libc::strtol(v.as_ptr(), &mut end, base);
         let e = *errno_ptr();
-        (n as i64, e, end as *const c_char != v.as_ptr())
+        (n as i64, e, end.offset_from(v.as_ptr()) as usize)
     }
 }
 

@@ -74,12 +74,12 @@ python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release
     --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
     "$here/config-cases/modules/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
 
-# Stage 2a.3: the policy definitions, on the test suite's configurations
-# too (with the test suite's tmpfs policies included)
+# Stages 2a.3 and 2a.4: the policies and status managers modules, on the
+# test suite's configurations too (with the test suite's tmpfs policies)
 (cd "$here/config-cases/inc" && \
  RBH_TEST_POLICIES=/build/difftest-env/policies-tmpfs.inc RH_ROOT=/tmp/mnt.rbh FS_TYPE=ext4 RH_DB=robinhood_test \
  RBH_TEST_LAST_ACCESS_ONLY_ATIME=no RBH_NUM_UIDGID=no LD_LIBRARY_PATH="$ref/src/modules/.libs" \
  python3.12 "$here/fuzz_config.py" \
-    --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr,defs \
+    --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr,policies,smi \
     --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
-    "$here/config-cases/defs/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
+    "$here/config-cases/defs/*.conf" "$here/config-cases/policies/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")

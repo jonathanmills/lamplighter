@@ -582,6 +582,59 @@ pub fn get_bool_expr(ctx: &Ctx, block: &Item, block_name: &[u8]) -> Result<(Node
     }
 }
 
+/// build_set_expr: `lookup` gives a fileclass's definition and mask
+/// (C searches every fileclass slot allocated so far, case-insensitively).
+fn build_set(e: &tree::SetExpr, mask: &mut AttrMask, lookup: &dyn Fn(&[u8]) -> Option<(Node, AttrMask)>)
+    -> Result<Node, CfgError> {
+    Ok(match e {
+        tree::SetExpr::Singleton(name) => match lookup(name) {
+            Some((n, m)) => {
+                *mask = mask.or(&m);
+                n
+            }
+            None => return Err(CfgError::new(ENOENT, cat!(b"FileClass '", name, b"' is undefined"))),
+        },
+        tree::SetExpr::Not(a) => Node::Unary(BoolOp::Not, Box::new(build_set(a, mask, lookup)?)),
+        tree::SetExpr::Union(a, b) => {
+            let a = build_set(a, mask, lookup)?;
+            Node::Binary(BoolOp::Or, Box::new(a), Box::new(build_set(b, mask, lookup)?))
+        }
+        tree::SetExpr::Inter(a, b) => {
+            let a = build_set(a, mask, lookup)?;
+            Node::Binary(BoolOp::And, Box::new(a), Box::new(build_set(b, mask, lookup)?))
+        }
+    })
+}
+
+/// GetSetExpr: a union/intersection/negation of fileclasses.
+pub fn get_set_expr(block: &Item, block_name: &[u8], lookup: &dyn Fn(&[u8]) -> Option<(Node, AttrMask)>)
+    -> Result<(Node, AttrMask), CfgError> {
+    if access::kind(block) != Kind::Block {
+        return Err(CfgError::inval(cat!(b"'", block_name, b"' is expected to be a block")));
+    }
+    let content = access::content(block);
+    let Some(sub) = content.first() else {
+        return Err(CfgError::new(ENOENT, cat!(b"'", block_name, b"' block is empty, line ",
+            access::line(block).to_string())));
+    };
+    let Item::Set { set, line } = sub else {
+        return Err(CfgError::inval(cat!(b"Union/intersection/negation of classes expected in block '", block_name,
+            b"', line ", access::line(sub).to_string())));
+    };
+    if content.len() > 1 {
+        return Err(CfgError::inval(cat!(b"A single expression is expected in block '", block_name, b"', line ",
+            line.to_string())));
+    }
+    let mut mask = AttrMask::NULL;
+    match build_set(set, &mut mask, lookup) {
+        Ok(n) => Ok((n, mask)),
+        Err(mut e) => {
+            e.msg.extend_from_slice(format!(", line {line}").as_bytes());
+            Err(e)
+        }
+    }
+}
+
 // --- printing -------------------------------------------------------------------
 
 /// op2str

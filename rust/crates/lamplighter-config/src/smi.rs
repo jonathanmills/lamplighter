@@ -17,6 +17,10 @@
 //! third-party module) is the one intended difference: the C tools load
 //! it, the Rust tools report it as unsupported.
 
+use crate::attrs::{mask, AttrMask, ATTR_INDEX_MODE};
+// used by the Lustre/HSM modules' masks
+#[allow(unused_imports)]
+use crate::attrs::{ATTR_INDEX_FULLPATH, ATTR_INDEX_LAST_MOD, ATTR_INDEX_NAME, ATTR_INDEX_SIZE, ATTR_INDEX_TYPE};
 use crate::cat;
 use crate::cvt::eq_nocase;
 use crate::logs::{self, LogState, LVL_CRIT, LVL_DEBUG};
@@ -46,6 +50,16 @@ pub const SM_SHARED: u32 = 1 << 0;
 pub const SM_DELETED: u32 = 1 << 1;
 pub const SM_MULTI_ACTION: u32 = 1 << 2;
 
+/// Which configuration block a status manager reads (its cfg_funcs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmConfigKind {
+    None,
+    Modeguard,
+    Lhsm,
+    /// backup.c, as librbh_mod_backup or librbh_mod_shook
+    Backup,
+}
+
 /// status_manager_t, as far as configuration needs it.
 #[derive(Debug)]
 pub struct StatusManager {
@@ -55,6 +69,13 @@ pub struct StatusManager {
     pub info: &'static [InfoDef],
     /// check_action_name (strcasecmp against these), or None
     pub actions: Option<&'static [&'static str]>,
+    /// generic masks (SMI_MASK(0), GENERIC_INFO_BIT(n)) of the attributes
+    /// it needs, and of those that decide and fill the SOFTRM table
+    pub needs_cached: AttrMask,
+    pub needs_fresh: AttrMask,
+    pub softrm_filter: AttrMask,
+    pub softrm_table: AttrMask,
+    pub config: SmConfigKind,
 }
 
 /// A module: what its library exports.
@@ -71,6 +92,12 @@ pub struct Module {
     pub schedulers: Option<&'static [&'static str]>,
 }
 
+const NONE: AttrMask = AttrMask::NULL;
+
+const fn m(std: u32, status: u32, sm_info: u64) -> AttrMask {
+    AttrMask { std, status, sm_info }
+}
+
 const fn info(user_name: &'static str, db_name: &'static str, crit_type: CritType) -> InfoDef {
     InfoDef { user_name, db_name, crit_type }
 }
@@ -79,12 +106,14 @@ const fn info(user_name: &'static str, db_name: &'static str, crit_type: CritTyp
 
 static BASIC_SM: StatusManager = StatusManager {
     name: "basic", flags: 0, statuses: &["ok", "failed"], info: &[], actions: None,
+    needs_cached: NONE, needs_fresh: NONE, softrm_filter: NONE, softrm_table: NONE, config: SmConfigKind::None,
 };
 
 static ALERTER_SM: StatusManager = StatusManager {
     name: "alerter", flags: 0, statuses: &["clear", "alert"],
     info: &[info("last_check", "lstchk", CritType::Duration), info("last_alert", "lstalrt", CritType::Duration)],
     actions: None,
+    needs_cached: NONE, needs_fresh: NONE, softrm_filter: NONE, softrm_table: NONE, config: SmConfigKind::None,
 };
 
 static CHECKER_SM: StatusManager = StatusManager {
@@ -92,10 +121,13 @@ static CHECKER_SM: StatusManager = StatusManager {
     info: &[info("last_check", "lstchk", CritType::Duration), info("last_success", "lstsuc", CritType::Duration),
             info("output", "out", CritType::String)],
     actions: None,
+    needs_cached: NONE, needs_fresh: NONE, softrm_filter: NONE, softrm_table: NONE, config: SmConfigKind::None,
 };
 
 static MODEGUARD_SM: StatusManager = StatusManager {
     name: "modeguard", flags: 0, statuses: &["ok", "invalid"], info: &[], actions: None,
+    needs_cached: NONE, needs_fresh: m(mask(ATTR_INDEX_MODE), 0, 0), softrm_filter: NONE, softrm_table: NONE,
+    config: SmConfigKind::Modeguard,
 };
 
 #[cfg(feature = "lhsm")]
@@ -106,26 +138,40 @@ static LHSM_SM: StatusManager = StatusManager {
             info("no_archive", "noarch", CritType::Bool), info("last_archive", "lstarc", CritType::Duration),
             info("last_restore", "lstrst", CritType::Duration), info("uuid", "uuid", CritType::String)],
     actions: Some(&["archive", "release", "removed", "deleted"]),
+    needs_cached: m(mask(ATTR_INDEX_TYPE), 1, 0),
+    needs_fresh: NONE,
+    softrm_filter: m(mask(ATTR_INDEX_TYPE), 1, 0),
+    // archive_id (info 0) and uuid (info 5)
+    softrm_table: m(0, 1, (1 << 0) | (1 << 5)),
+    config: SmConfigKind::Lhsm,
 };
 
 /// backup.c, built as librbh_mod_backup (HSM_LITE) and librbh_mod_shook
+/// (which also needs the name to recognise shook's special files)
 #[allow(unused_macros)]
 macro_rules! backup_sm {
-    ($name:expr, $actions:expr) => {
+    ($name:expr, $actions:expr, $filter_std:expr) => {
         StatusManager {
             name: $name, flags: SM_SHARED | SM_DELETED | SM_MULTI_ACTION,
             statuses: &["new", "modified", "retrieving", "archiving", "synchro", "released", "release_pending"],
             info: &[info("backend_path", "bkpath", CritType::String), info("last_archive", "lstarc", CritType::Duration)],
             actions: Some($actions),
+            needs_cached: m(mask(ATTR_INDEX_TYPE) | mask(ATTR_INDEX_FULLPATH), 0, 1 << 0),
+            needs_fresh: m(mask(ATTR_INDEX_LAST_MOD) | mask(ATTR_INDEX_SIZE), 0, 0),
+            softrm_filter: m($filter_std, 1, 0),
+            softrm_table: m(mask(ATTR_INDEX_TYPE) | mask(ATTR_INDEX_FULLPATH) | mask(ATTR_INDEX_SIZE)
+                            | mask(ATTR_INDEX_LAST_MOD), 1, 1 << 0),
+            config: SmConfigKind::Backup,
         }
     };
 }
 
 #[cfg(all(feature = "lustre", feature = "fid"))]
-static BACKUP_SM: StatusManager = backup_sm!("backup", &["archive", "removed", "deleted"]);
+static BACKUP_SM: StatusManager = backup_sm!("backup", &["archive", "removed", "deleted"], mask(ATTR_INDEX_TYPE));
 
 #[cfg(feature = "shook")]
-static SHOOK_SM: StatusManager = backup_sm!("shook", &["archive", "release", "removed", "deleted"]);
+static SHOOK_SM: StatusManager = backup_sm!("shook", &["archive", "release", "removed", "deleted"],
+                                            mask(ATTR_INDEX_TYPE) | mask(ATTR_INDEX_NAME));
 
 #[cfg(feature = "shook_lhsmify")]
 const SHOOK_ACTIONS: &[&str] = &["shook.release", "shook.recover", "shook.release_lhsmify", "shook.lhsmify"];
@@ -226,6 +272,29 @@ pub struct Smi {
     pub sm: &'static StatusManager,
     pub smi_index: u32,
     pub sm_info_offset: u32,
+    /// the masks smi_update_masks() translates, once all instances exist
+    pub status_mask_fresh: AttrMask,
+    pub status_mask_cached: AttrMask,
+    pub softrm_filter_mask: AttrMask,
+    pub softrm_table_mask: AttrMask,
+}
+
+impl Smi {
+    /// actual_mask: a status manager's generic mask, for this instance
+    fn actual_mask(&self, mut mask: AttrMask) -> AttrMask {
+        let range = if self.sm.info.is_empty() { 0 } else { (1u64 << self.sm.info.len()) - 1 };
+        let gen_info = mask.sm_info & range;
+        let gen_status = mask.status & 1;
+        mask.sm_info &= !gen_info;
+        mask.status &= !gen_status;
+        if gen_info != 0 {
+            mask.sm_info |= gen_info << self.sm_info_offset;
+        }
+        if gen_status != 0 {
+            mask.status |= 1 << self.smi_index;
+        }
+        mask
+    }
 }
 
 /// struct _sm_attr_info
@@ -338,6 +407,12 @@ impl Registry {
             logs::display(log, LVL_CRIT, "smi_create", b"Too many policy-specific attributes: max 64 supported");
             return None;
         }
+        // C grows its attribute array with realloc(ptr, total * size): when
+        // the total is still 0 after the first instance, glibc frees the
+        // array and returns NULL, and the instance cannot be created
+        if count > 0 && self.attrs.len() + sm.info.len() == 0 {
+            return None;
+        }
         let offset = if count == 0 { 0 } else { self.attrs.len() as u32 };
         for def in sm.info {
             self.attrs.push(SmAttrInfo {
@@ -354,8 +429,24 @@ impl Registry {
             sm,
             smi_index: count,
             sm_info_offset: offset,
+            status_mask_fresh: AttrMask::NULL,
+            status_mask_cached: AttrMask::NULL,
+            softrm_filter_mask: AttrMask::NULL,
+            softrm_table_mask: AttrMask::NULL,
         });
         Some(count)
+    }
+
+    /// smi_update_masks: once all instances exist
+    pub fn update_masks(&mut self) {
+        for i in self.instances.iter_mut() {
+            i.status_mask_fresh = i.actual_mask(i.sm.needs_fresh);
+            i.status_mask_cached = i.actual_mask(i.sm.needs_cached);
+            if i.sm.flags & SM_DELETED != 0 {
+                i.softrm_table_mask = i.actual_mask(i.sm.softrm_table);
+                i.softrm_filter_mask = i.actual_mask(i.sm.softrm_filter);
+            }
+        }
     }
 
     pub fn smi(&self, index: u32) -> &Smi {

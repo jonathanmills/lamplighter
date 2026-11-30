@@ -23,8 +23,12 @@ pub struct Loaded {
     pub log: Option<LogConfig>,
     pub updt: Option<UpdtParams>,
     pub lmgr: Option<LmgrConfig>,
-    /// the policy definitions so far (stage 2a.3: "defs")
+    /// the policy definitions only (stage 2a.3: "defs")
     pub defs: Option<Policies>,
+    /// the whole policies module (stage 2a.4)
+    pub policies: Option<Policies>,
+    /// the status managers' configurations (stage 2a.4)
+    pub smi: Option<Vec<crate::smcfg::SmConfig>>,
     /// loaded modules and status manager instances (process-wide in C)
     pub registry: Registry,
     /// log_config as the C code would hold it (initial value, then Log's)
@@ -33,7 +37,7 @@ pub struct Loaded {
 
 /// The modules, in rbh_cfg.c's order, with the C module names.
 pub const MODULES: &[(&str, &str)] = &[("global", "global"), ("log", "logs"), ("updt", "updt params"), ("lmgr", "list manager"),
-                                       ("defs", "policies")];
+                                       ("defs", "policies"), ("policies", "policies"), ("smi", "status managers")];
 
 /// Why loading failed: rbh_cfg_load's message.
 pub struct LoadError(pub Vec<u8>);
@@ -75,6 +79,12 @@ pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
                 let env = policies::Env { log: &state, uid_gid_as_numbers: numbers };
                 policies::read_definitions(&cfg, &mut out.registry, &env).map(|p| out.defs = Some(p))
             }
+            "policies" => {
+                let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
+                let env = policies::Env { log: &state, uid_gid_as_numbers: numbers };
+                policies::read_policies(&cfg, &mut out.registry, &env).map(|p| out.policies = Some(p))
+            }
+            "smi" => crate::smcfg::read_all(&cfg, &mut out.registry, &state).map(|c| out.smi = Some(c)),
             _ => unreachable!(),
         };
         if let Err(e) = r {

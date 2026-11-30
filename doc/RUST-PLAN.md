@@ -48,7 +48,7 @@ come from redesign that Rust makes less risky.
 |---|---|---|---|---|
 | 0 | `rust/0-foundations` | Cargo workspace, build and RPM integration (vendored crates), crate licence check, the side-by-side test harness (C reference from `v1.0.0`) | none: no shipped behaviour changes | done (merged) |
 | 1 | `rust/1-config` | The configuration parser (Robinhood syntax), proven against every test configuration and template, then fuzzed | reads text only | done (merged); see below |
-| 2a | `rust/2-lux-du` | The configuration-loading layer every tool loads (General, Log, ListManager, update parameters, fileclasses and policy definitions, status managers), proven identical to C | reads text only | in progress |
+| 2a | `rust/2-lux-du` | The configuration-loading layer every tool loads (General, Log, ListManager, update parameters, fileclasses and policy definitions, status managers), proven identical to C | reads text only | done (on the branch) |
 | 2b | `rust/2-lux-du` | `lux-du` in Rust on that layer, replacing the C binary in both packages | reads the database only | |
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | |
 | 4 | | `lamplighter-report` | reads the database only | |
@@ -125,6 +125,24 @@ The evidence (`devenv.sh rust-test`):
 Stage 1 replaces no binary: the parser is a library, used from stage 2
 by the Rust tools.
 
+## Stage 2a: C behaviour kept on purpose
+
+Behaviour that looks wrong but is defined, so the Rust code keeps it:
+- **A fileclass that names itself** (`FileClass a { definition { a } }`)
+  is accepted and matches nothing: C copies its own still-empty definition
+  (a constant false).
+- **`modeguard_config` masks**: an invalid octal value (`set_mask = "77x"`)
+  is reported, but the digits read before the error are kept (077).
+- **Within one rule**, a fileclass can be named twice as a target; only
+  other rules are checked.
+- **Two status managers without attributes** (two `basic` or `modeguard`
+  policies, with no instance holding attributes before them): the second
+  one fails with `Could not load status manager '...'`. C grows its
+  attribute array with `realloc(ptr, 0)`, which glibc defines as freeing
+  it and returning NULL. Found by the fuzzer.
+- **Names longer than 127 bytes** (fileclasses, rules) are cut to 127 for
+  storage but compared in full, so such duplicates are not detected.
+
 ## Stage 2a: undefined behaviour in the C code
 
 Making the Rust loader identical means pinning down what the C code does
@@ -143,6 +161,11 @@ listed here:
   **Decided 2026-11-30 (maintainer): fail closed.** A rule must never act
   on an unidentified user's files, so loading the configuration stops; this
   holds for policy scopes, fileclasses and rules alike.
+- **A fileclass named in a `Filesets` section before its own block** (`Filesets { FileClass a { definition { b } } FileClass b { ... } }`):
+  C has already allocated b's slot without initialising it, and compares
+  its name with memory left by malloc. The reference build never matches,
+  so the Rust code reports `FileClass 'b' is undefined`, as for any name
+  not defined yet.
 - **Buffer overflows on hostile input** (a module name prefix of 128 bytes
   or more in `<module>.<action>`; a `tree`/`path` condition whose `?`
   wildcards grow it past 1023 or 4095 bytes): C overwrites its stack. The

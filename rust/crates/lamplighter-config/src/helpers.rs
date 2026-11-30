@@ -146,6 +146,31 @@ pub fn get_string(cfg: &Config, block: &Item, block_name: &[u8], var: &[u8], fla
     Ok(Param { value: target, extra })
 }
 
+/// GetCommandParam (no extra arguments): the command's words, or None
+/// for an empty value.
+pub fn get_command(cfg: &Config, block: &Item, block_name: &[u8], var: &[u8], flags: u32)
+    -> Result<Param<Option<Vec<Vec<u8>>>>, CfgError> {
+    let f = get_cfg_param(cfg, block, block_name, var, flags)?;
+    let value = s(f.value);
+    if flags & NO_WILDCARDS != 0 && wildcards_in(value) {
+        return Err(CfgError::inval(cat!(b"Wildcards are not allowed in '", s(block_name), b"::", s(var), b"', line ",
+            line_of(&f))));
+    }
+    let mut argv = None;
+    if !value.is_empty() {
+        let words = crate::policies::glib::shell_parse_argv(value)
+            .map_err(|m| CfgError::inval(cat!(b"Cannot parse '", value, b"': ", m)))?;
+        if !words.is_empty() {
+            argv = Some(words);
+        }
+    }
+    if f.extra {
+        return Err(CfgError::inval(cat!(b"Unexpected options for parameter '", s(block_name), b"::", s(var),
+            b"', line ", line_of(&f))));
+    }
+    Ok(Param { value: argv, extra: Vec::new() })
+}
+
 /// GetBoolParam
 pub fn get_bool(cfg: &Config, block: &Item, block_name: &[u8], var: &[u8], flags: u32, allow_extra: bool)
     -> Result<Param<bool>, CfgError> {
