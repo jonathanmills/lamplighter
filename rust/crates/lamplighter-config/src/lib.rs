@@ -40,6 +40,9 @@ pub mod tree;
 
 pub use tree::{c_print, dump, BoolExpr, Item, Op, SetExpr};
 
+/// A C string's bytes: up to the first NUL.
+pub use lexer::cstr;
+
 /// Why a configuration could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {

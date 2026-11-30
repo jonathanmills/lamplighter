@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 2b (doc/RUST-PLAN.md): the list manager layer of the read-only
+# tools. The C dbtest (c/dbtest.c, the reference list manager) and the
+# Rust one (lamplighter-listmgr) must print the same results, errors and
+# log lines, and send the same SQL.
+
+[[case]]
+name = "db: connection and queries"
+reference = ["{cdb}", "{file}", "SELECT 1+1, NULL, 'a\\nb'", "SELECT * FROM nosuch", "SELEC x", "SET @a=1",
+             "SELECT COUNT(*) FROM ENTRIES", "SELECT varname FROM VARS ORDER BY varname", "esc:it's \"x\"\\",
+             "SELECT SLEEP(0), CONCAT('x', NULL)"]
+candidate = ["{rust}/examples/dbtest", "{file}", "SELECT 1+1, NULL, 'a\\nb'", "SELECT * FROM nosuch", "SELEC x",
+             "SET @a=1", "SELECT COUNT(*) FROM ENTRIES", "SELECT varname FROM VARS ORDER BY varname",
+             "esc:it's \"x\"\\", "SELECT SLEEP(0), CONCAT('x', NULL)"]
+stderr = true
+sql = true
+files = ["{here}/config-cases/db/*.conf"]

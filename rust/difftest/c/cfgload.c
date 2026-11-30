@@ -545,6 +545,7 @@ int main(int argc, char **argv)
         }
         cfg = h->new();
         h->set_default(cfg);
+        DisplayLog(LVL_DEBUG, "CfgLoader", "Loading %s config", h->module_name);
         rc = h->read(tree, cfg, msg_buf);
         if (rc != 0) {
             sprintf(err, "Error %d reading %s configuration:\n%s", rc,

@@ -14,6 +14,8 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
     sort = false        # optional: compare sorted lines (no defined order)
     stderr = true       # optional: also compare standard error
     env = { NAME = "value" }   # optional: environment for both commands
+    sql = true          # optional: also compare the SQL each side sends
+                        # (logged by c/sqllog.so, preloaded on libmariadb)
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
                         # matching file, with {file} in the commands
 
@@ -21,6 +23,7 @@ Placeholders: {ref} the C reference build, {cur} the current C build,
 {rust} cargo's release directory, {conf} the harness's engine config,
 {cdump} the C cfgdump (c/cfgdump.c, linked with the reference parser),
 {cload} the C cfgload (c/cfgload.c, the reference configuration modules),
+{cdb} the C dbtest (c/dbtest.c, the reference list manager),
 {src} the repository, {here} this directory.
 Log line prefixes (date, time, [pid/thread]) are normalized, since they
 differ between any two runs. Each side gets LD_LIBRARY_PATH for the
@@ -43,14 +46,29 @@ from pathlib import Path
 LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] ", re.M)
 
 
-def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str]) -> tuple[int, str, str]:
+SQL_SHIM = "/build/difftest-c/sqllog.so"
+
+
+def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: bool = False) -> tuple[int, str, str, str]:
     import os
+    import tempfile
     env = dict(os.environ)
     env.update(extra_env)
     if env_lib:
         env["LD_LIBRARY_PATH"] = env_lib
-    p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env, timeout=300)
-    return p.returncode, p.stdout, p.stderr
+    log = None
+    if sql:
+        fd, log = tempfile.mkstemp(prefix="sql-")
+        os.close(fd)
+        env["LL_SQL_LOG"] = log
+        env["LD_PRELOAD"] = SQL_SHIM
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env, timeout=300)
+        queries = Path(log).read_text(errors="replace") if log else ""
+    finally:
+        if log:
+            os.unlink(log)
+    return p.returncode, p.stdout, p.stderr, queries
 
 
 def normalize(text: str, sort: bool) -> list[str]:
@@ -66,12 +84,13 @@ def main() -> int:
     ap.add_argument("--conf", default=str(Path(__file__).parent / "difftest.conf"))
     ap.add_argument("--cdump", default="/build/difftest-c/cfgdump")
     ap.add_argument("--cload", default="/build/difftest-c/cfgload")
+    ap.add_argument("--cdb", default="/build/difftest-c/dbtest")
     ap.add_argument("--src", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--only")
     ap.add_argument("--quiet", action="store_true", help="print failures and the summary only")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
-    subst = {"ref": a.ref, "cur": a.cur, "rust": a.rust, "conf": a.conf, "cdump": a.cdump, "cload": a.cload,
+    subst = {"ref": a.ref, "cur": a.cur, "rust": a.rust, "conf": a.conf, "cdump": a.cdump, "cload": a.cload, "cdb": a.cdb,
              "src": a.src, "here": str(Path(__file__).resolve().parent)}
 
     def expand(cmd, file=None):
@@ -103,12 +122,15 @@ def main() -> int:
             total += 1
             ref, cand = expand(case["reference"], file), expand(case["candidate"], file)
             env = {k: v.format(**subst, file=file or "") for k, v in case.get("env", {}).items()}
-            r, c = run(ref, libs(ref), env), run(cand, libs(cand), env)
+            sql = case.get("sql", False)
+            r, c = run(ref, libs(ref), env, sql), run(cand, libs(cand), env, sql)
             sort, with_err = case.get("sort", False), case.get("stderr", False)
             parts = [("exit code", [str(r[0])], [str(c[0])]),
                      ("stdout", normalize(r[1], sort), normalize(c[1], sort))]
             if with_err:
                 parts.append(("stderr", normalize(r[2], sort), normalize(c[2], sort)))
+            if sql:
+                parts.append(("SQL", r[3].splitlines(), c[3].splitlines()))
             bad = [(what, x, y) for what, x, y in parts if x != y]
             if not bad:
                 if not a.quiet:

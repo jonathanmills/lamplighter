@@ -42,6 +42,9 @@ pub const MODULES: &[(&str, &str)] = &[("global", "global"), ("log", "logs"), ("
 /// Why loading failed: rbh_cfg_load's message.
 pub struct LoadError(pub Vec<u8>);
 
+/// The modules every tool loads (rbh_cfg_load with mask 0).
+pub const ALWAYS: &[&str] = &["global", "log", "updt", "lmgr", "policies", "smi"];
+
 /// Load the named modules (a subset of MODULES, in that order) from a file.
 pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
     let parsed = crate::parse_file(path);
@@ -65,6 +68,7 @@ pub fn load(path: &[u8], wanted: &[&str]) -> Result<Loaded, LoadError> {
             continue;
         }
         let state = out.log_state.clone();
+        crate::logs::display(&state, crate::logs::LVL_DEBUG, "CfgLoader", format!("Loading {cname} config").as_bytes());
         let r: Result<(), CfgError> = match *key {
             "global" => modules::read_global(&cfg, &state).map(|c| out.global = Some(c)),
             "log" => modules::read_log(&cfg, &state).map(|c| {
