@@ -61,3 +61,6 @@ define_policy purge {
 INC
 sed -e "s/shook_archive/migration/" -e "s/shook_release/purge/" -e "s/shook_remove/hsm_remove/" \
     "$tpl/shook.inc" > "$env/policies-shook.inc"
+
+# Stage 2b: throwaway databases with schema defects, for the schema checks
+bash "$here/schema_cases.sh"

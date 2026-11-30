@@ -17,3 +17,28 @@ candidate = ["{rust}/examples/dbtest", "{file}", "SELECT 1+1, NULL, 'a\\nb'", "S
 stderr = true
 sql = true
 files = ["{here}/config-cases/db/*.conf"]
+
+# Stage 2b.1b: what lux-du does before its queries: InitFS, ListMgr_Init
+# in report-only mode (the schema checks), CheckLastFS. The databases are
+# copies of the difftest schema with one defect each (schema_cases.sh).
+
+[[case]]
+name = "schema: InitFS, report-only checks, CheckLastFS"
+reference = ["{cdb}", "{file}", "@initfs", "@lmgrinit", "@checklastfs"]
+candidate = ["{rust}/examples/dbtest", "{file}", "@initfs", "@lmgrinit", "@checklastfs"]
+stderr = true
+sql = true
+files = ["/build/difftest-env/schema/*.conf"]
+
+# CheckLastFS records FS_Path and RootId when they are missing (both sides
+# delete them first, on their own copy of the schema)
+[[case]]
+name = "schema: CheckLastFS records missing variables"
+reference = ["{cdb}", "{file}", "DELETE FROM VARS WHERE varname IN ('RootId','FS_Path')", "@initfs", "@lmgrinit",
+             "@checklastfs", "SELECT varname, value FROM VARS WHERE varname IN ('RootId','FS_Path') ORDER BY varname"]
+candidate = ["{rust}/examples/dbtest", "{file}", "DELETE FROM VARS WHERE varname IN ('RootId','FS_Path')", "@initfs",
+             "@lmgrinit", "@checklastfs",
+             "SELECT varname, value FROM VARS WHERE varname IN ('RootId','FS_Path') ORDER BY varname"]
+stderr = true
+sql = true
+files = ["/build/difftest-env/schema/vars_write.conf"]

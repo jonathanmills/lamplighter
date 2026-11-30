@@ -66,6 +66,13 @@ the queries given on the command line; the Rust example `dbtest` does the
 same. A case with `sql = true` also compares the SQL each side sends:
 `c/sqllog.c` is preloaded on libmariadb and logs every `mysql_real_query`.
 
+`schema_cases.sh` (run by `setup.sh`) builds throwaway databases for the
+schema checks: copies of the difftest schema (tables, functions, `VARS`)
+named `robinhood_schema_<case>`, each with one defect (a missing, extra,
+shuffled, renamed or retyped column, a missing table or function, a wrong
+version or root id), and configurations for them, also with differences
+from the database (other policies, numeric uids, fs_key, filesystem type).
+
 A case can set environment variables
 (`env`): the test suite's configurations load with the policy includes
 the test suite builds (`/build/difftest-env`, written by `setup.sh`).

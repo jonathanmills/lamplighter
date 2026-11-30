@@ -8,7 +8,10 @@
  * side-by-side tests of stage 2b (doc/RUST-PLAN.md). The Rust example
  * `dbtest` (lamplighter-listmgr) prints the same.
  *
- * Usage: dbtest FILE [QUERY...]   (a QUERY "esc:TEXT" prints TEXT escaped)
+ * Usage: dbtest FILE [ARG...]
+ *   ARG: an SQL query (connecting first, if needed), "esc:TEXT" (print TEXT
+ *   escaped), or an action run as lux-du runs it: @initfs (InitFS),
+ *   @lmgrinit (ListMgr_Init, report-only), @checklastfs (CheckLastFS).
  */
 
 #include "config.h"
@@ -16,6 +19,8 @@
 #include "rbh_logs.h"
 #include "list_mgr.h"
 #include "database.h"
+
+#include "rbh_misc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -37,10 +42,10 @@ int main(int argc, char **argv)
 {
     char err[4096] = "";
     db_conn_t conn;
-    int i, rc;
+    int i, rc, connected = 0;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: dbtest FILE [QUERY...]\n");
+        fprintf(stderr, "usage: dbtest FILE [ARG...]\n");
         return 2;
     }
     if (rbh_cfg_load(0, argv[1], err)) {
@@ -50,15 +55,37 @@ int main(int argc, char **argv)
         return 1;
     }
     printf("OK\n");
-    rc = db_connect(&conn);
-    printf("connect rc=%d\n", rc);
-    if (rc)
-        return 1;
     for (i = 2; i < argc; i++) {
         result_handle_t res = NULL;
         char *row[64];
         int j;
 
+        if (!strcmp(argv[i], "@initfs")) {
+            char id[128];
+
+            rc = InitFS();
+            snprintf(id, sizeof(id), DFID_NOBRACE, PFID(get_root_id()));
+            printf("initfs rc=%d fs_key=%llX root=%s\n", rc,
+                   (unsigned long long)get_fskey(), id);
+            continue;
+        }
+        if (!strcmp(argv[i], "@lmgrinit")) {
+            rc = ListMgr_Init(LIF_REPORT_ONLY);
+            printf("lmgrinit rc=%d acct=%d\n", rc, lmgr_config.acct);
+            continue;
+        }
+        if (!strcmp(argv[i], "@checklastfs")) {
+            rc = CheckLastFS();
+            printf("checklastfs rc=%d\n", rc);
+            continue;
+        }
+        if (!connected) {
+            rc = db_connect(&conn);
+            printf("connect rc=%d\n", rc);
+            if (rc)
+                return 1;
+            connected = 1;
+        }
         if (!strncmp(argv[i], "esc:", 4)) {
             char out[4096];
 
@@ -85,6 +112,7 @@ int main(int argc, char **argv)
         }
         db_result_free(&conn, &res);
     }
-    db_close_conn(&conn);
+    if (connected)
+        db_close_conn(&conn);
     return 0;
 }

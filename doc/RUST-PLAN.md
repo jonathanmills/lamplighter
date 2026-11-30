@@ -162,6 +162,22 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **Names longer than 127 bytes** (fileclasses, rules) are cut to 127 for
   storage but compared in full, so such duplicates are not detected.
 
+## Stage 2b: C behaviour kept on purpose
+
+- **The read-only tools write two variables.** Before its queries,
+  `lux-du` checks (CheckLastFS) that the filesystem path and root id
+  recorded in `VARS` are this configuration's, and records them when they
+  are missing. That is metadata about the filesystem, never entry data,
+  and it is what the C tools do.
+- **The report-only schema checks change nothing.** ListMgr_Init in
+  report-only mode only warns about what `lamplighter --alter-db` would
+  change; the Rust list manager has no code that alters the schema.
+- **An `ENUM` column's values are not compared.** The C type check
+  truncates both types to `enu` (`drop_parenthesis_for` skips 3
+  characters for any pattern), so a status column with other values passes.
+- **Lustre builds** also check the `STRIPE_INFO` and `STRIPE_ITEMS` tables;
+  those checks come with the Lustre build of the Rust tools.
+
 ## Stage 2a: undefined behaviour in the C code
 
 Making the Rust loader identical means pinning down what the C code does

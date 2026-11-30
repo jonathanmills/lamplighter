@@ -12,7 +12,11 @@
 //! and calls the C code uses ([`mysql`]), so connections, queries and
 //! error messages are the same.
 
+pub mod fsinfo;
+pub mod init;
+pub mod lmgr;
 pub mod mysql;
+pub mod schema;
 
 /// The list manager's result codes (DB_* in list_mgr.h).
 pub mod rc {

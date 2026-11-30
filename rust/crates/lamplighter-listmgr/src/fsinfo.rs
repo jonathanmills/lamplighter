@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: CECILL-C
+// Copyright (C) 2026 Jonathan Mills
+// Translated from Robinhood's src/common/rbh_misc.c (InitFS,
+// check_fs_info, set_fs_info, path2id) (Copyright (C) CEA/DAM, CeCILL-C).
+
+//! The filesystem a configuration manages: its mount point (from the
+//! mount table), its key (fs_key: a hash of its name, its fsid or its
+//! device), and the id of its root directory. Entry ids are
+//! (fs_key, inode) in POSIX builds.
+
+use std::ffi::{CStr, CString};
+
+use lamplighter_config::cat;
+use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_MAJOR};
+use lamplighter_config::modules::{GlobalConfig, FSKEY_DEVID, FSKEY_FSID, FSKEY_FSNAME};
+
+/// entry_id_t (POSIX builds)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntryId {
+    pub fs_key: u64,
+    pub inode: u64,
+}
+
+impl EntryId {
+    /// DFID_NOBRACE: "%"PRIX64"/%lu"
+    pub fn to_str(&self) -> String {
+        format!("{:X}/{}", self.fs_key, self.inode)
+    }
+}
+
+/// The filesystem identity InitFS sets (the C code's globals).
+#[derive(Clone, Debug, Default)]
+pub struct FsInfo {
+    pub mount_point: Vec<u8>,
+    pub fsname: Vec<u8>,
+    pub dev_id: u64,
+    /// 0 until initialised
+    pub fs_key: u64,
+    pub root_id: EntryId,
+}
+
+fn strerror(e: i32) -> String {
+    // SAFETY: strerror returns a valid C string.
+    unsafe { CStr::from_ptr(libc::strerror(e)).to_string_lossy().into_owned() }
+}
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+fn cs(s: &[u8]) -> CString {
+    CString::new(lamplighter_config::cstr(s)).expect("no NUL")
+}
+
+const LAST_32PRIME: u64 = 0xFFFF_FFFB;
+
+/// hash_name (each char is a signed C char, converted to unsigned int)
+fn hash_name(s: &[u8]) -> u64 {
+    let mut val: u64 = 1;
+    for &c in s {
+        let v = (c as i8) as i32 as u32 as u64;
+        val = (val << 5).wrapping_sub(val).wrapping_add(v);
+    }
+    val % LAST_32PRIME
+}
+
+/// fsidto64: fsid_t is 8 bytes on Linux: its two ints, as one u64
+fn fsidto64(log: &LogState, fsid: libc::fsid_t) -> u64 {
+    // SAFETY: fsid_t is two c_ints (8 bytes).
+    let out = unsafe { std::mem::transmute::<libc::fsid_t, u64>(fsid) };
+    logs::display(log, LVL_DEBUG, "fsidto64", format!("sizeof(fsid)=8 <= 64bits, fsid as 64={out:X}").as_bytes());
+    out
+}
+
+/// lstat
+fn lstat(path: &[u8]) -> Result<libc::stat, i32> {
+    let p = cs(path);
+    // SAFETY: valid path and output buffer.
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        if libc::lstat(p.as_ptr(), &mut st) != 0 {
+            return Err(-errno());
+        }
+        Ok(st)
+    }
+}
+
+impl FsInfo {
+    /// path2id (POSIX: fs_key and the inode number from lstat)
+    pub fn path2id(&self, log: &LogState, path: &[u8]) -> Result<EntryId, i32> {
+        if cfg!(feature = "fid") {
+            // Lustre FIDs (llapi_path2fid) come with the Lustre build of the
+            // Rust tools; this build cannot address entries by FID
+            logs::display(log, LVL_CRIT, "path2id", &cat!(b"ERROR: cannot get the FID of '", path,
+                b"': not supported by this build"));
+            return Err(-libc::ENOTSUP);
+        }
+        match lstat(path) {
+            Ok(st) => Ok(EntryId { fs_key: self.fs_key, inode: st.st_ino as u64 }),
+            Err(rc) => {
+                logs::display(log, LVL_CRIT, "path2id", &cat!(b"ERROR: cannot stat '", path, b"': ", strerror(-rc)));
+                Err(rc)
+            }
+        }
+    }
+
+    /// set_fs_info: mount point, name, device, key and root id
+    fn set(&mut self, log: &LogState, g: &GlobalConfig, name: &[u8], mountp: &[u8], dev: u64, fsid: libc::fsid_t)
+        -> Result<(), i32> {
+        if self.mount_point.is_empty() {
+            self.mount_point = mountp.to_vec();
+        }
+        self.fsname = name.to_vec();
+        self.dev_id = dev;
+        self.fs_key = match g.fs_key {
+            FSKEY_FSNAME => {
+                let k = hash_name(name);
+                logs::display(log, LVL_DEBUG, "FSInfo", &cat!(b"fs_key: hash(fsname=", name, format!(")={k:X}")));
+                k
+            }
+            FSKEY_FSID => {
+                let k = fsidto64(log, fsid);
+                logs::display(log, LVL_DEBUG, "FSInfo", format!("fs_key: fsid as 64={k:X}").as_bytes());
+                k
+            }
+            FSKEY_DEVID => {
+                logs::display(log, LVL_DEBUG, "FSInfo", format!("fs_key: devid={dev:X}").as_bytes());
+                dev
+            }
+            other => {
+                logs::display(log, LVL_MAJOR, "FSInfo", format!("Invalid fs_key type {other:#x}").as_bytes());
+                0
+            }
+        };
+        match self.path2id(log, &g.fs_path) {
+            Ok(id) => {
+                self.root_id = id;
+                Ok(())
+            }
+            Err(rc) => {
+                logs::display(log, LVL_CRIT, "FSInfo", &cat!(b"Failed to get id for root directory ", mountp, b": ",
+                    strerror(-rc)));
+                Err(rc)
+            }
+        }
+    }
+
+    /// InitFS (POSIX builds): check the filesystem is mounted with the
+    /// configured type, and save its identity.
+    pub fn init(log: &LogState, g: &GlobalConfig) -> Result<FsInfo, i32> {
+        let mut fs = FsInfo::default();
+        if let Err(rc) = fs.check_fs_info(log, g) {
+            logs::display(log, LVL_CRIT, "InitFS", format!("Error {rc} checking Filesystem").as_bytes());
+            return Err(rc);
+        }
+        Ok(fs)
+    }
+
+    /// check_fs_info(fs_path, fs_type, ..., check_mounted, save_fs=true)
+    fn check_fs_info(&mut self, log: &LogState, g: &GlobalConfig) -> Result<(), i32> {
+        const TAG: &str = "CheckFS";
+        const MOUNTED: &[u8] = b"/etc/mtab";
+        if g.fs_type.is_empty() {
+            logs::display(log, LVL_CRIT, TAG, b"/!\\ ERROR /!\\ No filesystem type specified");
+            return Err(libc::EINVAL);
+        }
+        let path = cs(&g.fs_path);
+        // SAFETY: realpath(path, NULL) allocates the result, freed below.
+        let rpath = unsafe {
+            let r = libc::realpath(path.as_ptr(), std::ptr::null_mut());
+            if r.is_null() {
+                let e = errno();
+                logs::display(log, LVL_CRIT, TAG, &cat!(format!("Error {e} in realpath("), g.fs_path, b"): ", strerror(e)));
+                return Err(e);
+            }
+            let v = CStr::from_ptr(r).to_bytes().to_vec();
+            libc::free(r as *mut libc::c_void);
+            v
+        };
+        if rpath.len() >= 4096 {
+            logs::display(log, LVL_CRIT, TAG, b"Path length is too long!");
+            return Err(-libc::ENAMETOOLONG);
+        }
+        let allow_root = !g.check_mounted;
+        let mut found: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = None;
+        // SAFETY: setmntent/getmntent/endmntent on a FILE we own; the
+        // entry's strings are copied before the next call.
+        unsafe {
+            let fp = libc::setmntent(cs(MOUNTED).as_ptr(), b"r\0".as_ptr() as *const libc::c_char);
+            if fp.is_null() {
+                let e = errno();
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"Error in setmntent(", MOUNTED, b"): ", strerror(e)));
+                return Err(-e);
+            }
+            loop {
+                let m = libc::getmntent(fp);
+                if m.is_null() {
+                    break;
+                }
+                if (*m).mnt_dir.is_null() {
+                    continue;
+                }
+                let dir = CStr::from_ptr((*m).mnt_dir).to_bytes().to_vec();
+                let ty = CStr::from_ptr((*m).mnt_type).to_bytes().to_vec();
+                let fsn = CStr::from_ptr((*m).mnt_fsname).to_bytes().to_vec();
+                if match_mount_path(log, &rpath, &dir, &ty, &fsn, allow_root) {
+                    found = Some((dir, ty, fsn));
+                }
+            }
+            libc::endmntent(fp);
+        }
+        let Some((match_dir, match_type, match_fs)) = found else {
+            logs::display(log, LVL_CRIT, TAG, &cat!(b"No mount entry matches '", rpath, b"' in ", MOUNTED));
+            logs::display(log, LVL_CRIT, TAG, b"Set 'check_mounted = no' in configuration to force using root filesystem");
+            return Err(-libc::ENOENT);
+        };
+        logs::display(log, LVL_EVENT, TAG, &cat!(b"'", rpath, b"' matches mount point '", match_dir, b"', type=",
+            match_type, b", fs=", match_fs));
+        if !lamplighter_config::cvt::eq_nocase(&match_type, &g.fs_type) {
+            if g.check_mounted {
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"/!\\ ERROR /!\\ The specified type for '", rpath, b"' (",
+                    g.fs_type, b") does not match actual filesystem type (", match_type, b")"));
+                return Err(-libc::EINVAL);
+            }
+            logs::display(log, LVL_MAJOR, TAG, &cat!(b"/!\\ WARNING /!\\ The specified type for '", rpath, b"' (",
+                g.fs_type, b") does not match actual filesystem type (", match_type, b")."));
+            logs::display(log, LVL_MAJOR, TAG, b"check_mounted is disabled: continuing.");
+        }
+        let rp = cs(&rpath);
+        // SAFETY: valid path and buffer.
+        let pathstat = unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::stat(rp.as_ptr(), &mut st) != 0 {
+                let e = errno();
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"/!\\ ERROR /!\\ Couldn't stat '", rpath, b"': ", strerror(e)));
+                return Err(-e);
+            }
+            st
+        };
+        let parent = dirname(&match_dir);
+        let parentstat = match lstat(&parent) {
+            Ok(st) => st,
+            Err(rc) => {
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"/!\\ ERROR /!\\ Couldn't stat ", parent, b": ", strerror(-rc)));
+                return Err(rc);
+            }
+        };
+        if pathstat.st_dev == parentstat.st_dev && g.check_mounted {
+            let dev = parentstat.st_dev as u64;
+            let devs = if dev == 0 { "0".to_string() } else { format!("{dev:#x}") };
+            logs::display(log, LVL_CRIT, TAG, &cat!(b"/!\\ ERROR /!\\ Filesystem '", match_dir, b"' is not mounted ! dev(",
+                parent, b")=dev(", rpath, b")=", devs));
+            return Err(-libc::ENOENT);
+        }
+        let name: Vec<u8> = if cfg!(feature = "lustre") && match_type == b"lustre" {
+            match match_fs.windows(2).position(|w| w == b":/") {
+                Some(i) => match_fs[i + 2..].to_vec(),
+                None => match_fs.clone(),
+            }
+        } else {
+            match_fs.clone()
+        };
+        // SAFETY: fsid_t is plain data.
+        let mut fsid: libc::fsid_t = unsafe { std::mem::zeroed() };
+        if g.fs_key == FSKEY_FSID {
+            let md = cs(&match_dir);
+            // SAFETY: valid path and buffer.
+            unsafe {
+                let mut stf: libc::statfs = std::mem::zeroed();
+                if libc::statfs(md.as_ptr(), &mut stf) != 0 {
+                    let e = errno();
+                    logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR calling statfs(", match_dir, b"): ", strerror(e)));
+                    return Err(-e);
+                }
+                fsid = stf.f_fsid;
+            }
+            if fsidto64(log, fsid) == 0 {
+                logs::display(log, LVL_MAJOR, TAG,
+                    b"WARNING: fsid(0) doesn't look significant on this system.It should not be used as fs_key!");
+            }
+        }
+        self.set(log, g, &name, &match_dir, pathstat.st_dev as u64, fsid)
+    }
+}
+
+/// dirname(3) of a mount point
+fn dirname(p: &[u8]) -> Vec<u8> {
+    let c = cs(p);
+    let mut buf = c.into_bytes_with_nul();
+    // SAFETY: dirname works in place on a NUL-terminated buffer we own.
+    unsafe {
+        let r = libc::dirname(buf.as_mut_ptr() as *mut libc::c_char);
+        CStr::from_ptr(r).to_bytes().to_vec()
+    }
+}
+
+/// match_mount_path
+fn match_mount_path(log: &LogState, in_path: &[u8], dir: &[u8], ty: &[u8], fsn: &[u8], allow_root: bool) -> bool {
+    if dir == b"/" {
+        logs::display(log, LVL_DEBUG, "CheckFS", &cat!(b"Root mountpoint is", if allow_root { "" } else { " NOT" },
+            b" allowed for matching ", in_path, b", type=", ty, b", fs=", fsn));
+        return allow_root;
+    }
+    if in_path.starts_with(dir) && matches!(in_path.get(dir.len()), Some(b'/') | None) {
+        logs::display(log, LVL_DEBUG, "CheckFS", &cat!(in_path, b" is under mountpoint ", dir, b", type=", ty,
+            b", fs=", fsn));
+        return true;
+    }
+    false
+}

@@ -38,11 +38,32 @@ pub enum CritType {
     Type,
 }
 
-/// sm_info_def_t (user name, short DB name, criteria type)
+/// db_type_e: how the list manager stores a value
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbType {
+    Id,
+    StripeInfo,
+    StripeItems,
+    Text,
+    Int,
+    Uint,
+    Short,
+    Ushort,
+    Bigint,
+    Biguint,
+    Bool,
+    EnumFtype,
+    UidGid,
+}
+
+/// sm_info_def_t (user name, short DB name, DB type and size, criteria
+/// type; every default is 0, false or NULL)
 #[derive(Debug)]
 pub struct InfoDef {
     pub user_name: &'static str,
     pub db_name: &'static str,
+    pub db_type: DbType,
+    pub db_size: u32,
     pub crit_type: CritType,
 }
 
@@ -98,8 +119,9 @@ const fn m(std: u32, status: u32, sm_info: u64) -> AttrMask {
     AttrMask { std, status, sm_info }
 }
 
-const fn info(user_name: &'static str, db_name: &'static str, crit_type: CritType) -> InfoDef {
-    InfoDef { user_name, db_name, crit_type }
+const fn info(user_name: &'static str, db_name: &'static str, db_type: DbType, db_size: u32, crit_type: CritType)
+    -> InfoDef {
+    InfoDef { user_name, db_name, db_type, db_size, crit_type }
 }
 
 // --- the modules (src/modules/*.c) ---------------------------------------------
@@ -111,15 +133,15 @@ static BASIC_SM: StatusManager = StatusManager {
 
 static ALERTER_SM: StatusManager = StatusManager {
     name: "alerter", flags: 0, statuses: &["clear", "alert"],
-    info: &[info("last_check", "lstchk", CritType::Duration), info("last_alert", "lstalrt", CritType::Duration)],
+    info: &[info("last_check", "lstchk", DbType::Uint, 0, CritType::Duration), info("last_alert", "lstalrt", DbType::Uint, 0, CritType::Duration)],
     actions: None,
     needs_cached: NONE, needs_fresh: NONE, softrm_filter: NONE, softrm_table: NONE, config: SmConfigKind::None,
 };
 
 static CHECKER_SM: StatusManager = StatusManager {
     name: "checker", flags: 0, statuses: &["ok", "failed"],
-    info: &[info("last_check", "lstchk", CritType::Duration), info("last_success", "lstsuc", CritType::Duration),
-            info("output", "out", CritType::String)],
+    info: &[info("last_check", "lstchk", DbType::Uint, 0, CritType::Duration), info("last_success", "lstsuc", DbType::Uint, 0, CritType::Duration),
+            info("output", "out", DbType::Text, 255, CritType::String)],
     actions: None,
     needs_cached: NONE, needs_fresh: NONE, softrm_filter: NONE, softrm_table: NONE, config: SmConfigKind::None,
 };
@@ -134,9 +156,9 @@ static MODEGUARD_SM: StatusManager = StatusManager {
 static LHSM_SM: StatusManager = StatusManager {
     name: "lhsm", flags: SM_SHARED | SM_DELETED | SM_MULTI_ACTION,
     statuses: &["new", "modified", "retrieving", "archiving", "synchro", "released"],
-    info: &[info("archive_id", "archid", CritType::Int), info("no_release", "norels", CritType::Bool),
-            info("no_archive", "noarch", CritType::Bool), info("last_archive", "lstarc", CritType::Duration),
-            info("last_restore", "lstrst", CritType::Duration), info("uuid", "uuid", CritType::String)],
+    info: &[info("archive_id", "archid", DbType::Uint, 0, CritType::Int), info("no_release", "norels", DbType::Bool, 0, CritType::Bool),
+            info("no_archive", "noarch", DbType::Bool, 0, CritType::Bool), info("last_archive", "lstarc", DbType::Uint, 0, CritType::Duration),
+            info("last_restore", "lstrst", DbType::Uint, 0, CritType::Duration), info("uuid", "uuid", DbType::Text, 36, CritType::String)],
     actions: Some(&["archive", "release", "removed", "deleted"]),
     needs_cached: m(mask(ATTR_INDEX_TYPE), 1, 0),
     needs_fresh: NONE,
@@ -154,7 +176,7 @@ macro_rules! backup_sm {
         StatusManager {
             name: $name, flags: SM_SHARED | SM_DELETED | SM_MULTI_ACTION,
             statuses: &["new", "modified", "retrieving", "archiving", "synchro", "released", "release_pending"],
-            info: &[info("backend_path", "bkpath", CritType::String), info("last_archive", "lstarc", CritType::Duration)],
+            info: &[info("backend_path", "bkpath", DbType::Text, 4095, CritType::String), info("last_archive", "lstarc", DbType::Uint, 0, CritType::Duration)],
             actions: Some($actions),
             needs_cached: m(mask(ATTR_INDEX_TYPE) | mask(ATTR_INDEX_FULLPATH), 0, 1 << 0),
             needs_fresh: m(mask(ATTR_INDEX_LAST_MOD) | mask(ATTR_INDEX_SIZE), 0, 0),
