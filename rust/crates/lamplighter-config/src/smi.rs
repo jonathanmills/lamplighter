@@ -338,6 +338,7 @@ pub struct Registry {
 }
 
 /// The attribute a name designates (sm_attr_get with no attribute set).
+#[derive(Clone, Copy, Debug)]
 pub enum SmAttr {
     Status { smi: u32 },
     Info { smi: u32, def: &'static InfoDef, index: u32 },

@@ -442,6 +442,7 @@ pub fn get_child(lmgr: &mut Lmgr, s: &Schema, filter: &mut Filter, parent: &Wago
     -> Result<(Vec<Wagon>, Vec<AttrSet>), i32> {
     let log = lmgr.conn.log.clone();
     mask.set_index(ATTR_INDEX_NAME);
+    add_source_fields_for_gen(&mut mask.std);
     let mut fields = Vec::new();
     let mut fcnt = FieldCount {
         nb_names: fieldlist(s, &mut fields, &mask, Table::Dnames, "NAMES.", true) as i32,
@@ -490,6 +491,7 @@ pub fn get_child(lmgr: &mut Lmgr, s: &Schema, filter: &mut Filter, parent: &Wago
                 shift += n as usize;
             }
         }
+        generate_fields(s, &log, &mut a);
         ids.push(Wagon { id, fullname: cat!(parent.fullname, b"/", a.name) });
         attrs.push(a);
     }

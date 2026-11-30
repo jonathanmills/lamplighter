@@ -50,7 +50,7 @@ come from redesign that Rust makes less risky.
 | 1 | `rust/1-config` | The configuration parser (Robinhood syntax), proven against every test configuration and template, then fuzzed | reads text only | done (merged); see below |
 | 2a | `rust/2-lux-du` | The configuration-loading layer every tool loads (General, Log, ListManager, update parameters, fileclasses and policy definitions, status managers), proven identical to C | reads text only | done (merged) |
 | 2b | `rust/2-lux-du` | `lux-du` in Rust on that layer, replacing the C binary in both packages | reads the database only | done (merged): the Rust `lux-du` replaces the C one |
-| 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | |
+| 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (on the branch): the Rust `lux-find` replaces the C one |
 | 4 | | `lamplighter-report` | reads the database only | |
 | 5+ | | The changelog reader, then the scanner and the pipeline | writes the database | |
 | last | | Policy runs and their actions | deletes data | |
@@ -177,6 +177,46 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   characters for any pattern), so a status column with other values passes.
 - **Lustre builds** also check the `STRIPE_INFO` and `STRIPE_ITEMS` tables;
   those checks come with the Lustre build of the Rust tools.
+
+## Stage 3: C behaviour kept on purpose
+
+- **`-printf` reuses one chunk structure while parsing.** A chunk that sets
+  no strftime format keeps the previous chunk's: in `%A{%Y}|%TY`, the
+  second directive is printed with `%Y` as its printf format, which glibc
+  prints as is. The Rust code does the same.
+- **A second `mkfilters()`.** When the only argument is the filesystem
+  root, C builds the filters again for the bulk request, and the
+  expression gets its conditions a second time; the SQL repeats them. The
+  Rust code does the same, so the queries are byte for byte C's.
+- **`-exec` output lines lose their last byte.** cb_redirect_all drops the
+  last byte of each line it relays: the newline, or the last character of
+  a final line that has none. The Rust code does the same.
+- **Lustre builds** have `-ost`, `-pool`, `-projid`, `-lsost`, `%Ro` and
+  `%Rp`, and FID arguments resolved to paths; they come with the Lustre
+  build of the Rust tools. Here `%Ro` and `%Rp` print nothing, as in a
+  POSIX C build.
+
+## Stage 3: undefined behaviour in the C code
+
+- **`-printf` time directives without braces** (`%TY`, `%Ac`, `%RCs`)
+  before any braced one: `prepare_printf_format()` never initialises its
+  chunk structure, so C uses an uninitialised strftime format and prints
+  stack garbage (`%Y`, stray bytes, even an error message). The Rust code
+  starts with no strftime format, as the code intends: `%TY` prints the
+  year.
+- **Invalid `-printf` formats** (`%Q`, `abc%`, `\q`, an unknown
+  `%Rm{...}` name): C prints the same error message, then crashes
+  (SIGSEGV) freeing that uninitialised pointer. The Rust code exits with
+  EINVAL (22), as the code intends.
+- **`%TE`, `%TO` and similar after a braced time directive** make glibc
+  read arguments that were never passed (a `double` for `%E`). Not
+  compared.
+- **FID arguments** in a POSIX build: C builds the children's paths from
+  a NULL parent path and crashes. The Rust code prints `(null)` for that
+  path, as `printf("%s", NULL)` would.
+
+None of these is in the comparison cases (`cases/stage3.toml` lists
+them).
 
 ## Stage 2a: undefined behaviour in the C code
 

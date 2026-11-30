@@ -1,0 +1,931 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 3 (doc/RUST-PLAN.md): lux-find in Rust against the C lux-find of
+# the reference, on the difftest database: output, messages, exit code
+# and the SQL sent. (Braces in arguments are doubled: the case runner
+# formats them, as str.format.) The clock is fixed (LL_FAKE_TIME, in c/sqllog.so) so
+# time conditions are the same second on both sides.
+#
+# Not compared, because the C code's behavior is undefined there (see
+# doc/RUST-PLAN.md, stage 3): -printf time directives without braces
+# before any braced one (C reads an uninitialized strftime format),
+# invalid -printf formats (C prints the error, then crashes freeing that
+# pointer), "%TE<x>" (glibc reads a double that was never passed), and
+# FID arguments (C dereferences a NULL path on POSIX builds).
+
+[[case]]
+name = "lux-find (no argument: the whole filesystem, in bulk)"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -nobulk"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-nobulk"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-nobulk"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find /data/projects/"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "/data/projects/"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "/data/projects/"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -ls /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-ls", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-ls", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -ls"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-ls"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-ls"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -type d"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-type", "d"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-type", "d"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -type f /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-type", "f", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-type", "f", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -user alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-user", "alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-user", "alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -not -user alice /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-not", "-user", "alice", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-not", "-user", "alice", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -name '*.dat'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-name", "*.dat"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-name", "*.dat"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -iname '*.DAT' /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-iname", "*.DAT", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-iname", "*.DAT", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -size +1M"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-size", "+1M"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-size", "+1M"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -size -10k /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-size", "-10k", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-size", "-10k", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -mtime +30"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-mtime", "+30"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-mtime", "+30"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -mtime -2y /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-mtime", "-2y", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-mtime", "-2y", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -lsclass"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-lsclass"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-lsclass"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -lsstatus /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-lsstatus", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-lsstatus", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -class '*'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-class", "*"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-class", "*"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -printf '%p %s %u %g %m %M %n %y %Y %f %d %b\\n'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "%p %s %u %g %m %M %n %y %Y %f %d %b\\n"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "%p %s %u %g %m %M %n %y %Y %f %d %b\\n"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -print0"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-print0"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-print0"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo found {}' /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo found {{}}", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo found {{}}", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -h"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-h"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-h"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -V"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-V"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-V"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -bogus"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-bogus"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-bogus"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -type x"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-type", "x"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-type", "x"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -size 3Q"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-size", "3Q"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-size", "3Q"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -links +1"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-links", "+1"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-links", "+1"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find /nonexistent"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "/nonexistent"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "/nonexistent"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -nouser"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-nouser"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-nouser"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -nogroup /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-nogroup", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-nogroup", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -group 'proj*' -name '*.csv'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-group", "proj*", "-name", "*.csv"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-group", "proj*", "-name", "*.csv"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -user bob -size +100k -mtime -400"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-user", "bob", "-size", "+100k", "-mtime", "-400"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-user", "bob", "-size", "+100k", "-mtime", "-400"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -not -name '*.log' -type f /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-not", "-name", "*.log", "-type", "f", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-not", "-name", "*.log", "-type", "f", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -crtime -3 /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-crtime", "-3", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-crtime", "-3", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -ctime +1h"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-ctime", "+1h"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-ctime", "+1h"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -amin -100000"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-amin", "-100000"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-amin", "-100000"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -mmin +60 /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-mmin", "+60", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-mmin", "+60", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -msec -999999999"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-msec", "-999999999"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-msec", "-999999999"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -mmin 5m"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-mmin", "5m"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-mmin", "5m"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -mtime 3w"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-mtime", "3w"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-mtime", "3w"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -links 1 -type f"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-links", "1", "-type", "f"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-links", "1", "-type", "f"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -links abc"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-links", "abc"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-links", "abc"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -not -class 'proj*'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-not", "-class", "proj*"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-not", "-class", "proj*"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -class '[none]'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-class", "[none]"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-class", "[none]"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -status alert:alert"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-status", "alert:alert"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-status", "alert:alert"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -not -status alert:clear -ls /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-not", "-status", "alert:clear", "-ls", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-not", "-status", "alert:clear", "-ls", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -status alert: -lsstatus"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-status", "alert:", "-lsstatus"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-status", "alert:", "-lsstatus"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -status nosuch:x"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-status", "nosuch:x"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-status", "nosuch:x"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -status alert:bogus"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-status", "alert:bogus"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-status", "alert:bogus"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -status alert"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-status", "alert"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-status", "alert"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -lsstatus=alert /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-lsstatus=alert", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-lsstatus=alert", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -lsstatus=alert -status alert:clear /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-lsstatus=alert", "-status", "alert:clear", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-lsstatus=alert", "-status", "alert:clear", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -lsstatus=nosuch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-lsstatus=nosuch"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-lsstatus=nosuch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -lsclass -lsstatus -ls /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-lsclass", "-lsstatus", "-ls", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-lsclass", "-lsstatus", "-ls", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -ls -type l"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-ls", "-type", "l"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-ls", "-type", "l"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -user alice -user bob"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-user", "alice", "-user", "bob"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-user", "alice", "-user", "bob"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -not -ls"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-not", "-ls"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-not", "-ls"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -not -type f"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-not", "-type", "f"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-not", "-type", "f"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -d FULL /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-d", "FULL", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-d", "FULL", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -d DEBUG -user alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-d", "DEBUG", "-user", "alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-d", "DEBUG", "-user", "alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -d VERB /data/nonexistent_in_db"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-d", "VERB", "/data/nonexistent_in_db"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-d", "VERB", "/data/nonexistent_in_db"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -d nope"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-d", "nope"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-d", "nope"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -nobulk -type d"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-nobulk", "-type", "d"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-nobulk", "-type", "d"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -nobulk /data"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-nobulk", "/data"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-nobulk", "/data"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find /data"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "/data"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "/data"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find /data/home /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "/data/home", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "/data/home", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -type d /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-type", "d", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-type", "d", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find /data/home/alice/set001"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "/data/home/alice/set001"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "/data/home/alice/set001"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find /tmp"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "/tmp"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "/tmp"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -print -ls /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-print", "-ls", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-print", "-ls", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -escaped -printf '%p\\n'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-escaped", "-printf", "%p\\n"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-escaped", "-printf", "%p\\n"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -printf '%d %p\\n'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "%d %p\\n"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "%d %p\\n"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {name} {fid} {fsname} {fsroot} {cfg} {parent_fid}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{name}} {{fid}} {{fsname}} {{fsroot}} {{cfg}} {{parent_fid}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{name}} {{fid}} {{fsname}} {{fsroot}} {{cfg}} {{parent_fid}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {path}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{path}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{path}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {path}' -name 'set00*'"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{path}}", "-name", "set00*"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{path}}", "-name", "set00*"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {nosuch}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{nosuch}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{nosuch}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {a' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{a", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{a", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo a}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo a}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo a}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo }{x}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo }}{{x}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo }}{{x}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {1x}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{1x}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{1x}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {alert.status} {nosuch.status} {alert.x}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{alert.status}} {{nosuch.status}} {{alert.x}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{alert.status}} {{nosuch.status}} {{alert.x}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'sh -c \"echo out; echo err >&2; printf noeol\"' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "sh -c \"echo out; echo err >&2; printf noeol\"", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "sh -c \"echo out; echo err >&2; printf noeol\"", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec '/nonexistent/cmd {}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "/nonexistent/cmd {{}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "/nonexistent/cmd {{}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo \"unterminated' /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo \"unterminated", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo \"unterminated", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo {}' -print /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{}}", "-print", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo {{}}", "-print", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -exec 'echo 1' -exec 'echo 2' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo 1", "-exec", "echo 2", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "echo 1", "-exec", "echo 2", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -lsost"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-lsost"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-lsost"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -ost 1"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-ost", "1"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-ost", "1"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -printf '%-20f|%10s|%5u|%-5g|%m\\n' /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "%-20f|%10s|%5u|%-5g|%m\\n", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "%-20f|%10s|%5u|%-5g|%m\\n", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -printf '%%|\\x41\\x4a|\\101|\\t|\\\\|%Rm{alert.status}|\\x25\\n' /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "%%|\\x41\\x4a|\\101|\\t|\\\\|%Rm{{alert.status}}|\\x25\\n", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "%%|\\x41\\x4a|\\101|\\t|\\\\|%Rm{{alert.status}}|\\x25\\n", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -printf '\\0%p\\n' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "\\0%p\\n", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "\\0%p\\n", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -printf '%T{%F %T}|%A{%s}|%C{%Y}|%RC{%d}|%TY\\n' /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "%T{{%F %T}}|%A{{%s}}|%C{{%Y}}|%RC{{%d}}|%TY\\n", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "%T{{%F %T}}|%A{{%s}}|%C{{%Y}}|%RC{{%d}}|%TY\\n", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find -printf '%A{%a %b %e}|%RP|%Ro|%Rp|%d\\n' /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "%A{{%a %b %e}}|%RP|%Ro|%Rp|%d\\n", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "%A{{%a %b %e}}|%RP|%Ro|%Rp|%d\\n", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+# The 45 throwaway schema databases (schema_cases.sh): a defect each,
+# policies or not, numeric uids, other fs_key or filesystem settings.
+[[case]]
+name = "lux-find: schema cases, whole filesystem (bulk)"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{file}", "-ls"]
+candidate = ["{rust}/lux-find", "-f", "{file}", "-ls"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+files = ["/build/difftest-env/schema/*.conf"]
+
+[[case]]
+name = "lux-find: schema cases, one tree with conditions"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{file}", "-user", "root", "-type", "f", "-mtime", "-3000", "-lsstatus", "-lsclass", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "{file}", "-user", "root", "-type", "f", "-mtime", "-3000", "-lsstatus", "-lsclass", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+files = ["/build/difftest-env/schema/*.conf"]
+
+[[case]]
+name = "lux-find: numeric uids"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/schema/cfg_numbers.conf", "-user", "0", "-not", "-group", "5", "-ls", "-printf", "%u:%g %p\\n", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/schema/cfg_numbers.conf", "-user", "0", "-not", "-group", "5", "-ls", "-printf", "%u:%g %p\\n", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find: numeric uids, bulk with names"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/schema/cfg_numbers.conf", "-nouser", "-name", "*.dat", "-ls"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/schema/cfg_numbers.conf", "-nouser", "-name", "*.dat", "-ls"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find: -exec, carriage returns and missing newlines in the output"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "printf 'a\\rb\\nc\\r\\nd'", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "printf 'a\\rb\\nc\\r\\nd'", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find: -exec, a failing command"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "sh -c 'exit 3'", "-print", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "sh -c 'exit 3'", "-print", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }
+
+# The root as the only argument: C builds the filters a second time for
+# the bulk request, and the SQL repeats the conditions (kept, see
+# doc/RUST-PLAN.md)
+[[case]]
+name = "lux-find: the root as argument, with conditions"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-user", "alice", "-size", "+1k", "/data"]
+candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-user", "alice", "-size", "+1k", "/data"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LL_FAKE_TIME = "1796000000" }

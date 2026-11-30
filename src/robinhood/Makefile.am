@@ -28,13 +28,12 @@ all_libs += ./librbhhelpers.la ../list_mgr/liblistmgr.la \
 #sbin_PROGRAMS=lamplighter lamplighter-report lamplighter-diff lamplighter-recov lamplighter-undelete lamplighter-import lamplighter-rebind
 # Lamplighter names; the sources keep Robinhood's names (rbh_*.c).
 sbin_PROGRAMS=lamplighter lamplighter-report lamplighter-diff lamplighter-undelete lamplighter-rebind
-# lux-du is the Rust one (rust/crates/lux-du, doc/RUST-PLAN.md stage 2)
-bin_PROGRAMS=lux-find
+# lux-du and lux-find are Rust (rust/crates, doc/RUST-PLAN.md stages 2 and 3),
+# installed by rust/Makefile.am
 
 # dependencies:
 lamplighter_DEPENDENCIES=$(all_libs)
 lamplighter_report_DEPENDENCIES=$(all_libs)
-lux_find_DEPENDENCIES=$(all_libs)
 lamplighter_diff_DEPENDENCIES=$(all_libs)
 #lamplighter_recov_DEPENDENCIES=$(all_libs)
 lamplighter_undelete_DEPENDENCIES=$(all_libs)
@@ -48,10 +47,6 @@ lamplighter_LDFLAGS=-rdynamic $(all_libs) $(DB_LDFLAGS) $(FS_LDFLAGS) $(PURPOSE_
 lamplighter_report_SOURCES=rbh_report.c
 lamplighter_report_CFLAGS=$(AM_CFLAGS) $(FS_CFLAGS) $(MISC_FLAGS)
 lamplighter_report_LDFLAGS=-rdynamic $(all_libs) $(DB_LDFLAGS) $(FS_LDFLAGS) $(PURPOSE_LDFLAGS) $(AM_LDFLAGS)
-
-lux_find_SOURCES=rbh_find.c rbh_find_printf.c rbh_find.h
-lux_find_CFLAGS=$(AM_CFLAGS) $(FS_CFLAGS) $(MISC_FLAGS)
-lux_find_LDFLAGS=-rdynamic $(all_libs) $(DB_LDFLAGS) $(FS_LDFLAGS) $(PURPOSE_LDFLAGS) $(AM_LDFLAGS)
 
 lamplighter_diff_SOURCES=rbh_diff.c
 lamplighter_diff_CFLAGS=$(AM_CFLAGS) $(FS_CFLAGS) $(MISC_FLAGS)

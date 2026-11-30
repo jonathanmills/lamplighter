@@ -2,21 +2,28 @@
 
 ## 1.1.0 (in preparation)
 
-### lux-du is now written in Rust
+### lux-find and lux-du are now written in Rust
 
-The first Lamplighter tool to move from Robinhood's C code to Rust
-(`doc/RUST-PLAN.md`, stage 2). It is a translation, not a rewrite: the
-same options, output, messages and exit codes as the C `lux-du` of
-Lamplighter 1.0, proven side by side on the same database, down to the
-SQL it sends. It ships in both packages, in place of the C binary.
+The first Lamplighter tools to move from Robinhood's C code to Rust
+(`doc/RUST-PLAN.md`, stages 2 and 3). They are translations, not
+rewrites: the same options, output, messages and exit codes as the C
+`lux-du` and `lux-find` of Lamplighter 1.0, proven side by side on the
+same database, down to the SQL they send. They ship in both packages, in
+place of the C binaries.
 
-- **Lustre:** the Lustre-specific parts (FID arguments, the `STRIPE_INFO`
-  and `STRIPE_ITEMS` schema checks) are not yet in the Rust `lux-du`.
-  It has been tested only on POSIX filesystems; testing on Lustre comes
-  with a Lustre test system.
+- **Lustre:** the Lustre-specific parts (FID arguments; the `STRIPE_INFO`
+  and `STRIPE_ITEMS` schema checks; `lux-find -ost`, `-pool`, `-projid`,
+  `-lsost`, `%Ro`, `%Rp`) are not yet in the Rust tools. They have been
+  tested only on POSIX filesystems; testing on Lustre comes with a Lustre
+  test system.
+- **`lux-find -printf` time directives without braces now work.**
+  `%TY`, `%Tc`, `%AT` and the like printed garbage in the C `lux-find`
+  (an uninitialized pointer); they now print the time as documented.
+  An invalid `-printf` format now exits with an error message instead
+  of crashing.
 - **Unknown users and groups** in policy conditions (with
-  `uid_gid_as_numbers`) no longer stop `lux-du`: it reports them and
-  goes on, since it never acts on files. The daemon still refuses to start
+  `uid_gid_as_numbers`) no longer stop `lux-du` or `lux-find`: they
+  report them and go on, since they never act on files. The daemon still refuses to start
   on them (the C code used whatever id was in memory).
 - **Database:** Lamplighter requires MySQL or MariaDB; the Rust tools use
   the same client library as the C ones (libmariadb).

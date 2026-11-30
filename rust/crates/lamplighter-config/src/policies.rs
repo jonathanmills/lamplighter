@@ -172,7 +172,7 @@ fn translate_renamed_cmd(log: &LogState, argv: &mut [Vec<u8>], param: &[u8], cmd
 }
 
 /// g_shell_parse_argv, from GLib itself (as the C code calls it)
-pub(crate) mod glib {
+pub mod glib {
     use std::os::raw::{c_char, c_int};
 
     #[repr(C)]

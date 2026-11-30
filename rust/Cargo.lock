@@ -50,3 +50,14 @@ dependencies = [
  "lamplighter-tools",
  "libc",
 ]
+
+[[package]]
+name = "lux-find"
+version = "1.0.0"
+dependencies = [
+ "lamplighter-common",
+ "lamplighter-config",
+ "lamplighter-listmgr",
+ "lamplighter-tools",
+ "libc",
+]

@@ -5,8 +5,8 @@
 # - The Rust --version banner must equal the C one, byte for byte.
 # - The current build's tools must equal the v1.0.0 C tools on real
 #   queries: this proves the harness drives the database tools, and that
-#   master has not drifted from the reference. The current lux-du is the
-#   Rust one (stage 2).
+#   master has not drifted from the reference. The current lux-du and
+#   lux-find are the Rust ones (stages 2 and 3).
 
 [[case]]
 name = "banner: Rust version_banner = C lux-du --version"
@@ -32,13 +32,13 @@ candidate = ["{cur}/rust/target/release/lux-du", "-f", "{conf}", "-c", "-u", "al
 [[case]]
 name = "self-check: lux-find -size +10G"
 reference = ["{ref}/src/robinhood/lux-find", "-f", "{conf}", "/data", "-size", "+10G"]
-candidate = ["{cur}/src/robinhood/lux-find", "-f", "{conf}", "/data", "-size", "+10G"]
+candidate = ["{cur}/rust/target/release/lux-find", "-f", "{conf}", "/data", "-size", "+10G"]
 sort = true
 
 [[case]]
 name = "self-check: lux-find -user bob -type f -ls"
 reference = ["{ref}/src/robinhood/lux-find", "-f", "{conf}", "/data/scratch", "-user", "bob", "-type", "f", "-ls"]
-candidate = ["{cur}/src/robinhood/lux-find", "-f", "{conf}", "/data/scratch", "-user", "bob", "-type", "f", "-ls"]
+candidate = ["{cur}/rust/target/release/lux-find", "-f", "{conf}", "/data/scratch", "-user", "bob", "-type", "f", "-ls"]
 sort = true
 
 [[case]]

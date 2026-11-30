@@ -30,8 +30,11 @@ def violations(repo: Path):
     for name in files:
         if not name or name in EXEMPT or BINARY.search(name):
             continue
-        if re.search(r"(^|/)lux", name) and not re.search(r"(^|/)lux-(find|du)\.1$", name):
-            yield name, 0, Path(name).name
+        # paths: only the tools' own man pages and Rust crates (rust/crates/lux-du/...)
+        for part in name.split("/"):
+            if part.startswith("lux") and part not in ("lux-find", "lux-du", "lux-find.1", "lux-du.1"):
+                yield name, 0, part
+                break
         try:
             text = (repo / name).read_text(encoding="utf-8")
         except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):

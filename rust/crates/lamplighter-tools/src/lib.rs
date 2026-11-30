@@ -424,3 +424,5 @@ pub fn redirect_line(line: &[u8]) -> Vec<u8> {
     l.push(b'\n');
     l
 }
+
+pub mod exec;
