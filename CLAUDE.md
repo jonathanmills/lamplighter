@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Lamplighter, a fork of the Robinhood Policy Engine (v3) by CEA: a C daemon plus CLI tools that mirror filesystem metadata into a database (MySQL/MariaDB by default, SQLite optional) and run attribute-based policies (purge, migration/archive, rmdir, alerts, checksums...) over it. It works on any POSIX filesystem and has extra features for Lustre (MDT changelogs, OSTs/pools, HSM). It targets Linux (RHEL-like): it does not build natively on macOS, so build and test on a Linux host or VM.
+Lamplighter, a fork of the Robinhood Policy Engine (v3) by CEA: a C daemon plus CLI tools that mirror filesystem metadata into a MySQL/MariaDB database (required: SQLite is not supported, and configure builds only that backend; MariaDB is what sites run and what is tested) and run attribute-based policies (purge, migration/archive, rmdir, alerts, checksums...) over it. It works on any POSIX filesystem and has extra features for Lustre (MDT changelogs, OSTs/pools, HSM). It targets Linux (RHEL-like): it does not build natively on macOS, so build and test on a Linux host or VM.
 
 ## Fork goals
 
