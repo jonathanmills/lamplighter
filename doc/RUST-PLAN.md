@@ -140,6 +140,9 @@ listed here:
   gid (whatever was on the stack). The Rust code fails, as C intends:
   `couldn't resolve uid for user '...'`. There is no comparison case for it,
   and the fuzzer counts such mutants as this known divergence.
+  **Decided 2026-11-30 (maintainer): fail closed.** A rule must never act
+  on an unidentified user's files, so loading the configuration stops; this
+  holds for policy scopes, fileclasses and rules alike.
 - **Buffer overflows on hostile input** (a module name prefix of 128 bytes
   or more in `<module>.<action>`; a `tree`/`path` condition whose `?`
   wildcards grow it past 1023 or 4095 bytes): C overwrites its stack. The
