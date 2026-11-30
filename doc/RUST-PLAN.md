@@ -85,6 +85,18 @@ site), and a review by the maintainer of anything that deletes data.
   manager attributes (`lhsm.status`), and status managers are created by
   the policy definitions.
 
+**Decided 2026-11-30 for stage 2b on (database access):**
+- **The Rust tools use libmariadb (MariaDB Connector/C) through a small
+  hand-written binding**, the same system library and the same calls as
+  the C list manager (about 15 functions). Connections, sockets, TLS and
+  error messages are then identical, and no client crate is vendored.
+  Like libc and GLib, it is a system library, not engine code.
+- Stage 2b is done in two steps: 2b.1 the list manager layer `lux-du`
+  needs (connection, schema and filesystem checks, variables, report
+  queries, entry reads, the directory walk), 2b.2 `lux-du` itself. The
+  side-by-side tests also compare the SQL each side sends, logged by a
+  preload shim on libmariadb's query function.
+
 ## Stage 1: how the parser was made identical
 
 The configuration parser (`rust/crates/lamplighter-config`) translates
