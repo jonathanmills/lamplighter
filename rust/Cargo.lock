@@ -25,6 +25,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lamplighter-tools"
+version = "1.0.0"
+dependencies = [
+ "lamplighter-common",
+ "lamplighter-config",
+ "lamplighter-listmgr",
+ "libc",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -37,5 +47,6 @@ dependencies = [
  "lamplighter-common",
  "lamplighter-config",
  "lamplighter-listmgr",
+ "lamplighter-tools",
  "libc",
 ]

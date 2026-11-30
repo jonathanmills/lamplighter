@@ -11,7 +11,7 @@
 
 use lamplighter_config::attrs::*;
 use lamplighter_config::cat;
-use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_FULL, LVL_MAJOR};
+use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_EVENT, LVL_FULL, LVL_MAJOR, LVL_VERB};
 use lamplighter_config::smi::DbType;
 
 use crate::attrset::{id2pk, pk2id, AttrSet};
@@ -52,10 +52,11 @@ fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &
                 out.push(b',');
             }
             if is_funcattr(i) {
-                // fullpath (one_path()): with lux-find (stage 3)
-                panic!("function attribute in a field list");
+                // print_func_call: fullpath is this_path(parent_id, name)
+                out.extend_from_slice(format!("{THIS_PATH_FUNC}({prefix}parent_id,{prefix}name)").as_bytes());
+            } else {
+                out.extend_from_slice(format!("{prefix}{}", s.field_name(i)).as_bytes());
             }
-            out.extend_from_slice(format!("{prefix}{}", s.field_name(i)).as_bytes());
             n += 1;
         }
     }
@@ -84,7 +85,7 @@ fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a
             continue;
         };
         let v = lamplighter_config::cstr(v);
-        set_value(s, a, i, v, numbers);
+        set_value(s, log, a, i, v, numbers);
         n += 1;
     }
     Ok(())
@@ -100,18 +101,62 @@ fn unset(m: &mut AttrMask, i: u32) {
     }
 }
 
-fn set_value(s: &Schema, a: &mut AttrSet, i: u32, v: &[u8], numbers: bool) {
+/// fullpath_db2attr: "<root pk>/<relative path>" to an absolute path
+pub fn fullpath_db2attr(s: &Schema, log: &LogState, db: &[u8]) -> Vec<u8> {
+    let root_pk = id2pk(&s.root_id);
+    let c = match db.iter().position(|&c| c == b'/') {
+        None => {
+            logs::display(log, LVL_MAJOR, LISTMGR_TAG, &cat!(b"Unexpected path format from DB: '", db, b"'"));
+            db
+        }
+        Some(slash) => {
+            if &db[..slash] != root_pk.as_bytes() {
+                logs::display(log, LVL_EVENT, LISTMGR_TAG, &cat!(b"Entry has incomplete path in DB: parent_id='",
+                    &db[..slash], b"', relative_path='", &db[slash + 1..], b"'"));
+                return db.to_vec();
+            }
+            &db[slash + 1..]
+        }
+    };
+    if s.fs_path == b"/" {
+        cat!(b"/", c)
+    } else {
+        cat!(s.fs_path, b"/", c)
+    }
+}
+
+fn set_value(s: &Schema, log: &LogState, a: &mut AttrSet, i: u32, v: &[u8], numbers: bool) {
     use lamplighter_config::cvt;
     let u64v = || cvt::scan_u64(v).1;
     if is_status_field(i) {
-        let k = (i & !ATTR_INDEX_FLG_STATUS) as usize;
-        if a.status.len() <= k {
-            a.status.resize(k + 1, None);
+        let k = i & !ATTR_INDEX_FLG_STATUS;
+        // get_status_str: '' or an unknown value is "not set"
+        match s.reg.smi(k).sm.status(v) {
+            Some(st) => {
+                if a.status.len() <= k as usize {
+                    a.status.resize(k as usize + 1, None);
+                }
+                a.status[k as usize] = Some(st.as_bytes().to_vec());
+            }
+            None => unset(&mut a.mask, i),
         }
-        a.status[k] = Some(v.to_vec());
+        return;
+    }
+    if is_sm_info_field(i) {
+        let k = (i & !ATTR_INDEX_FLG_SMINFO) as usize;
+        if a.sm_info.len() <= k {
+            a.sm_info.resize(k + 1, None);
+        }
+        a.sm_info[k] = Some(v.to_vec());
         return;
     }
     match i {
+        ATTR_INDEX_FULLPATH => a.fullpath = fullpath_db2attr(s, log, v),
+        ATTR_INDEX_PARENT_ID => a.parent_id = pk2id(v).unwrap_or_default(),
+        ATTR_INDEX_PROJID => a.projid = u64v() as u32,
+        ATTR_INDEX_LINK => a.link = v.to_vec(),
+        // separated_db2list: "+a+b+" -> "a+b"
+        ATTR_INDEX_FILECLASS => a.fileclass = if v.len() >= 2 { v[1..v.len() - 1].to_vec() } else { Vec::new() },
         ATTR_INDEX_NAME => a.name = v.to_vec(),
         ATTR_INDEX_UID | ATTR_INDEX_GID => {
             let o = if i == ATTR_INDEX_UID { &mut a.uid } else { &mut a.gid };
@@ -138,9 +183,9 @@ fn set_value(s: &Schema, a: &mut AttrSet, i: u32, v: &[u8], numbers: bool) {
 /// listmgr_get_by_pk, for attributes of ENTRIES, ANNEX_INFO and NAMES.
 fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bool) -> Result<(), i32> {
     let log = lmgr.conn.log.clone();
-    let values_status = std::mem::take(&mut a.status);
     *a = AttrSet { mask: a.mask, ..AttrSet::default() };
-    drop(values_status);
+    let gen = a.mask.std & gen_std_mask();
+    add_source_fields_for_gen(&mut a.mask.std);
     // supported_bits_only: no generated, directory or stripe attribute here
     let mut cookie = -1;
     let mut supported = AttrMask::NULL;
@@ -218,6 +263,11 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
     }
     // POSIX builds: no stripe attributes
     a.mask.std &= !(mask(ATTR_INDEX_STRIPE_INFO) | mask(ATTR_INDEX_STRIPE_ITEMS));
+    if a.mask.std & dir_std_mask() != 0 {
+        // listmgr_get_dirattrs: no read-only tool asks for dircount or
+        // avgsize yet
+        unimplemented!("directory attributes in ListMgr_Get");
+    }
     if checkmain {
         let q = format!("SELECT id FROM ENTRIES WHERE id='{pk}'");
         let mut res = lmgr.conn.exec(q.as_bytes(), true, false)?.expect("a result");
@@ -225,7 +275,151 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
             return Err(DB_NOT_EXISTS);
         }
     }
+    a.mask.std |= gen;
+    generate_fields(s, &log, a);
     Ok(())
+}
+
+/// gen_attr_set (standard attributes)
+pub fn gen_std_mask() -> u32 {
+    (0..ATTR_COUNT).filter(|&i| is_gen_field(i)).fold(0, |m, i| m | mask(i))
+}
+
+/// dir_attr_set (standard attributes)
+pub fn dir_std_mask() -> u32 {
+    (0..ATTR_COUNT).filter(|&i| is_dirattr(i)).fold(0, |m, i| m | mask(i))
+}
+
+/// add_source_fields_for_gen
+pub fn add_source_fields_for_gen(std: &mut u32) {
+    for i in 0..ATTR_COUNT {
+        let fi = &FIELD_INFOS[i as usize];
+        if *std & mask(i) != 0 && fi.flags & (GENERATED | DIR_ATTR) != 0 && fi.gen_index != -1 {
+            *std |= mask(fi.gen_index as u32);
+        }
+    }
+}
+
+/// lmgr_gen_depth: '/' in the path, minus those of the root, minus 1
+/// (unsigned, as in C: the root itself is 4294967295)
+fn gen_depth(fs_path: &[u8], fullpath: &[u8]) -> u32 {
+    let slashes = |p: &[u8]| lamplighter_config::cstr(p).iter().filter(|&&c| c == b'/').count() as u32;
+    slashes(fullpath).wrapping_sub(slashes(fs_path)).wrapping_sub(1)
+}
+
+/// generate_fields (depth is the only generated attribute)
+pub fn generate_fields(s: &Schema, log: &LogState, a: &mut AttrSet) {
+    for i in 0..ATTR_COUNT {
+        let fi = &FIELD_INFOS[i as usize];
+        if a.mask.std & mask(i) == 0 || fi.flags & GENERATED == 0 {
+            continue;
+        }
+        let src = fi.gen_index as u32;
+        if a.mask.std & mask(src) == 0 {
+            logs::display(log, LVL_FULL, LISTMGR_TAG, format!("Source info '{}' of generated field '{}' is not set in the database",
+                FIELD_INFOS[src as usize].name, fi.name).as_bytes());
+            a.mask.std &= !mask(i);
+            continue;
+        }
+        debug_assert_eq!(i, ATTR_INDEX_DEPTH);
+        a.depth = gen_depth(&s.fs_path, &a.fullpath);
+        logs::display(log, LVL_FULL, LISTMGR_TAG, format!("Field '{}' auto-generated", fi.name).as_bytes());
+    }
+}
+
+/// ListMgr_GenerateFields: generate the attributes of `target` that can
+/// be; never leaves `a` with less than it had.
+pub fn generate_target(s: &Schema, log: &LogState, a: &mut AttrSet, target: &AttrMask) -> i32 {
+    let save = a.mask.std;
+    let gen = gen_std_mask();
+    if target.std & gen != 0 {
+        a.mask.std |= target.std & gen;
+        generate_fields(s, log, a);
+        if target.std & !a.mask.std != 0 {
+            logs::display(log, LVL_VERB, LISTMGR_TAG, format!("Field still missing (can't be generated): {:#X}",
+                target.std & !a.mask.std).replace("0x", "0X").as_bytes());
+            a.mask.std |= save;
+            return DB_ATTR_MISSING;
+        }
+    }
+    a.mask.std |= save;
+    DB_SUCCESS
+}
+
+/// A ListMgr_Iterator over the entries matching a filter (no sort order,
+/// no options: as lux-find uses it).
+pub struct Iter {
+    res: crate::mysql::ResultSet,
+    mask: AttrMask,
+}
+
+impl Iter {
+    /// ListMgr_Iterator(filter, NULL, NULL)
+    pub fn new(lmgr: &mut Lmgr, s: &Schema, filter: &mut Filter, mask: AttrMask, numbers: bool) -> Result<Iter, i32> {
+        let log = lmgr.conn.log.clone();
+        let mut req: Vec<u8>;
+        let all = |log: &LogState| {
+            logs::display(log, LVL_FULL, LISTMGR_TAG, b"Empty filter: all records will be selected");
+            format!("SELECT id FROM {MAIN_TABLE}").into_bytes()
+        };
+        if filter.is_empty() {
+            req = all(&log);
+        } else {
+            if filter.items.iter().any(|i| is_dirattr(i.index)) {
+                // dir_filter: no read-only tool filters on dircount/avgsize yet
+                unimplemented!("filter on a directory attribute in ListMgr_Iterator");
+            }
+            let mut where_ = Vec::new();
+            let mut fcnt = FieldCount::default();
+            filter::filter_where(s, &lmgr.conn, filter, &mut fcnt, &mut where_, 0, numbers);
+            let nbft = (fcnt.nb_main > 0) as u32 + (fcnt.nb_annex > 0) as u32 + (fcnt.nb_names > 0) as u32;
+            if nbft == 0 {
+                req = all(&log);
+            } else {
+                let mut from = Vec::new();
+                let (query_tab, distinct) = filter::filter_from(&fcnt, &mut from, None, 0);
+                let query_tab = query_tab.expect("a table");
+                if nbft > 1 {
+                    where_.clear();
+                    let n = filter::filter2str(s, &lmgr.conn, &mut where_, filter, filter::FTable::None, filter::AOF_PREFIX,
+                                               numbers);
+                    assert!(n > 0, "Inconsistent case: more than 1 filter table, but no filter???");
+                }
+                req = if distinct {
+                    format!("SELECT DISTINCT({query_tab}.id) AS id").into_bytes()
+                } else {
+                    format!("SELECT {query_tab}.id AS id").into_bytes()
+                };
+                req.extend_from_slice(b" FROM ");
+                req.extend_from_slice(&from);
+                req.extend_from_slice(b" WHERE ");
+                req.extend_from_slice(&where_);
+            }
+        }
+        let res = lmgr.conn.exec(&req, true, false)?.expect("a result");
+        Ok(Iter { res, mask })
+    }
+
+    /// ListMgr_GetNext: the next entry and its attributes (None at the end)
+    pub fn next(&mut self, lmgr: &mut Lmgr, s: &Schema, numbers: bool) -> Result<Option<(EntryId, AttrSet)>, i32> {
+        let log = lmgr.conn.log.clone();
+        loop {
+            let Some(row) = self.res.next_record(&log, 3)? else { return Ok(None) };
+            let Some(pk) = row.first().cloned().flatten() else { return Err(DB_REQUEST_FAILED) };
+            let Some(id) = pk2id(&pk) else {
+                // parse_entry_id
+                logs::display(&log, LVL_MAJOR, LISTMGR_TAG, &cat!(b"Unexpected format for database key: '", pk, b"'"));
+                return Err(DB_INVALID_ARG);
+            };
+            let pk = String::from_utf8_lossy(lamplighter_config::cstr(&pk)).into_owned();
+            let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
+            match get_by_pk(lmgr, s, &pk, &mut a, numbers) {
+                Ok(()) => return Ok(Some((id, a))),
+                Err(DB_NOT_EXISTS) => continue,
+                Err(rc) => return Err(rc),
+            }
+        }
+    }
 }
 
 /// ListMgr_Get: the attributes of `a.mask`, read from the database.
@@ -306,21 +500,21 @@ pub fn get_child(lmgr: &mut Lmgr, s: &Schema, filter: &mut Filter, parent: &Wago
 /// `cb` on each set of subdirectories found. Returns the last callback
 /// error (a listing error stops the walk without being returned, as in C).
 pub fn scrub(lmgr: &mut Lmgr, s: &Schema, roots: &[Wagon], mask: AttrMask, numbers: bool,
-             cb: &mut dyn FnMut(&mut Lmgr, &[Wagon]) -> i32) -> i32 {
+             cb: &mut dyn FnMut(&mut Lmgr, &[Wagon], &[AttrSet]) -> i32) -> i32 {
     let log = lmgr.conn.log.clone();
     let mut filter = Filter::default();
     let _ = filter.add(&log, ATTR_INDEX_TYPE, filter::Cmp::Equal, filter::FValue::Str(Some(b"dir".to_vec())), 0);
     let mut stack: std::collections::VecDeque<Wagon> = roots.iter().cloned().collect();
     let mut last_err = 0;
     while let Some(dir) = stack.pop_front() {
-        let (children, _attrs) = match get_child(lmgr, s, &mut filter, &dir, mask, numbers) {
+        let (children, attrs) = match get_child(lmgr, s, &mut filter, &dir, mask, numbers) {
             Ok(x) => x,
             Err(rc) => {
                 logs::display(&log, LVL_CRIT, "Scrubber", format!("ListMgr_GetChild() terminated with error {rc}").as_bytes());
                 break;
             }
         };
-        let rc = cb(lmgr, &children);
+        let rc = cb(lmgr, &children, &attrs);
         if rc != 0 {
             last_err = rc;
         }
