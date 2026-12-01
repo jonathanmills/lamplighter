@@ -50,7 +50,7 @@ come from redesign that Rust makes less risky.
 | 1 | `rust/1-config` | The configuration parser (Robinhood syntax), proven against every test configuration and template, then fuzzed | reads text only | done (merged); see below |
 | 2a | `rust/2-lux-du` | The configuration-loading layer every tool loads (General, Log, ListManager, update parameters, fileclasses and policy definitions, status managers), proven identical to C | reads text only | done (merged) |
 | 2b | `rust/2-lux-du` | `lux-du` in Rust on that layer, replacing the C binary in both packages | reads the database only | done (merged): the Rust `lux-du` replaces the C one |
-| 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (on the branch): the Rust `lux-find` replaces the C one |
+| 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 4 | | `lamplighter-report` | reads the database only | |
 | 5+ | | The changelog reader, then the scanner and the pipeline | writes the database | |
 | last | | Policy runs and their actions | deletes data | |
