@@ -196,3 +196,50 @@ Scheduled reports). The chosen scope:
 - custom graphs over that history, stacked by a column
 - optional email delivery through a site SMTP relay
 - a new `reports.manage` permission for data managers and admins
+
+---
+
+## 8. Web UI views for what only `lamplighter-report` shows
+
+**Idea:** give the web UI views (and, where it makes sense, scheduled
+report sources) for what the command-line `lamplighter-report` offers
+and the web UI does not, as of 2026-12-01:
+- **Deferred removals** (`--deferred-rm`): entries waiting to be removed
+  from HSM, when they were removed, by whom, how large.
+- **Maintenance window** (`--next-maintenance`, `--cancel-maintenance`):
+  show the next planned maintenance, and let admins set or cancel it.
+- **Size profiles** (`--size-profile`, `--by-size-ratio`): how many files
+  of each size range per user, group or fileclass, and which owners have
+  the most small (or large) files.
+- **Largest directories by entry count** (`--top-dirs`) and **oldest
+  empty directories** (`--oldest-empty-dirs`).
+- **Lustre detail:** entries on a given OST or set of OSTs
+  (`--dump-ost`), with whether each file really has data there, and
+  stripe information (count, size, pool, OSTs) in entry details.
+- **Policy run history:** when each policy last ran, its trigger, how
+  long it took and its summary (and a run in progress).
+
+**Why:** data managers and admins should not need a shell on the server
+for these. Several are exactly what the cold-data and triage audiences
+ask about (small-file owners, OST imbalance, pending HSM removals).
+
+**Questions:**
+- **Where each one lives:** new pages, or tabs on existing ones (usage,
+  fileclasses and policies, the status page, entry details in browse).
+- **Permissions:** who may see removed entries' paths and owners, and
+  who may set a maintenance window (a write to Robinhood's `VARS`, the
+  only write the web UI would make to Robinhood's database: or should it
+  stay command-line only?).
+- **Cost at scale:** size profiles come cheaply from `ACCT_STAT`; top
+  directories by entry count and empty directories need `GROUP BY
+  parent_id` over `NAMES`, which is expensive at billions of entries and
+  probably belongs in the collector, not live queries.
+- **Ties:** top directories with equal entry counts come back in no
+  stable order in the C tool; the web UI should add a tie-breaker.
+
+**Fit:** read-only views over data Robinhood already records, with the
+same ACL and audit rules as the other pages. The maintenance window is
+the exception to decide on. Related: the web UI's scheduler is named
+`lamplighter-reports`, one letter from the command-line
+`lamplighter-report`; renaming it (e.g. `lamplighter-webui-reports`)
+could be done at the same time.
