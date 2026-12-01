@@ -104,6 +104,17 @@ impl Lmgr {
         }
     }
 
+    /// ListMgr_SetVar(name, NULL)
+    pub fn del_var(&mut self, name: &str) -> Result<(), i32> {
+        loop {
+            let r = del_var(&mut self.conn, name);
+            let rc = r.err().unwrap_or(DB_SUCCESS);
+            if !self.delayed_retry(rc, "ListMgr_SetVar", 132) {
+                return r;
+            }
+        }
+    }
+
     /// ListMgr_SetVar
     pub fn set_var(&mut self, name: &str, value: &[u8]) -> Result<(), i32> {
         loop {
@@ -114,6 +125,12 @@ impl Lmgr {
             }
         }
     }
+}
+
+/// lmgr_set_var(NULL): delete a variable
+pub fn del_var(conn: &mut Conn, name: &str) -> Result<(), i32> {
+    let q = format!("DELETE FROM VARS WHERE varname ='{name}'");
+    conn.exec(q.as_bytes(), false, false).map(|_| ())
 }
 
 /// lmgr_get_var (a value of 1024 bytes or more is DB_BUFFER_TOO_SMALL)

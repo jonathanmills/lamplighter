@@ -420,3 +420,31 @@ pub fn redirect_line(line: &[u8]) -> Vec<u8> {
 }
 
 pub mod exec;
+pub mod display;
+
+/// lmgr_range2list: "2" or "3,5-8,10-12" (unsigned integers)
+pub fn range2list(set: &[u8]) -> Option<Vec<u32>> {
+    let set = &set[..set.len().min(1023)];
+    let mut out = Vec::new();
+    for tok in set.split(|&c| c == b',').filter(|t| !t.is_empty()) {
+        let str2int = lamplighter_config::cvt::str2int;
+        match tok.iter().position(|&c| c == b'-') {
+            None => {
+                let v = str2int(tok);
+                if v == -1 {
+                    return None;
+                }
+                out.push(v as u32);
+            }
+            Some(d) => {
+                let (a, b) = (str2int(&tok[..d]), str2int(&tok[d + 1..]));
+                if a == -1 || b == -1 || b < a {
+                    return None;
+                }
+                out.extend((a as u32)..=(b as u32));
+            }
+        }
+    }
+    Some(out)
+}
+

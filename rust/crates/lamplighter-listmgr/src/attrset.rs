@@ -112,6 +112,11 @@ pub struct AttrSet {
     pub fileclass: Vec<u8>,
     /// a symbolic link's target
     pub link: Vec<u8>,
+    pub md_update: u32,
+    pub path_update: u32,
+    pub class_update: u32,
+    pub rm_time: u32,
+    pub invalid: bool,
     pub stripe_info: StripeInfo,
     pub stripe_items: Vec<StripeItem>,
     /// status values, by status manager instance (None: not set)

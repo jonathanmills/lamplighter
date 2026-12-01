@@ -52,7 +52,7 @@ come from redesign that Rust makes less risky.
 | 2b | `rust/2-lux-du` | `lux-du` in Rust on that layer, replacing the C binary in both packages | reads the database only | done (merged): the Rust `lux-du` replaces the C one |
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
-| 4 | | `lamplighter-report` | reads the database only | |
+| 4 | `rust/4-report` | `lamplighter-report` | reads the database (writes the maintenance variable when asked) | done (on the branch): the Rust `lamplighter-report` replaces the C one |
 | 5+ | | The changelog reader, then the scanner and the pipeline | writes the database | |
 | last | | Policy runs and their actions | deletes data | |
 
@@ -195,6 +195,37 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **Lustre builds** have `-ost`, `-pool`, `-projid`, `-lsost`, `%Ro` and
   `%Rp`, and FID arguments resolved to paths (stage 3L). In a POSIX build
   `%Ro` and `%Rp` print nothing, as in a POSIX C build.
+
+## Stage 4: C behaviour kept on purpose
+
+- **`--deferred-rm` lists nothing in a POSIX build.** It reads each
+  `SOFT_RM` id with the FID scan format, which a POSIX key never matches,
+  so the listing stops at the first row (a Lustre build lists them). The
+  Rust code does the same.
+- **`--next-maintenance` after 2038** shows a date in 1963, "in the past":
+  C reads the stored time with `atoi`, which wraps. The Rust code does the
+  same.
+- **`--top-dirs --count-min`** builds `SELECT (null).id ...`, which
+  MariaDB rejects; the report then fails with C's messages.
+- **`--class-info` and `--project-info` ignore `-F`** (C passes no
+  options to that report).
+- **A failed `SOFT_RM` query** logs 3 characters of MariaDB's message (C
+  passes `sizeof(1024)` as the buffer size).
+- **The changelog statistics** of `--activity` (Lustre builds) name the
+  record types of Lustre 2.17, which the C reference is built against; C
+  built against another Lustre version would list that version's types.
+
+## Stage 4: undefined behaviour in the C code
+
+- **`-u`, `-g`, `--dump-user`, `--dump-group` with an unknown name and
+  `uid_gid_as_numbers`**: as in the configuration (stage 2a), C does not
+  check getpwnam_r's "not found" and uses an uninitialised id. The Rust
+  code reports `couldn't resolve uid for user '...'` and skips the report,
+  as C intends.
+- **`--top-dirs` sorted by child count** returns, among directories with
+  the same count, whichever MariaDB returns first: C is not stable from
+  one run to the next. The comparison cases use a database copy where the
+  top counts are unique.
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 

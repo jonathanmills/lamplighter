@@ -6,7 +6,8 @@
 # - The current build's tools must equal the v1.0.0 C tools on real
 #   queries: this proves the harness drives the database tools, and that
 #   master has not drifted from the reference. The current lux-du and
-#   lux-find are the Rust ones (stages 2 and 3).
+#   lux-find are the Rust ones (stages 2 and 3), and lamplighter-report
+#   (stage 4).
 
 [[case]]
 name = "banner: Rust version_banner = C lux-du --version"
@@ -44,10 +45,10 @@ sort = true
 [[case]]
 name = "self-check: lamplighter-report -u frank"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{conf}", "-u", "frank"]
-candidate = ["{cur}/src/robinhood/lamplighter-report", "-f", "{conf}", "-u", "frank"]
+candidate = ["{cur}/rust/target/release/lamplighter-report", "-f", "{conf}", "-u", "frank"]
 
 [[case]]
 name = "self-check: lamplighter-report --class-info (fileclasses)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{conf}", "--class-info"]
-candidate = ["{cur}/src/robinhood/lamplighter-report", "-f", "{conf}", "--class-info"]
+candidate = ["{cur}/rust/target/release/lamplighter-report", "-f", "{conf}", "--class-info"]
 sort = true

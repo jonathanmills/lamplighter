@@ -32,16 +32,22 @@ check-local:
 	cd "$(srcdir)" && python3 tools/check_licences.py Cargo.toml
 
 # The Rust tools that replace C ones (doc/RUST-PLAN.md): lux-du, lux-find
+# in bindir, lamplighter-report in sbindir
 RUST_BIN = lux-du lux-find
+RUST_SBIN = lamplighter-report
 
 install-exec-local:
-	$(MKDIR_P) "$(DESTDIR)$(bindir)"
+	$(MKDIR_P) "$(DESTDIR)$(bindir)" "$(DESTDIR)$(sbindir)"
 	for b in $(RUST_BIN); do \
 		$(INSTALL_PROGRAM) "$(abs_builddir)/target/release/$$b" "$(DESTDIR)$(bindir)/$$b" || exit 1; \
+	done
+	for b in $(RUST_SBIN); do \
+		$(INSTALL_PROGRAM) "$(abs_builddir)/target/release/$$b" "$(DESTDIR)$(sbindir)/$$b" || exit 1; \
 	done
 
 uninstall-local:
 	for b in $(RUST_BIN); do rm -f "$(DESTDIR)$(bindir)/$$b"; done
+	for b in $(RUST_SBIN); do rm -f "$(DESTDIR)$(sbindir)/$$b"; done
 
 clean-local:
 	-rm -rf target

@@ -48,6 +48,9 @@ pub mod rc {
     pub const DB_RBH_SIG_SHUTDOWN: i32 = 19;
 }
 
+/// HAVE_CHANGELOGS: a build with Lustre changelogs
+pub const CHANGELOGS: bool = cfg!(feature = "changelogs");
+
 /// _LUSTRE: a Lustre build
 pub const LUSTRE: bool = cfg!(feature = "lustre");
 

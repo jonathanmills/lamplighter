@@ -86,7 +86,7 @@ Packaging: `webui/packaging/` builds the `lamplighter-webui` RPM: `make-srpm.sh`
 
 ## Architecture
 
-`src/` is split into static libtool libraries that are linked into every executable in `src/robinhood/` (the `lamplighter` daemon, `lamplighter-report`, `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind`; sources keep Robinhood's names, e.g. `rbh_report.c`). `lux-du` and `lux-find` are Rust (`rust/crates/`, see `rust/README.md`), installed by `rust/Makefile.am`:
+`src/` is split into static libtool libraries that are linked into every executable in `src/robinhood/` (the `lamplighter` daemon, `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind`; sources keep Robinhood's names, e.g. `rbh_diff.c`). `lux-du`, `lux-find` and `lamplighter-report` are Rust (`rust/crates/`, see `rust/README.md`), installed by `rust/Makefile.am`:
 
 - `include/`: shared headers. `db_schema.def` is processed by `scripts/type_gen.pl` into `db_schema.h` (the entry attribute set and DB fields), so edit the `.def` file and never the generated header.
 - `cfg_parsing/`: bison/flex config grammar (`conf_yacc.y`, `conf_lex.l`), boolean expressions for policy rules, and config helpers. Each module registers its config block through `rbh_cfg`.
