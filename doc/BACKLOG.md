@@ -13,6 +13,12 @@ were proposed, not a priority.
 - **Not in 1.1:** the policy editor (item 3), quota emails (item 4) and
   support tickets (item 5).
 
+**Before tagging 1.1:**
+- Screenshots of the Blue theme for `README.md`, next to the existing
+  gallery (`doc/screenshots/`, made with
+  `webui/devenv/tools/screenshot.py`): at least the overview, and a few
+  of the other pages, so the README shows all three themes.
+
 ---
 
 ## 1. Blue theme (done after 1.0.0)
