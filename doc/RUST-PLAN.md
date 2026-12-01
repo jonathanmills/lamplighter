@@ -153,7 +153,15 @@ Stage 5 is done in three steps:
   every kind of condition (paths and trees, extended attributes, status
   manager attributes, the tolerant mode that lets a missing attribute
   "could match"), match_classes and add_matching_scopes_mask, compared
-  with wrtest on attribute sets built to reach each condition.
+  with wrtest on attribute sets built to reach each condition. Then the
+  engine (crate lamplighter-engine, run by a test-only example): the walk
+  and the pipeline stages on one thread, DB_APPLY batching consecutive
+  compatible operations (and, as C's id constraints do, applying a batch
+  before an operation on an id it holds: a hard link's second name is
+  then an update), the scan variables and the statistics. Identical to C
+  on the first scan of /data, a rescan, and six scans of a changing tree.
+  Refused for now: status managers with scan-time code (modeguard; the
+  Lustre ones) and completion_command.
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 

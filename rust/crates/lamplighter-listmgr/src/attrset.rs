@@ -300,3 +300,75 @@ pub fn merge(s: &crate::schema::Schema, dst: &mut AttrSet, src: &AttrSet, update
         }
     }
 }
+
+/// Whether one attribute differs between two sets (diff_union, and the
+/// status pointers C compares: its status strings are interned).
+fn value_differs(s: &crate::schema::Schema, a: &AttrSet, b: &AttrSet, i: u32, numbers: bool) -> bool {
+    let c = lamplighter_config::cstr;
+    if i & ATTR_INDEX_FLG_STATUS != 0 {
+        let k = (i & !ATTR_INDEX_FLG_STATUS) as usize;
+        return a.status.get(k).cloned().flatten() != b.status.get(k).cloned().flatten();
+    }
+    if i & ATTR_INDEX_FLG_SMINFO != 0 {
+        use lamplighter_config::smi::DbType;
+        let k = (i & !ATTR_INDEX_FLG_SMINFO) as usize;
+        let (x, y) = (a.sm_info.get(k).cloned().flatten().unwrap_or_default(),
+                      b.sm_info.get(k).cloned().flatten().unwrap_or_default());
+        return match s.reg.attrs[k].def.db_type {
+            DbType::Text | DbType::EnumFtype => c(&x) != c(&y),
+            _ => {
+                let n = |v: &[u8]| String::from_utf8_lossy(c(v)).trim().parse::<i64>().unwrap_or(0);
+                n(&x) != n(&y)
+            }
+        };
+    }
+    match i {
+        ATTR_INDEX_PARENT_ID => a.parent_id != b.parent_id,
+        ATTR_INDEX_NAME => c(&a.name) != c(&b.name),
+        ATTR_INDEX_PATH_UPDATE => a.path_update != b.path_update,
+        ATTR_INDEX_FULLPATH => c(&a.fullpath) != c(&b.fullpath),
+        ATTR_INDEX_DEPTH => a.depth != b.depth,
+        ATTR_INDEX_DIRCOUNT => a.dircount != b.dircount,
+        ATTR_INDEX_AVGSIZE => a.avgsize != b.avgsize,
+        ATTR_INDEX_UID | ATTR_INDEX_GID => {
+            let (x, y) = if i == ATTR_INDEX_UID { (&a.uid, &b.uid) } else { (&a.gid, &b.gid) };
+            if numbers { x.num != y.num } else { c(&x.txt) != c(&y.txt) }
+        }
+        ATTR_INDEX_PROJID => a.projid != b.projid,
+        ATTR_INDEX_SIZE => a.size != b.size,
+        ATTR_INDEX_BLOCKS => a.blocks != b.blocks,
+        // unsigned int fields in C
+        ATTR_INDEX_CREATION_TIME => a.creation_time as u32 != b.creation_time as u32,
+        ATTR_INDEX_LAST_ACCESS => a.last_access as u32 != b.last_access as u32,
+        ATTR_INDEX_LAST_MOD => a.last_mod as u32 != b.last_mod as u32,
+        ATTR_INDEX_LAST_MDCHANGE => a.last_mdchange as u32 != b.last_mdchange as u32,
+        ATTR_INDEX_TYPE => c(&a.type_) != c(&b.type_),
+        ATTR_INDEX_MODE => a.mode as u16 != b.mode as u16,
+        ATTR_INDEX_NLINK => a.nlink as u32 != b.nlink as u32,
+        ATTR_INDEX_MD_UPDATE => a.md_update != b.md_update,
+        ATTR_INDEX_INVALID => a.invalid != b.invalid,
+        ATTR_INDEX_FILECLASS => c(&a.fileclass) != c(&b.fileclass),
+        ATTR_INDEX_CLASS_UPDATE => a.class_update != b.class_update,
+        ATTR_INDEX_STRIPE_INFO => {
+            let (x, y) = (&a.stripe_info, &b.stripe_info);
+            x.stripe_size != y.stripe_size || x.stripe_count != y.stripe_count || x.validator != y.validator
+                || c(&x.pool_name) != c(&y.pool_name)
+        }
+        ATTR_INDEX_STRIPE_ITEMS => a.stripe_items != b.stripe_items,
+        ATTR_INDEX_LINK => c(&a.link) != c(&b.link),
+        ATTR_INDEX_RM_TIME => a.rm_time != b.rm_time,
+        _ => false,
+    }
+}
+
+/// ListMgr_WhatDiff: the attributes both sets have, with other values
+pub fn what_diff(s: &crate::schema::Schema, tgt: &AttrSet, src: &AttrSet, numbers: bool) -> AttrMask {
+    let mut out = AttrMask::NULL;
+    let mut cookie = -1;
+    while let Some(i) = s.attr_index_iter(0, &mut cookie) {
+        if tgt.has(i) && src.has(i) && value_differs(s, tgt, src, i, numbers) {
+            out.set_index(i);
+        }
+    }
+    out
+}

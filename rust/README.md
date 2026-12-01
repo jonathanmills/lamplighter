@@ -94,6 +94,8 @@ lockstep, each into its own database (`robinhood_scan_ref`,
 logs (sorted) after each step, with the clock fixed. Only timing is
 normalized. A case can build a tree of its own in `/build/scantree` and
 change it between scans; `--cand ref` runs the reference against itself.
+The candidate is the Rust engine (`crates/lamplighter-engine`), driven by
+its test-only example `lamplighter`, which nothing installs.
 
 `schema_cases.sh` (run by `setup.sh`) builds throwaway databases for the
 schema checks: copies of the difftest schema (tables, functions, `VARS`)

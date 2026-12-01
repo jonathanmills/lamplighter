@@ -17,6 +17,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lamplighter-engine"
+version = "1.0.0"
+dependencies = [
+ "lamplighter-config",
+ "lamplighter-listmgr",
+ "lamplighter-tools",
+ "libc",
+]
+
+[[package]]
 name = "lamplighter-listmgr"
 version = "1.0.0"
 dependencies = [

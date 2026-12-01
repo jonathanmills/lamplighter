@@ -81,9 +81,11 @@ python3.12 "$src/rust/tools/gen_parser_tables.py" --check \
 
 python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release" "$here"/cases/*.toml "$@"
 
-# Stage 5b: scans compared by their result. Until the Rust scanner exists,
-# the reference runs against itself: the comparison must be deterministic.
-python3.12 "$here/scantest.py" --ref "$ref" --cand "${SCAN_CANDIDATE:-ref}" "$here"/scan-cases/*.toml
+# Stage 5b: scans compared by their result: the Rust engine (a test-only
+# example) against the reference. SCAN_CANDIDATE=ref runs the reference
+# against itself, which checks that the comparison is deterministic.
+python3.12 "$here/scantest.py" --ref "$ref" --cand "${SCAN_CANDIDATE:-$target/release/examples/lamplighter}" \
+    "$here"/scan-cases/*.toml
 
 # Stage 1: differential fuzzing of the configuration parser (mutants run
 # next to the include files, so relative %include statements resolve)

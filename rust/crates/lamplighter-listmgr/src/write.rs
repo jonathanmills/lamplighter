@@ -280,7 +280,7 @@ fn run_batch_insert(lmgr: &mut Lmgr, s: &Schema, full: &AttrMask, pks: &[String]
 }
 
 /// table_mask_compat: one mask must contain the other for each table
-fn batch_compat(s: &Schema, m1: &AttrMask, m2: &AttrMask) -> bool {
+pub fn batch_compat(s: &Schema, m1: &AttrMask, m2: &AttrMask) -> bool {
     for t in [Table::Main, Table::Dnames, Table::Annex] {
         let a = table_attrs(s, m1, t);
         let b = table_attrs(s, m2, t);
