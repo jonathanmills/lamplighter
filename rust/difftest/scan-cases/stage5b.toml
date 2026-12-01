@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5b (doc/RUST-PLAN.md): scans, compared by their result
+# (scantest.py): the databases left by the reference engine and the
+# candidate after the same scans of the same tree, and their logs.
+
+[[case]]
+name = "full scan of /data"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "rescans of a changing tree"
+tree = "changes"
+prepare = """
+mkdir -p d1/d2/d3 d4 empty
+for i in 1 2 3 4 5; do head -c $((i * 1000)) /dev/zero > d1/f$i; done
+echo data > d1/d2/g && echo more > d1/d2/d3/h
+ln -s ../d1/f1 d4/link && ln -s /nowhere d4/dangling
+ln d1/f2 d4/hard && mkfifo d4/fifo
+touch "d4/it's" "d4/sp ace" "$(printf 'd4/new\\nline')" d4/été
+chmod 600 d1/f3 && chmod 4755 d1/f4 && chown testuser:testuser d1/f5
+truncate -s 10G d4/sparse
+touch -d @1700000000 d1/f1 && touch -a -d @1600000000 d1/f1
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+rm d1/f1 && mv d1/f2 d1/f2b && mv d1/d2/g d4/g && chmod 644 d1/f3
+ln d1/f3 d1/d2/f3hard && rm d4/hard
+rm -r d1/d2/d3 && mkdir d1/f5.dir && rm d1/f5 && mv d1/f5.dir d1/f5
+echo appended >> d1/f4 && rmdir empty && mkdir newdir && touch newdir/x
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm -r d4 && mkdir -p d1/sub && touch d1/sub/y"
+args = ["--scan=/build/scantree/changes/d1", "--once"]
+[[case.step]]
+run = "rm d1/sub/y && touch newdir/z"
+args = ["--scan", "--once", "--no-gc"]
+[[case.step]]
+args = ["--scan", "--once"]

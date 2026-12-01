@@ -135,6 +135,14 @@ Stage 5 is done in three steps:
   make the order of SQL statements vary, so a scan is compared by its
   result: the database after a scan of the same tree, table by table,
   with the clock fixed (`LL_FAKE_TIME`), plus the logs, sorted.
+  The harness (`scantest.py`, `scan-cases/`) is done: scans of `/data`
+  and of a tree changed between rescans (removals, renames, moves, hard
+  links, type and mode changes, odd names, a partial scan, `--no-gc`)
+  compare equal when the reference runs against itself, run after run.
+  Two things had to be normalized or fixed for that: timing (durations,
+  ms per entry, the statistics' timing columns), and the access times of
+  directories and symlinks, which the first scan's reads update under
+  `relatime` (the harness sets them a day ahead).
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 

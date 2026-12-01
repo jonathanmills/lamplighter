@@ -86,6 +86,15 @@ of the temporary tables they create are normalized.
 Each prints its return codes and dumps the tables it leaves; the cases
 share their operations through `args`.
 
+Scans (stage 5b) are compared by their result, since threads make the
+order of SQL statements vary: `scantest.py` runs the cases in
+`scan-cases/`, where the reference and the candidate scan the same tree in
+lockstep, each into its own database (`robinhood_scan_ref`,
+`robinhood_scan_cand`), and compares every table (rows sorted) and the
+logs (sorted) after each step, with the clock fixed. Only timing is
+normalized. A case can build a tree of its own in `/build/scantree` and
+change it between scans; `--cand ref` runs the reference against itself.
+
 `schema_cases.sh` (run by `setup.sh`) builds throwaway databases for the
 schema checks: copies of the difftest schema (tables, functions, `VARS`)
 named `robinhood_schema_<case>`, each with one defect (a missing, extra,

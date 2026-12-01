@@ -81,6 +81,10 @@ python3.12 "$src/rust/tools/gen_parser_tables.py" --check \
 
 python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release" "$here"/cases/*.toml "$@"
 
+# Stage 5b: scans compared by their result. Until the Rust scanner exists,
+# the reference runs against itself: the comparison must be deterministic.
+python3.12 "$here/scantest.py" --ref "$ref" --cand "${SCAN_CANDIDATE:-ref}" "$here"/scan-cases/*.toml
+
 # Stage 1: differential fuzzing of the configuration parser (mutants run
 # next to the include files, so relative %include statements resolve)
 (cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
