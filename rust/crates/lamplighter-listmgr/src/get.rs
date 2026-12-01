@@ -14,7 +14,7 @@ use lamplighter_config::cat;
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_EVENT, LVL_FULL, LVL_MAJOR, LVL_VERB};
 use lamplighter_config::smi::DbType;
 
-use crate::attrset::{id2pk, pk2id, AttrSet};
+use crate::attrset::{id2pk, pk2id, AttrSet, StripeInfo, StripeItem};
 use crate::filter::{self, field_type, FieldCount, Filter, AOF_LEADING_SEP, AOF_SKIP_NAME};
 use crate::fsinfo::EntryId;
 use crate::lmgr::Lmgr;
@@ -224,7 +224,7 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
             }
         }
     }
-    let checkmain = main == 0;
+    let mut checkmain = main == 0;
     if let Some(f) = first {
         req.extend_from_slice(&from);
         req.extend_from_slice(format!(" WHERE {f}.id='{pk}' LIMIT 1").as_bytes());
@@ -261,8 +261,29 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
             }
         }
     }
-    // POSIX builds: no stripe attributes
-    a.mask.std &= !(mask(ATTR_INDEX_STRIPE_INFO) | mask(ATTR_INDEX_STRIPE_ITEMS));
+    let stripe_bits = mask(ATTR_INDEX_STRIPE_INFO) | mask(ATTR_INDEX_STRIPE_ITEMS);
+    // stripes only for files
+    if a.mask.std & stripe_bits != 0 && a.has(ATTR_INDEX_TYPE) && a.type_ != b"file" {
+        a.mask.std &= !stripe_bits;
+    }
+    if cfg!(feature = "lustre") {
+        if a.mask.std & stripe_bits != 0 {
+            match get_stripe_info(lmgr, &log, pk, a.has(ATTR_INDEX_STRIPE_ITEMS)) {
+                Ok((info, items)) => {
+                    a.stripe_info = info;
+                    if let Some(items) = items {
+                        a.stripe_items = items;
+                    }
+                    checkmain = false;
+                }
+                Err(DB_ATTR_MISSING | DB_NOT_EXISTS) => a.mask.std &= !stripe_bits,
+                Err(rc) => return Err(rc),
+            }
+        }
+    } else {
+        // POSIX builds: no stripe attributes
+        a.mask.std &= !stripe_bits;
+    }
     if a.mask.std & dir_std_mask() != 0 {
         // listmgr_get_dirattrs: no read-only tool asks for dircount or
         // avgsize yet
@@ -279,6 +300,65 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
     generate_fields(s, &log, a);
     Ok(())
 }
+
+/// get_stripe_info: a file's stripe information, and its stripe items when
+/// asked (Lustre builds)
+pub fn get_stripe_info(lmgr: &mut Lmgr, log: &LogState, pk: &str, items: bool)
+    -> Result<(StripeInfo, Option<Vec<StripeItem>>), i32> {
+    let atoi = |v: &Option<Vec<u8>>| lamplighter_config::cvt::str2int_atoi(v.as_deref().unwrap_or(b""));
+    let q = format!("SELECT stripe_count, stripe_size, pool_name,validator FROM {STRIPE_INFO_TABLE} WHERE id='{pk}'");
+    let mut res = lmgr.conn.exec(q.as_bytes(), true, false)?.expect("a result");
+    let Some(row) = res.next_record(log, 4)? else { return Err(DB_NOT_EXISTS) };
+    for (i, v) in row.iter().enumerate().take(4) {
+        let shown: &[u8] = v.as_deref().map(lamplighter_config::cstr).unwrap_or(b"<null>");
+        logs::display(log, LVL_FULL, LISTMGR_TAG, &cat!(format!("stripe_res[{i}] = "), shown));
+        if v.is_none() {
+            return Err(DB_ATTR_MISSING);
+        }
+    }
+    let pool = lamplighter_config::cstr(row[2].as_deref().unwrap_or(b""));
+    let info = StripeInfo {
+        stripe_count: atoi(&row[0]) as u32,
+        stripe_size: atoi(&row[1]) as u32,
+        pool_name: pool[..pool.len().min(16)].to_vec(),
+        validator: atoi(&row[3]),
+    };
+    if !items {
+        return Ok((info, None));
+    }
+    let q = format!("SELECT stripe_index,ostidx,details FROM {STRIPE_ITEMS_TABLE} WHERE id='{pk}' ORDER BY stripe_index ASC");
+    let mut res = lmgr.conn.exec(q.as_bytes(), true, false)?.expect("a result");
+    let n = res.num_rows();
+    if !lamplighter_config::LUSTRE_HSM && info.stripe_count as u64 != n as u64 {
+        logs::display(log, LVL_MAJOR, LISTMGR_TAG, format!("Warning: the number of stripe items ({n}) doesn't match stripe count ({})! (Pk='{pk}')",
+            info.stripe_count).as_bytes());
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let Some(row) = res.next_record(log, 4)? else { return Err(DB_END_OF_LIST) };
+        let Some(idx) = row[0].as_deref() else { return Err(DB_ATTR_MISSING) };
+        if i as i32 != lamplighter_config::cvt::str2int_atoi(idx) {
+            logs::display(log, LVL_MAJOR, LISTMGR_TAG, &cat!(b"Warning: inconsistent stripe order: stripe ",
+                lamplighter_config::cstr(idx), format!(" returned in position {i}")));
+        }
+        // the 20 bytes after ost_idx: ost_gen, obj_id, obj_seq
+        let mut d = [0u8; 20];
+        if let Some(det) = row[2].as_deref() {
+            let k = det.len().min(20);
+            d[..k].copy_from_slice(&det[..k]);
+        }
+        out.push(StripeItem {
+            ost_idx: atoi(&row[1]) as u32,
+            ost_gen: u32::from_le_bytes(d[0..4].try_into().expect("4 bytes")),
+            obj_id: u64::from_le_bytes(d[4..12].try_into().expect("8 bytes")),
+            obj_seq: u64::from_le_bytes(d[12..20].try_into().expect("8 bytes")),
+        });
+    }
+    Ok((info, Some(out)))
+}
+
+/// stripe_attr_set (standard attributes)
+const STRIPE_BITS: u32 = mask(ATTR_INDEX_STRIPE_INFO) | mask(ATTR_INDEX_STRIPE_ITEMS);
 
 /// gen_attr_set (standard attributes)
 pub fn gen_std_mask() -> u32 {
@@ -372,7 +452,8 @@ impl Iter {
             let mut where_ = Vec::new();
             let mut fcnt = FieldCount::default();
             filter::filter_where(s, &lmgr.conn, filter, &mut fcnt, &mut where_, 0, numbers);
-            let nbft = (fcnt.nb_main > 0) as u32 + (fcnt.nb_annex > 0) as u32 + (fcnt.nb_names > 0) as u32;
+            let nbft = [fcnt.nb_main, fcnt.nb_annex, fcnt.nb_names, fcnt.nb_stripe_info, fcnt.nb_stripe_items]
+                .iter().filter(|&&n| n > 0).count();
             if nbft == 0 {
                 req = all(&log);
             } else {
@@ -489,6 +570,16 @@ pub fn get_child(lmgr: &mut Lmgr, s: &Schema, filter: &mut Filter, parent: &Wago
             if n > 0 {
                 result2attrs(s, &log, t, &row[shift..], &mut a, numbers)?;
                 shift += n as usize;
+            }
+        }
+        if cfg!(feature = "lustre") && a.mask.std & STRIPE_BITS != 0 {
+            let pk = String::from_utf8_lossy(lamplighter_config::cstr(row[0].as_deref().unwrap_or(b""))).into_owned();
+            match get_stripe_info(lmgr, &log, &pk, true) {
+                Ok((info, items)) => {
+                    a.stripe_info = info;
+                    a.stripe_items = items.unwrap_or_default();
+                }
+                Err(_) => a.mask.std &= !STRIPE_BITS,
             }
         }
         generate_fields(s, &log, &mut a);

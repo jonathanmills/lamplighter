@@ -82,3 +82,27 @@ emit("STRIPE_ITEMS", items)
 n=$(sql -N "$db" -e "SELECT COUNT(*) FROM ENTRIES")
 s=$(sql -N "$db" -e "SELECT COUNT(*) FROM STRIPE_INFO")
 echo "$db: $n entries, $s with stripe information"
+
+# Schema defects of the stripe tables (the report-only checks of Lustre
+# builds): copies of the schema (no entries) with one defect each.
+dump=$(mktemp)
+mysqldump -h mariadb -u root -pdevroot --no-data --routines --triggers "$db" 2>/dev/null > "$dump"
+mysqldump -h mariadb -u root -pdevroot --no-create-info "$db" VARS 2>/dev/null >> "$dump"
+while IFS='|' read -r name alter; do
+    d=robinhood_schema_lustre_$name
+    sql -e "DROP DATABASE IF EXISTS $d; CREATE DATABASE $d; GRANT ALL PRIVILEGES ON $d.* TO 'robinhood'@'%';"
+    sql "$d" < "$dump"
+    [[ -n $alter ]] && sql "$d" -e "$alter"
+    sed -e "s|db = $db;|db = $d;|" "$env/difftest-lustre.conf" > "$env/schema-$name.conf"
+done <<'CASES'
+ok|
+no_stripe_info|DROP TABLE STRIPE_INFO
+no_stripe_items|DROP TABLE STRIPE_ITEMS
+validator_type|ALTER TABLE STRIPE_INFO MODIFY validator VARCHAR(10)
+validator_renamed|ALTER TABLE STRIPE_INFO CHANGE validator layout_gen INT
+stripe_info_extra|ALTER TABLE STRIPE_INFO ADD COLUMN extra INT
+stripe_items_missing|ALTER TABLE STRIPE_ITEMS DROP COLUMN details
+stripe_items_order|ALTER TABLE STRIPE_ITEMS MODIFY ostidx INT UNSIGNED FIRST
+CASES
+rm -f "$dump"
+echo "Lustre schema cases: $(ls "$env"/schema-*.conf | wc -l)"

@@ -53,6 +53,8 @@ pub enum Cmp {
     Iunlike,
     IsNull,
     NotNull,
+    In,
+    NotIn,
 }
 
 /// compar2str (MySQL)
@@ -71,6 +73,8 @@ pub fn compar2str(c: Cmp) -> &'static str {
         Cmp::Iunlike => " NOT LIKE ",
         Cmp::IsNull => " IS NULL",
         Cmp::NotNull => " IS NOT NULL",
+        Cmp::In => " IN ",
+        Cmp::NotIn => " NOT IN ",
     }
 }
 
@@ -80,6 +84,8 @@ pub enum FValue {
     Str(Option<Vec<u8>>),
     Int(i64),
     Id(EntryId),
+    /// a list of unsigned integers (IN, NOT IN: OST indexes)
+    List(Vec<u32>),
 }
 
 #[derive(Clone, Debug)]
@@ -281,8 +287,11 @@ fn criteria2filter(ctx: &Ctx, t: &Triplet, numbers: bool) -> Result<(u32, Cmp, F
             let smi = ctx.smi.expect("status filter with no status manager in the context");
             (ATTR_INDEX_FLG_STATUS | smi, cmp(t.op)?, FValue::Str(Some(s(&t.val))))
         }
-        // rm_time, Lustre criteria, status manager attributes, xattrs:
-        // with lux-find (stage 3)
+        Crit::Projid if cfg!(feature = "lustre") => (ATTR_INDEX_PROJID, cmp(t.op)?, FValue::Int(int(&t.val) as u32 as i32 as i64)),
+        Crit::Pool if cfg!(feature = "lustre") => (ATTR_INDEX_STRIPE_INFO, cmp(t.op)?, FValue::Str(Some(s(&t.val)))),
+        Crit::Ost if cfg!(feature = "lustre") => (ATTR_INDEX_STRIPE_ITEMS, cmp(t.op)?, FValue::Int(int(&t.val) as u32 as i64)),
+        // rm_time, status manager attributes, xattrs: no read-only tool
+        // turns them into SQL yet
         _ => return Err(()),
     })
 }
@@ -503,6 +512,8 @@ pub enum FTable {
     Annex,
     Dnames,
     Acct,
+    StripeInfo,
+    StripeItems,
     /// T_NONE: every table, each field prefixed with its own
     None,
 }
@@ -527,6 +538,8 @@ impl FTable {
             FTable::Annex => ANNEX_TABLE,
             FTable::Dnames => DNAMES_TABLE,
             FTable::Acct => ACCT_TABLE,
+            FTable::StripeInfo => STRIPE_INFO_TABLE,
+            FTable::StripeItems => STRIPE_ITEMS_TABLE,
             FTable::None => "",
         }
     }
@@ -538,6 +551,7 @@ impl FTable {
             FTable::Annex => s.match_table(Table::Annex, i),
             FTable::Dnames => s.match_table(Table::Dnames, i),
             FTable::Acct => s.match_table(Table::Acct, i),
+            FTable::StripeInfo | FTable::StripeItems => false,
             FTable::None => !is_stripe_field(i),
         }
     }
@@ -569,6 +583,48 @@ fn find_my_table_idx(f: &Filter, cur: usize) -> usize {
     }
 }
 
+/// attr2filter_field: the column, or nothing for a field of another table
+fn attr2filter_field(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, prefix: bool) {
+    let ft = field_type(s, index);
+    if table.matches(s, index) {
+        field_ref(s, out, table, index, prefix);
+    } else if matches!(table, FTable::StripeItems | FTable::None) && ft == DbType::StripeItems {
+        if prefix {
+            out.extend_from_slice(format!("{STRIPE_ITEMS_TABLE}.").as_bytes());
+        }
+        out.extend_from_slice(b"ostidx");
+    } else if matches!(table, FTable::StripeInfo | FTable::None) && ft == DbType::StripeInfo {
+        // (the only filter on stripe information is on its pool)
+        if prefix {
+            out.extend_from_slice(format!("{STRIPE_INFO_TABLE}.").as_bytes());
+        }
+        out.extend_from_slice(b"pool_name");
+    }
+}
+
+/// The end of a condition: "x IS NULL" alternatives and parentheses
+fn suffix(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, prefix: bool, flags: u32) {
+    if flags & FILTER_FLAG_NOT != 0 {
+        if flags & FILTER_FLAG_ALLOW_NULL != 0 {
+            out.extend_from_slice(b") OR ");
+            attr2filter_field(s, out, table, index, prefix);
+            out.extend_from_slice(b" IS NULL)");
+        } else {
+            out.push(b')');
+        }
+    } else if flags & FILTER_FLAG_ALLOW_NULL != 0 {
+        out.extend_from_slice(b" OR ");
+        attr2filter_field(s, out, table, index, prefix);
+        out.extend_from_slice(b" IS NULL)");
+    }
+    if flags & FILTER_FLAG_END != 0 {
+        out.push(b')');
+    }
+    if flags & FILTER_FLAG_NOT_END != 0 {
+        out.push(b')');
+    }
+}
+
 /// attr2filter_field (standard fields)
 fn field_ref(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, prefix: bool) {
     if is_funcattr(index) {
@@ -593,7 +649,14 @@ pub fn filter2str(s: &Schema, conn: &Conn, out: &mut Vec<u8>, f: &mut Filter, ta
     let l = &conn.log.clone();
     for i in 0..f.items.len() {
         let index = f.items.get(find_my_table_idx(f, i)).map_or(0, |x| x.index);
-        let m = table.matches(s, index);
+        // C's "match": the table holds the field (stripe fields included);
+        // T_NONE writes every field, each with its table
+        let ft = if index < ATTR_COUNT || index & ATTR_INDEX_FLG_MASK != 0 { field_type(s, index) } else { DbType::Text };
+        let std_m = table.matches(s, index);
+        let c_match = (std_m && table != FTable::None)
+            || (table == FTable::StripeItems && ft == DbType::StripeItems)
+            || (table == FTable::StripeInfo && ft == DbType::StripeInfo);
+        let m = c_match || table == FTable::None;
         if is_dirattr(index) {
             log(l, LVL_FULL, format!("Special filter on dir attribute '{}'", s.field_name(index)).as_bytes());
             continue;
@@ -641,14 +704,39 @@ pub fn filter2str(s: &Schema, conn: &Conn, out: &mut Vec<u8>, f: &mut Filter, ta
         }
         let insensitive = matches!(it.comp, Cmp::Ilike | Cmp::Iunlike) && index < ATTR_COUNT
             && FIELD_INFOS[index as usize].db_type == DbType::Text;
-        if m {
-            if insensitive {
-                out.extend_from_slice(b"CONVERT(");
+        if m && insensitive {
+            out.extend_from_slice(b"CONVERT(");
+        }
+        attr2filter_field(s, out, table, index, prefix);
+        if m && insensitive {
+            out.extend_from_slice(b" USING latin1)");
+        }
+        if !std_m && matches!(table, FTable::StripeItems | FTable::None) && ft == DbType::StripeItems {
+            // OST indexes: one, or a list
+            match &it.value {
+                FValue::List(l) if matches!(it.comp, Cmp::In | Cmp::NotIn) => {
+                    out.extend_from_slice(compar2str(it.comp).as_bytes());
+                    out.push(b'(');
+                    out.extend_from_slice(l.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",").as_bytes());
+                    out.push(b')');
+                }
+                FValue::Int(v) => out.extend_from_slice(format!("{}{}", compar2str(it.comp), *v as u32).as_bytes()),
+                v => panic!("unsupported OST filter value {v:?}"),
             }
-            field_ref(s, out, table, index, prefix);
-            if insensitive {
-                out.extend_from_slice(b" USING latin1)");
-            }
+            nbfields += 1;
+        } else if !std_m && matches!(table, FTable::StripeInfo | FTable::None) && ft == DbType::StripeInfo {
+            // the pool name, unescaped (as C)
+            let v = match &it.value {
+                FValue::Str(Some(v)) => v.clone(),
+                _ => b"(null)".to_vec(),
+            };
+            out.extend_from_slice(&cat!(compar2str(it.comp), b"'", v, b"'"));
+            nbfields += 1;
+        }
+        if m && !std_m {
+            suffix(s, out, table, index, prefix, it.flags);
+        }
+        if std_m {
             let mut comp = it.comp;
             if index < ATTR_COUNT && FIELD_INFOS[index as usize].flags & SEPD_LIST != 0 {
                 // always match '%+<item>+%': LIKE and UNLIKE
@@ -703,6 +791,8 @@ pub struct FieldCount {
     pub nb_main: i32,
     pub nb_annex: i32,
     pub nb_names: i32,
+    pub nb_stripe_info: i32,
+    pub nb_stripe_items: i32,
 }
 
 /// filter_where
@@ -726,6 +816,17 @@ pub fn filter_where(s: &Schema, conn: &Conn, f: &mut Filter, counts: &mut FieldC
         if n > 0 {
             counts.nb_names += n;
             all += n;
+        }
+    }
+    // stripes are only managed for Lustre filesystems
+    if cfg!(feature = "lustre") {
+        for (t, c) in [(FTable::StripeInfo, &mut counts.nb_stripe_info), (FTable::StripeItems, &mut counts.nb_stripe_items)] {
+            let lead = if all > 0 { AOF_LEADING_SEP } else { 0 };
+            let n = filter2str(s, conn, out, f, t, lead | (flags & AOF_LEADING_SEP) | AOF_PREFIX, numbers);
+            if n > 0 {
+                *c += n;
+                all += n;
+            }
         }
     }
     all
@@ -752,6 +853,13 @@ pub fn filter_from(counts: &FieldCount, from: &mut Vec<u8>, first: Option<&'stat
     if counts.nb_names > 0 && flags & AOF_SKIP_NAME == 0 {
         distinct = true;
         add(DNAMES_TABLE, &mut first);
+    }
+    if counts.nb_stripe_info > 0 {
+        add(STRIPE_INFO_TABLE, &mut first);
+    }
+    if counts.nb_stripe_items > 0 {
+        distinct = true;
+        add(STRIPE_ITEMS_TABLE, &mut first);
     }
     (first, distinct)
 }

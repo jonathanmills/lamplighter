@@ -18,6 +18,8 @@ pub mod fsinfo;
 pub mod get;
 pub mod init;
 pub mod lmgr;
+#[cfg(feature = "lustre")]
+pub mod lustre;
 pub mod matching;
 pub mod mysql;
 pub mod report;
@@ -44,6 +46,20 @@ pub mod rc {
     pub const DB_BAD_SCHEMA: i32 = 17;
     pub const DB_NEED_ALTER: i32 = 18;
     pub const DB_RBH_SIG_SHUTDOWN: i32 = 19;
+}
+
+/// _LUSTRE: a Lustre build
+pub const LUSTRE: bool = cfg!(feature = "lustre");
+
+/// lustre_project_get_id (Lustre builds; 0 elsewhere, never called)
+pub fn project_get_id(log: &lamplighter_config::logs::LogState, path: &[u8]) -> i32 {
+    #[cfg(feature = "lustre")]
+    return lustre::project_get_id(log, path);
+    #[cfg(not(feature = "lustre"))]
+    {
+        let _ = (log, path);
+        0
+    }
 }
 
 /// LISTMGR_TAG

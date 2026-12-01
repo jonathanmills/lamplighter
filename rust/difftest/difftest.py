@@ -63,7 +63,8 @@ def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: boo
         fd, log = tempfile.mkstemp(prefix="sql-")
         os.close(fd)
         env["LL_SQL_LOG"] = log
-        env["LD_PRELOAD"] = SQL_SHIM
+        # after any preload of the case's own (the Lustre stand-in)
+        env["LD_PRELOAD"] = " ".join(p for p in (extra_env.get("LD_PRELOAD"), SQL_SHIM) if p)
     try:
         exe = cmd[0]
         if argv0:

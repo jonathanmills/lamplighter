@@ -474,7 +474,7 @@ pub fn print_entry(chunks: &[Chunk], fullname: Option<&[u8]>, id: &EntryId, a: &
                     let cl = if a.has(ATTR_INDEX_FILECLASS) { Some(a.fileclass.as_slice()) } else { None };
                     out.write(&cfmt(f, Arg::Str(class_format(cl))));
                 }
-                s if s == b'f' as u32 => out.write(&cfmt(f, Arg::Str(id.to_str().as_bytes()))),
+                s if s == b'f' as u32 => out.write(&cfmt(f, Arg::Str(id.nobrace().as_bytes()))),
                 s if s == b'P' as u32 => out.write(&cfmt(f, Arg::U32(if a.has(ATTR_INDEX_PROJID) { a.projid } else { 0 }))),
                 s if s == b'm' as u32 => {
                     let Some(SmAttr::Info { def, index, .. }) = c.sm else { continue };
@@ -500,7 +500,13 @@ pub fn print_entry(chunks: &[Chunk], fullname: Option<&[u8]>, id: &EntryId, a: &
                     let Some(SmAttr::Status { smi }) = c.sm else { continue };
                     out.write(&cfmt(f, Arg::Str(a.status_of(smi).unwrap_or(b"[n/a]"))));
                 }
-                // %Ro and %Rp: Lustre builds only (nothing printed here)
+                // %Ro and %Rp: Lustre builds only (nothing printed elsewhere)
+                s if crate::LUSTRE && s == b'o' as u32 => {
+                    if a.has(ATTR_INDEX_STRIPE_ITEMS) && !a.stripe_items.is_empty() {
+                        out.write(&cfmt(f, Arg::Str(&lamplighter_listmgr::attrset::stripe_list(&a.stripe_items))));
+                    }
+                }
+                s if crate::LUSTRE && s == b'p' as u32 => out.write(&cfmt(f, Arg::Str(a.parent_id.nobrace().as_bytes()))),
                 _ => {}
             },
             _ => {}

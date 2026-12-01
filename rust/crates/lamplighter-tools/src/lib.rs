@@ -159,15 +159,9 @@ pub fn lmgr_err2str(rc: i32) -> &'static str {
     }
 }
 
-/// sscanf(s, SFID): "0X<hex>/<dec>"
+/// sscanf(s, SFID)
 pub fn scan_sfid(s: &[u8]) -> Option<EntryId> {
-    let c = CString::new(lamplighter_config::cstr(s)).ok()?;
-    let (mut k, mut i): (u64, u64) = (0, 0);
-    // SAFETY: the format matches the two arguments.
-    let n = unsafe {
-        libc::sscanf(c.as_ptr(), b"0X%lX/%lu\0".as_ptr() as *const c_char, &mut k as *mut u64, &mut i as *mut u64)
-    };
-    if n == 2 { Some(EntryId { fs_key: k, inode: i }) } else { None }
+    EntryId::scan_sfid(s)
 }
 
 pub fn lstat(p: &[u8]) -> Option<libc::stat> {

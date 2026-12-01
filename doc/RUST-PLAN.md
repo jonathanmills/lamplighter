@@ -51,6 +51,7 @@ come from redesign that Rust makes less risky.
 | 2a | `rust/2-lux-du` | The configuration-loading layer every tool loads (General, Log, ListManager, update parameters, fileclasses and policy definitions, status managers), proven identical to C | reads text only | done (merged) |
 | 2b | `rust/2-lux-du` | `lux-du` in Rust on that layer, replacing the C binary in both packages | reads the database only | done (merged): the Rust `lux-du` replaces the C one |
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
+| 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (on the branch) |
 | 4 | | `lamplighter-report` | reads the database only | |
 | 5+ | | The changelog reader, then the scanner and the pipeline | writes the database | |
 | last | | Policy runs and their actions | deletes data | |
@@ -175,8 +176,8 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **An `ENUM` column's values are not compared.** The C type check
   truncates both types to `enu` (`drop_parenthesis_for` skips 3
   characters for any pattern), so a status column with other values passes.
-- **Lustre builds** also check the `STRIPE_INFO` and `STRIPE_ITEMS` tables;
-  those checks come with the Lustre build of the Rust tools.
+- **Lustre builds** also check the `STRIPE_INFO` and `STRIPE_ITEMS` tables
+  (stage 3L).
 
 ## Stage 3: C behaviour kept on purpose
 
@@ -192,9 +193,37 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   last byte of each line it relays: the newline, or the last character of
   a final line that has none. The Rust code does the same.
 - **Lustre builds** have `-ost`, `-pool`, `-projid`, `-lsost`, `%Ro` and
-  `%Rp`, and FID arguments resolved to paths; they come with the Lustre
-  build of the Rust tools. Here `%Ro` and `%Rp` print nothing, as in a
-  POSIX C build.
+  `%Rp`, and FID arguments resolved to paths (stage 3L). In a POSIX build
+  `%Ro` and `%Rp` print nothing, as in a POSIX C build.
+
+## Stage 3L: the Lustre build, without a Lustre filesystem
+
+**Decided 2026-12-01 (maintainer):** prove the Lustre parts against the C
+Lustre build now, with a stand-in for what needs a mounted Lustre, and run
+them on a real Lustre system when one is available (before stage 5, the
+changelog reader, which cannot be tested without one).
+
+The Lustre flavour of the side-by-side tests (`rust/difftest/run.sh`,
+`cases-lustre/`) runs in the same workbench container:
+- `build_lustre.sh` builds Lustre 2.17.0's user space (liblustreapi and
+  its headers, no kernel modules) from Whamcloud's source RPM into a
+  private root; Whamcloud publishes no EL9 binaries for aarch64.
+- `build_reference.sh v1.0.0 lustre` builds the C reference against it,
+  with Lustre/HSM, FIDs and changelogs, as a site's Lustre build.
+- `setup_lustre.sh` makes the Lustre test database: the C list manager
+  creates the schema, the POSIX test entries are copied in with FIDs as
+  ids, stripe layouts, OST pools and project ids are generated; and eight
+  copies of the schema with a stripe-table defect each.
+- `c/fakelustre.c`, preloaded on both sides, reports the test tree as a
+  Lustre mount and answers `llapi_path2fid`, `llapi_fd2fid` and
+  `llapi_fid2path` from inode numbers. Everything else is the real
+  liblustreapi, the real libc and the real database.
+
+What this proves: the Rust Lustre build does exactly what the C one does
+with the same answers from Lustre (output, messages, exit codes, SQL).
+What it does not: that those answers are a real Lustre's. That is the part
+a real system will test: FIDs and paths of real files, fid2path on hard
+links and removed entries, `llapi` error messages, project ids.
 
 ## Stage 3: undefined behaviour in the C code
 

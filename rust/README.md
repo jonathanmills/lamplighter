@@ -48,6 +48,12 @@ webui/devenv/devenv.sh rust-test
 3. Builds the Rust candidates with the reference's version and build date.
 4. Runs every case in `difftest/cases/*.toml`.
 
+It then does the same for the Lustre builds (`difftest/cases-lustre/`,
+skipped with `LUSTRE_TESTS=no`): Lustre's user space built from source
+(`build_lustre.sh`), the C reference built against it, a Lustre test
+database (`setup_lustre.sh`), and `c/fakelustre.c` standing in for a
+mounted Lustre (see `doc/RUST-PLAN.md`, stage 3L).
+
 A case gives a reference command and a candidate command, or one per
 file (`files = [...]`). The harness
 compares their exit code and output, and optionally their standard

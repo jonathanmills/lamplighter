@@ -52,6 +52,36 @@ const LS_DISPLAY_MASK: u32 = mask(ATTR_INDEX_NLINK) | mask(ATTR_INDEX_MODE) | ma
     | mask(ATTR_INDEX_SIZE) | mask(ATTR_INDEX_LAST_MOD) | mask(ATTR_INDEX_LINK);
 const LSCLASS_DISPLAY_MASK: u32 = mask(ATTR_INDEX_SIZE) | mask(ATTR_INDEX_FILECLASS);
 const LSSTATUS_DISPLAY_MASK: u32 = mask(ATTR_INDEX_SIZE);
+const LSOST_DISPLAY_MASK: u32 = mask(ATTR_INDEX_SIZE) | mask(ATTR_INDEX_STRIPE_ITEMS);
+
+/// _LUSTRE: -ost, -pool, -projid, -lsost, %Ro and %Rp
+pub(crate) const LUSTRE: bool = lamplighter_listmgr::LUSTRE;
+
+/// lmgr_range2list: "2" or "3,5-8,10-12" (unsigned integers)
+fn range2list(set: &[u8]) -> Option<Vec<u32>> {
+    let set = &set[..set.len().min(1023)];
+    let mut out = Vec::new();
+    for tok in set.split(|&c| c == b',').filter(|t| !t.is_empty()) {
+        let str2int = lamplighter_config::cvt::str2int;
+        match tok.iter().position(|&c| c == b'-') {
+            None => {
+                let v = str2int(tok);
+                if v == -1 {
+                    return None;
+                }
+                out.push(v as u32);
+            }
+            Some(d) => {
+                let (a, b) = (str2int(&tok[..d]), str2int(&tok[d + 1..]));
+                if a == -1 || b == -1 || b < a {
+                    return None;
+                }
+                out.extend((a as u32)..=(b as u32));
+            }
+        }
+    }
+    Some(out)
+}
 
 /// type2char
 pub(crate) fn type2char(t: &[u8]) -> &'static str {
@@ -151,6 +181,12 @@ struct Opts {
     modt: Option<(Comp, i64)>,
     acc: Option<(Comp, i64)>,
     nlink: Option<(Comp, u32)>,
+    /// Lustre: -ost, -pool, -projid
+    ost_set: Option<Vec<u32>>,
+    pool: Option<Vec<u8>>,
+    projid: Option<i32>,
+    projidneg: bool,
+    lsost: bool,
     exec_cmd: Option<Vec<Vec<u8>>>,
     bulk: Bulk,
     ls: bool,
@@ -270,6 +306,17 @@ impl State<'_> {
             add(&mut expr, Crit::Fileclass, if o.classneg { Comp::Unlike } else { Comp::Like }, Value::Str(cl.clone()), 0);
             q.std |= mask(ATTR_INDEX_FILECLASS);
         }
+        if let Some(p) = &o.pool {
+            add(&mut expr, Crit::Pool, Comp::Like, Value::Str(p.clone()), 0);
+            q.std |= mask(ATTR_INDEX_STRIPE_INFO);
+        }
+        if let Some(p) = o.projid {
+            add(&mut expr, Crit::Projid, if o.projidneg { Comp::Diff } else { Comp::Equal }, Value::Int(p as u32), 0);
+            q.std |= mask(ATTR_INDEX_PROJID);
+        }
+        if o.ost_set.is_some() {
+            q.std |= mask(ATTR_INDEX_STRIPE_ITEMS);
+        }
         if let Some((_, v)) = &o.status {
             add(&mut expr, Crit::Status, if o.statusneg { Comp::Diff } else { Comp::Equal }, Value::Str(v.clone()), 0);
             q.status |= 1 << self.filter_smi.expect("checked status manager");
@@ -277,6 +324,12 @@ impl State<'_> {
         self.query_mask = q;
         self.expr = expr;
         let log = self.log.clone();
+        if let Some(set) = &self.o.ost_set {
+            // a database filter (directories have no OSTs)
+            let (c, v) = if set.len() == 1 { (Cmp::Equal, FValue::Int(set[0] as i64)) } else { (Cmp::In, FValue::List(set.clone())) };
+            let _ = self.entry_filter.add(&log, ATTR_INDEX_STRIPE_ITEMS, c, v, 0);
+            self.o.no_dir = true;
+        }
         if let Some(t) = self.o.type_ {
             if t == "dir" {
                 self.o.dir_only = true;
@@ -330,6 +383,10 @@ impl State<'_> {
         } else if let Some(f) = self.filter_smi {
             statusbuf = cat!(b" ", pad(status(f), 15, true), b" ");
         }
+        let mut osts: Vec<u8> = Vec::new();
+        if LUSTRE && self.o.lsost && a.has(ATTR_INDEX_STRIPE_ITEMS) && !a.stripe_items.is_empty() {
+            osts = cat!(b"  ", lamplighter_listmgr::attrset::stripe_list(&a.stripe_items));
+        }
         let type_ = if a.has(ATTR_INDEX_TYPE) { type2char(&a.type_) } else { "?" };
         if self.o.ls {
             let mode = mode_string(a.mode);
@@ -346,11 +403,11 @@ impl State<'_> {
             if a.has(ATTR_INDEX_TYPE) && a.type_ == b"symlink" && a.has(ATTR_INDEX_LINK) {
                 out.write(&cat!(head, b" -> ", lamplighter_config::cstr(&a.link), b"\n"));
             } else {
-                out.write(&cat!(head, b"\n"));
+                out.write(&cat!(head, osts, b"\n"));
             }
-        } else if self.o.lsclass || self.o.lsstatus {
+        } else if self.o.lsost || self.o.lsclass || self.o.lsstatus {
             out.write(&cat!(id.to_str(), b" ", pad(type_.as_bytes(), 4, true), b" ", pad(a.size.to_string().as_bytes(), 15, false),
-                b" ", statusbuf, classbuf, shown(fullname), b"\n"));
+                b" ", statusbuf, classbuf, shown(fullname), osts, b"\n"));
         } else if self.o.print {
             match fullname {
                 Some(n) => out.write(&cat!(n, b"\n")),
@@ -404,6 +461,13 @@ impl State<'_> {
         }
         let Some(st) = lstat(&a.fullpath) else { return };
         stat2attrs(&st, a, self.numbers, self.g.last_access_only_atime);
+        if LUSTRE {
+            let rc = lamplighter_listmgr::project_get_id(&self.log, &a.fullpath);
+            if rc > 0 {
+                a.projid = rc as u32;
+                a.mask.set_index(ATTR_INDEX_PROJID);
+            }
+        }
         get::generate_target(schema, &self.log, a, &self.mask());
     }
 }
@@ -491,7 +555,15 @@ impl Find<'_> {
         let mut rc = 0;
         for arg in args {
             let (id, is_id, mut name) = match scan_sfid(arg) {
-                Some(id) => (id, true, None),
+                // a FID: its path, in builds that address entries by FID
+                Some(id) => match self.st.fs.fid2path(&self.st.log, &id) {
+                    Some((0, path)) => (id, true, Some(path)),
+                    Some((e, _)) => {
+                        self.st.display(LVL_MAJOR, &cat!(b"Invalid parameter: ", arg, b": ", strerror(-e)));
+                        return e;
+                    }
+                    None => (id, true, None),
+                },
                 None => match tools::path2id(&self.st.log, &self.st.fs, arg) {
                     Ok(id) => {
                         let mut a = arg.clone();
@@ -506,7 +578,8 @@ impl Find<'_> {
                     }
                 },
             };
-            let shown_arg = name.clone().unwrap_or_else(|| arg.clone());
+            // the argument as given (a path without its final slash)
+            let shown_arg = if is_id { arg.clone() } else { name.clone().unwrap_or_else(|| arg.clone()) };
             if self.st.o.bulk != Bulk::ForceNobulk && args.len() == 1 && id == root_id {
                 self.st.display(LVL_DEBUG, b"Optimization: switching to bulk DB request mode");
                 self.st.mkfilters(&self.schema, false);
@@ -560,16 +633,27 @@ fn run(bin: &str, out: &mut Out) -> i32 {
         ("name", REQ_ARG, b'n' as i32), ("iname", REQ_ARG, INAME_OPT), ("links", REQ_ARG, NLINK_OPT),
         ("mtime", REQ_ARG, b'M' as i32), ("crtime", REQ_ARG, b'c' as i32), ("mmin", REQ_ARG, b'm' as i32),
         ("msec", REQ_ARG, b'z' as i32), ("atime", REQ_ARG, b'A' as i32), ("amin", REQ_ARG, b'a' as i32),
-        ("ctime", REQ_ARG, b'C' as i32), ("class", REQ_ARG, b'F' as i32), ("status", REQ_ARG, b'S' as i32),
-        ("lsclass", NO_ARG, LSCLASS_OPT), ("lsstatus", OPT_ARG, LSSTATUS_OPT), ("ls", NO_ARG, b'l' as i32),
+        ("ctime", REQ_ARG, b'C' as i32), ("class", REQ_ARG, b'F' as i32), ("status", REQ_ARG, b'S' as i32)];
+    let lustre_long = [("ost", REQ_ARG, b'o' as i32), ("pool", REQ_ARG, b'P' as i32), ("projid", REQ_ARG, b'p' as i32),
+        ("lsost", NO_ARG, b'O' as i32)];
+    let rest_long = [("lsclass", NO_ARG, LSCLASS_OPT), ("lsstatus", OPT_ARG, LSSTATUS_OPT), ("ls", NO_ARG, b'l' as i32),
         ("print", NO_ARG, PRINT_OPT), ("printf", REQ_ARG, PRINTF_OPT), ("print0", NO_ARG, PRINT0_OPT),
         ("escaped", NO_ARG, ESCAPED_OPT), ("exec", REQ_ARG, b'E' as i32), ("not", NO_ARG, b'!' as i32),
         ("nobulk", NO_ARG, b'b' as i32), ("config-file", REQ_ARG, b'f' as i32), ("debug-level", REQ_ARG, b'd' as i32),
         ("help", NO_ARG, b'h' as i32), ("version", NO_ARG, b'V' as i32)];
+    // (option_tab: the Lustre options of a Lustre build between -status
+    // and -lsclass)
+    let mut long = long.to_vec();
+    if LUSTRE {
+        long.extend(lustre_long);
+    }
+    long.extend(rest_long);
     let mut getopt = Getopt::new("lpOu:g:t:s:n:S:o:P:E:A:M:C:m:z:f:d:hV!bUGc:", &long, true);
+    let help_tail = if LUSTRE { help::HELP_TAIL_LUSTRE } else { help::HELP_TAIL };
     let mut o = Opts {
         user: None, group: None, type_: None, sz: None, name: None, class: None, lsstatus_name: None, status: None,
-        crt: None, chg: None, modt: None, acc: None, nlink: None, exec_cmd: None, bulk: Bulk::Unspec, ls: false,
+        crt: None, chg: None, modt: None, acc: None, nlink: None, ost_set: None, pool: None, projid: None,
+        projidneg: false, lsost: false, exec_cmd: None, bulk: Bulk::Unspec, ls: false,
         lsclass: false, lsstatus: false, print: true, printf: false, escaped: false, statusneg: false, userneg: false,
         groupneg: false, nameneg: false, classneg: false, iname: false, no_dir: false, dir_only: false,
     };
@@ -659,6 +743,40 @@ fn run(bin: &str, out: &mut Out) -> i32 {
                 o.class = Some(arg());
                 o.classneg = neg;
                 neg = false;
+            }
+            c if LUSTRE && c == b'o' as i32 => {
+                toggle(o.ost_set.is_some(), "ost");
+                let a = arg();
+                match range2list(&a) {
+                    Some(set) => o.ost_set = Some(set),
+                    None => {
+                        eprint(&cat!(b"invalid value '", a,
+                            b"' for -ost: unsigned integer or set expected (e.g. 2 or 3,5-8,10-12)\n"));
+                        return 1;
+                    }
+                }
+                if neg {
+                    eprint(b"! () is not supported for ost criteria\n");
+                    return 1;
+                }
+            }
+            c if LUSTRE && c == b'P' as i32 => {
+                toggle(o.pool.is_some(), "pool");
+                o.pool = Some(arg());
+            }
+            c if LUSTRE && c == b'p' as i32 => {
+                toggle(o.projid.is_some(), "projid");
+                o.projid = Some(lamplighter_config::cvt::str2int_atoi(&arg()));
+                o.projidneg = neg;
+                neg = false;
+            }
+            c if LUSTRE && c == b'O' as i32 => {
+                o.lsost = true;
+                o.print = false;
+                disp_mask = disp_mask.or(&AttrMask::std(LSOST_DISPLAY_MASK));
+                if not_before(neg, "lsost") {
+                    return 1;
+                }
             }
             LSCLASS_OPT => {
                 o.lsclass = true;
@@ -818,7 +936,7 @@ fn run(bin: &str, out: &mut Out) -> i32 {
             }
             c if c == b'b' as i32 => o.bulk = Bulk::ForceNobulk,
             c if c == b'h' as i32 => {
-                out.write(&cat!(help::HELP_HEAD, bin, help::HELP_TAIL));
+                out.write(&cat!(help::HELP_HEAD, bin, help_tail));
                 return 0;
             }
             c if c == b'V' as i32 => {
@@ -826,7 +944,7 @@ fn run(bin: &str, out: &mut Out) -> i32 {
                 return 0;
             }
             _ => {
-                out.write(&cat!(help::HELP_HEAD, bin, help::HELP_TAIL));
+                out.write(&cat!(help::HELP_HEAD, bin, help_tail));
                 return 1;
             }
         }

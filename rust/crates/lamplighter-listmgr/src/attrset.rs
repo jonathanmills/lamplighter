@@ -20,12 +20,23 @@ pub fn db2type(s: &[u8]) -> usize {
     (1..TYPE_DB_NAMES.len()).find(|&i| lamplighter_config::cvt::eq_nocase(s, TYPE_DB_NAMES[i].as_bytes())).unwrap_or(0)
 }
 
-/// entry_id2pk (POSIX: "<fs_key>:<inode>", both in hexadecimal)
+/// entry_id2pk (POSIX: "<fs_key>:<inode>", both in hexadecimal; FID:
+/// DFID_NOBRACE)
 pub fn id2pk(id: &EntryId) -> String {
-    format!("{:X}:{:X}", id.fs_key, id.inode)
+    #[cfg(not(feature = "fid"))]
+    return format!("{:X}:{:X}", id.fs_key, id.inode);
+    #[cfg(feature = "fid")]
+    return id.nobrace();
 }
 
-/// pk2entry_id (sscanf "%lX:%LX")
+/// pk2entry_id (FID: sscanf SFID)
+#[cfg(feature = "fid")]
+pub fn pk2id(pk: &[u8]) -> Option<EntryId> {
+    EntryId::scan_sfid(pk)
+}
+
+/// pk2entry_id (POSIX: sscanf "%lX:%LX")
+#[cfg(not(feature = "fid"))]
 pub fn pk2id(pk: &[u8]) -> Option<EntryId> {
     let s = std::str::from_utf8(lamplighter_config::cstr(pk)).ok()?;
     let (a, b) = s.split_once(':')?;
@@ -46,6 +57,33 @@ pub fn pk2id(pk: &[u8]) -> Option<EntryId> {
 pub struct Owner {
     pub txt: Vec<u8>,
     pub num: i32,
+}
+
+/// stripe_info_t (Lustre builds)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StripeInfo {
+    pub stripe_count: u32,
+    pub stripe_size: u32,
+    pub pool_name: Vec<u8>,
+    pub validator: i32,
+}
+
+/// stripe_item_t (Lustre builds)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StripeItem {
+    pub ost_idx: u32,
+    pub ost_gen: u32,
+    pub obj_id: u64,
+    pub obj_seq: u64,
+}
+
+/// append_stripe_list(brief=true): "ost#<idx>:<object>, ..." ("(none)"
+/// without items)
+pub fn stripe_list(items: &[StripeItem]) -> Vec<u8> {
+    if items.is_empty() {
+        return b"(none)".to_vec();
+    }
+    items.iter().map(|s| format!("ost#{}:{}", s.ost_idx, s.obj_id as u32)).collect::<Vec<_>>().join(", ").into_bytes()
 }
 
 /// attr_set_t: the values whose bit is set in `mask` are meaningful.
@@ -74,6 +112,8 @@ pub struct AttrSet {
     pub fileclass: Vec<u8>,
     /// a symbolic link's target
     pub link: Vec<u8>,
+    pub stripe_info: StripeInfo,
+    pub stripe_items: Vec<StripeItem>,
     /// status values, by status manager instance (None: not set)
     pub status: Vec<Option<Vec<u8>>>,
     /// status manager attributes, by index in the registry's attribute
