@@ -191,3 +191,60 @@ args = ["@clear", "@lmgrinit",
 stderr = true
 sql = true
 files = ["/build/difftest-env/write/*.conf"]
+
+# The variables a scan records (VARS), and tags (TAG_<name> tables, which
+# lamplighter-diff uses). Variables and tag tables outlive a run, so each
+# case first removes those it uses: both sides start from the same state.
+[[case]]
+name = "write: variables"
+reference = ["{cwr}", "{file}"]
+candidate = ["{rust}/examples/wrtest", "{file}"]
+args = ["@lmgrinit",
+        "sql|DELETE FROM VARS WHERE varname LIKE 'Test%25' OR varname LIKE 'Prev%25'",
+        "getvar|FS_Path", "getvar|TestMissing",
+        "setvar|LastScanStartTime|1795900000", "setvar|LastScanLastActionTime|1795900000",
+        "setvar|LastScanStatus|running", "setvar|LastScanNbThreads|4",
+        "getvar|PrevScanStartTime", "setvar|PrevScanStartTime|1795800000",
+        "setvar|LastScanStatus|done", "setvar|LastScanEntriesScanned|24513", "setvar|LastScanAvgMsPerEntry|0.30",
+        "getvar|LastScanStatus", "getvar|LastScanNbThreads",
+        "setvar|TestQuote|it%27s %22q%22 a%5Cb%0Anl%09tab",
+        "getvar|TestQuote",
+        "setvar|TestEmpty|", "getvar|TestEmpty",
+        "setvar|TestLong511|vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv%27x", "getvar|TestLong511",
+        "setvar|TestLong512|wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww%27y", "getvar|TestLong512",
+        "sql|INSERT INTO VARS VALUES ('TestBig','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')", "getvar|TestBig",
+        "sql|INSERT INTO VARS VALUES ('TestNull',NULL)", "getvar|TestNull",
+        "delvar|TestQuote", "getvar|TestQuote", "delvar|TestMissing",
+        "close", "dump|VARS"]
+stderr = true
+sql = true
+files = ["/build/difftest-env/write/*.conf"]
+
+[[case]]
+name = "write: tags"
+reference = ["{cwr}", "{file}"]
+candidate = ["{rust}/examples/wrtest", "{file}"]
+args = ["@clear", "@lmgrinit",
+        "tagdestroy|t1", "tagdestroy|t2", "tagdestroy|t3", "tagdestroy|t4",
+        "insert|1:2|name=d&parent_id=0:0&type=dir&size=4096&uid=u1",
+        "insert|1:3|name=f1&parent_id=1:2&type=file&size=10&uid=u1",
+        "insert|1:4|name=f2&parent_id=1:2&type=file&size=200&uid=u2",
+        "insert|1:4|name=f3&parent_id=0:0",
+        "insert|1:5|name=l1&parent_id=1:2&type=symlink&link=/x/y",
+        "insert|1:6|type=file&size=1",
+        "tagcreate|t1|", "tag|t1|1:3", "tag|t1|1:99",
+        "untagged|t1|size,type,name|0",
+        "tagcreate|t1|",
+        "tagcreate|t2|size>>5", "untagged|t2||0",
+        "tagcreate|t3|name~~f*&uid==u2", "untagged|t3|size|0",
+        "tagcreate|t4|link~~/x*&type==symlink", "untagged|t4|link,uid|0",
+        "remove|1:2|name=d&parent_id=0:0",
+        "untagged|t1|size|2", "untagged|t1|size|0",
+        "untagged|nosuch|size|0",
+        "tag|nosuch|1:3", "tag|t1|1:4", "untagged|t1||0",
+        "tagdestroy|t1", "tagdestroy|t1", "untagged|t1||0",
+        "tagdestroy|t2", "tagdestroy|t3", "tagdestroy|t4",
+        "close", "dump|ENTRIES"]
+stderr = true
+sql = true
+files = ["/build/difftest-env/write/*.conf"]

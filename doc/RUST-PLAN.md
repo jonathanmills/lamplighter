@@ -121,10 +121,13 @@ Stage 5 is done in three steps:
   the same SQL. The harness (`c/wrtest.c` and the Rust `wrtest`) runs a
   list of writes on both sides and compares return codes, logs, SQL and
   the tables left, under each `commit_behavior` (`cases/stage5a.toml`).
-  Done so far: single and batched inserts and upserts, updates, removal
-  of one entry (and of one hard link), commits, removals by filter, soft
-  removal to `SOFT_RM` (one entry, or by filter) and attribute merging.
-  Next: the scan variables, tags.
+  Done: single and batched inserts and upserts, updates, removal of one
+  entry (and of one hard link), commits, removals by filter, soft removal
+  to `SOFT_RM` (one entry, or by filter), attribute merging, the
+  variables (`VARS`) and tags (`TAG_<name>` tables, which
+  `lamplighter-diff` uses). The retries after a lost connection or a
+  deadlock are translated but not compared: the cases cannot provoke
+  them. Next: 5b.
 - **5b, the scanner and the pipeline, POSIX:** the directory walk, the
   pipeline stages (ids, database and filesystem attributes, fileclass and
   status, database update, removal of entries no longer seen), and the
@@ -274,6 +277,18 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   decimal), while POSIX keys are `<fs_key>:<inode>` in hexadecimal.
 - **Soft removals take the clock from `time()`** when no removal time is
   given; the cases fix it (`LL_FAKE_TIME`).
+- **ListMgr_TagEntry leaves its transaction open when it fails** (no
+  rollback, unlike the other writes): with transactions, later writes of
+  the session join it.
+- **ListMgr_CreateTag ignores `reset`** (a TODO in C): an existing tag
+  table is an error, and the transaction is rolled back.
+- **ListMgr_GetNext reuses the caller's attribute set** when it skips an
+  entry that disappeared: the next entry is read with the mask the failed
+  read left (often none). The Rust iterator did not until stage 5a; the
+  read-only tools' cases never skip an entry, and stay identical.
+- **A variable is at most 511 bytes** (twice its length plus one must fit
+  the 1024-byte escape buffer), and a stored value of 1024 bytes or more
+  cannot be read back (`DB_BUFFER_TOO_SMALL`).
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 

@@ -668,9 +668,18 @@ impl Iter {
         Ok(Iter { res, mask, allow_no_attr: opt.map_or(false, |o| o.allow_no_attr) })
     }
 
+    /// An iterator over the ids a query returns (ListMgr_ListUntagged)
+    pub(crate) fn from_result(res: crate::mysql::ResultSet, mask: AttrMask, opt: Option<IterOpt>) -> Iter {
+        Iter { res, mask, allow_no_attr: opt.is_some_and(|o| o.allow_no_attr) }
+    }
+
     /// ListMgr_GetNext: the next entry and its attributes (None at the end)
     pub fn next(&mut self, lmgr: &mut Lmgr, s: &Schema, numbers: bool) -> Result<Option<(EntryId, AttrSet)>, i32> {
         let log = lmgr.conn.log.clone();
+        // one attribute set for the whole call, as C's caller passes one: an
+        // entry that disappeared leaves its mask as the failed read left it,
+        // and the next entry is read with that mask
+        let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
         loop {
             let Some(row) = self.res.next_record(&log, 3)? else { return Ok(None) };
             let Some(pk) = row.first().cloned().flatten() else { return Err(DB_REQUEST_FAILED) };
@@ -680,7 +689,6 @@ impl Iter {
                 return Err(DB_INVALID_ARG);
             };
             let pk = String::from_utf8_lossy(lamplighter_config::cstr(&pk)).into_owned();
-            let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
             match get_by_pk(lmgr, s, &pk, &mut a, numbers) {
                 Ok(()) => return Ok(Some((id, a))),
                 Err(DB_NOT_EXISTS) if self.allow_no_attr => {

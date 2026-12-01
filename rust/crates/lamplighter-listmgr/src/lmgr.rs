@@ -136,6 +136,31 @@ impl Lmgr {
     }
 }
 
+/// The variables a scan records in VARS (list_mgr.h)
+pub mod vars {
+    pub const USAGE_MAX: &str = "MaxUsage";
+    pub const SCAN_INTERVAL: &str = "ScanInterval";
+    pub const LAST_SCAN_START_TIME: &str = "LastScanStartTime";
+    pub const LAST_SCAN_END_TIME: &str = "LastScanEndTime";
+    pub const LAST_SCAN_PROCESSING_END_TIME: &str = "LastScanProcessingEndTime";
+    pub const LAST_SCAN_STATUS: &str = "LastScanStatus";
+    pub const LAST_SCAN_LAST_ACTION_TIME: &str = "LastScanLastActionTime";
+    pub const LAST_SCAN_ENTRIES_SCANNED: &str = "LastScanEntriesScanned";
+    pub const LAST_SCAN_ERRORS: &str = "LastScanErrors";
+    pub const LAST_SCAN_TIMEOUTS: &str = "LastScanTimeouts";
+    pub const LAST_SCAN_AVGMSPE: &str = "LastScanAvgMsPerEntry";
+    pub const LAST_SCAN_CURMSPE: &str = "LastScanCurMsPerEntry";
+    pub const LAST_SCAN_NB_THREADS: &str = "LastScanNbThreads";
+    pub const PREV_SCAN_START_TIME: &str = "PrevScanStartTime";
+    pub const PREV_SCAN_END_TIME: &str = "PrevScanEndTime";
+    /// LastScanStatus values
+    pub const SCAN_STATUS_DONE: &str = "done";
+    pub const SCAN_STATUS_RUNNING: &str = "running";
+    pub const SCAN_STATUS_ABORTED: &str = "aborted";
+    pub const SCAN_STATUS_INCOMPLETE: &str = "incomplete";
+    pub const SCAN_STATUS_PARTIAL: &str = "partial";
+}
+
 /// lmgr_set_var(NULL): delete a variable
 pub fn del_var(conn: &mut Conn, name: &str) -> Result<(), i32> {
     let q = format!("DELETE FROM VARS WHERE varname ='{name}'");

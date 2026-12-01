@@ -24,10 +24,21 @@
  *   masssoftrm|TIME|FILTER    ListMgr_MassSoftRemove (rm_time TIME)
  *   softrm|ID|ATTRS       ListMgr_SoftRemove
  *   discard|ID            ListMgr_SoftRemove_Discard
+ *   setvar|NAME|VALUE     ListMgr_SetVar (VALUE with %XX escapes)
+ *   delvar|NAME           ListMgr_SetVar(NAME, NULL)
+ *   getvar|NAME           ListMgr_GetVar (1024-byte buffer)
+ *   tagcreate|NAME|FILTER ListMgr_CreateTag
+ *   tagdestroy|NAME       ListMgr_DestroyTag
+ *   tag|NAME|ID           ListMgr_TagEntry
+ *   untagged|NAME|COLS|MAX    ListMgr_ListUntagged (list_count_max MAX),
+ *                         then ListMgr_GetNext with the attributes of COLS
+ *                         (comma-separated columns): each id and the mask
+ *                         of what it returned
  *   force                 ListMgr_ForceCommitFlag(true)
  *   committed             ListMgr_GetCommitStatus
  *   close                 ListMgr_CloseAccess (flushes periodic commits)
  *   dump|TABLE            the rows of a table, ordered (own connection)
+ *   sql|QUERY             run a query (own connection, %XX escapes)
  * ID is a database key (<fs_key>:<inode> in hexadecimal). ATTRS is a list
  * of column=value separated by '&', values with %XX escapes: the columns
  * of the standard attributes, of statuses (<policy>_status) and of status
@@ -347,6 +358,10 @@ int main(int argc, char **argv)
             printf("dump %s\n", f[1]);
             snprintf(q, sizeof(q), "SELECT * FROM %s ORDER BY 1,2", f[1]);
             query(q);
+        } else if (!strcmp(f[0], "sql") && n == 2) {
+            unescape(f[1]);
+            exec_own(f[1]);
+            printf("sql\n");
         } else if (!strcmp(f[0], "force")) {
             ListMgr_ForceCommitFlag(&lmgr, true);
             printf("force\n");
@@ -379,6 +394,75 @@ int main(int argc, char **argv)
                                         filter.filter_simple.filter_count
                                         ? &filter : NULL, atol(f[1]), rm_cb);
             printf("masssoftrm rc=%d\n", rc);
+        } else if (!strcmp(f[0], "setvar") && n == 3) {
+            unescape(f[2]);
+            rc = ListMgr_SetVar(&lmgr, f[1], f[2]);
+            printf("setvar rc=%d\n", rc);
+        } else if (!strcmp(f[0], "delvar") && n == 2) {
+            rc = ListMgr_SetVar(&lmgr, f[1], NULL);
+            printf("delvar rc=%d\n", rc);
+        } else if (!strcmp(f[0], "getvar") && n == 2) {
+            char val[1024] = "";
+
+            rc = ListMgr_GetVar(&lmgr, f[1], val, sizeof(val));
+            printf("getvar rc=%d value=", rc);
+            esc(rc ? "" : val);
+            putchar('\n');
+        } else if (!strcmp(f[0], "tagcreate") && n == 3) {
+            lmgr_filter_t filter;
+
+            if (parse_filter(&filter, f[2]))
+                goto bad;
+            rc = ListMgr_CreateTag(&lmgr, f[1], filter.filter_simple.filter_count
+                                   ? &filter : NULL, false);
+            printf("tagcreate rc=%d\n", rc);
+        } else if (!strcmp(f[0], "tagdestroy") && n == 2) {
+            rc = ListMgr_DestroyTag(&lmgr, f[1]);
+            printf("tagdestroy rc=%d\n", rc);
+        } else if (!strcmp(f[0], "tag") && n == 3) {
+            entry_id_t id;
+
+            if (parse_id(f[2], &id))
+                goto bad;
+            rc = ListMgr_TagEntry(&lmgr, f[1], &id);
+            printf("tag rc=%d\n", rc);
+        } else if (!strcmp(f[0], "untagged") && n == 4) {
+            lmgr_iter_opt_t opt = LMGR_ITER_OPT_INIT;
+            struct lmgr_iterator_t *it;
+            attr_mask_t mask = { 0 };
+            char *save = NULL, *col;
+
+            for (col = strtok_r(f[2], ",", &save); col;
+                 col = strtok_r(NULL, ",", &save)) {
+                int idx = col2index(col);
+
+                if (idx < 0)
+                    goto bad;
+                attr_mask_set_index(&mask, idx);
+            }
+            opt.list_count_max = atoi(f[3]);
+            it = ListMgr_ListUntagged(&lmgr, f[1], &opt);
+            printf("untagged %s\n", it ? "ok" : "NULL");
+            if (it) {
+                entry_id_t id;
+                attr_set_t a;
+
+                do {
+                    DEF_PK(pk);
+
+                    memset(&a, 0, sizeof(a));
+                    a.attr_mask = mask;
+                    rc = ListMgr_GetNext(it, &id, &a);
+                    if (rc == 0) {
+                        entry_id2pk(&id, PTR_PK(pk));
+                        printf("entry %s %X/%X/%llX\n", pk, a.attr_mask.std,
+                               a.attr_mask.status,
+                               (unsigned long long)a.attr_mask.sm_info);
+                    }
+                } while (rc == 0);
+                printf("getnext rc=%d\n", rc);
+                ListMgr_CloseIterator(it);
+            }
         } else if (!strcmp(f[0], "discard") && n == 2) {
             entry_id_t id;
 

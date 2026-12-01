@@ -17,7 +17,8 @@ use lamplighter_listmgr::fsinfo::EntryId;
 use lamplighter_listmgr::lmgr::Lmgr;
 use lamplighter_listmgr::mysql::Conn;
 use lamplighter_listmgr::schema::{Schema, ATTR_COUNT, FIELD_INFOS};
-use lamplighter_listmgr::{remove, write};
+use lamplighter_listmgr::get::IterOpt;
+use lamplighter_listmgr::{remove, tags, write};
 use lamplighter_config::logs::LogState;
 
 /// RBH_LOGIN_MAX
@@ -300,6 +301,11 @@ fn main() {
                 let _ = writeln!(out, "clear");
                 continue;
             }
+            b"sql" if n == 2 => {
+                own(&unescape(f[1]), false, &mut out);
+                let _ = writeln!(out, "sql");
+                continue;
+            }
             b"dump" if n == 2 => {
                 let t = String::from_utf8_lossy(f[1]);
                 let _ = writeln!(out, "dump {t}");
@@ -341,6 +347,65 @@ fn main() {
                     remove::mass_soft_remove(l, s, fl, t, Some(&mut cb), numbers)
                 };
                 let _ = writeln!(out, "{} rc={}", String::from_utf8_lossy(f[0]), rc(r));
+            }
+            b"setvar" if n == 3 => {
+                let name = String::from_utf8_lossy(f[1]).into_owned();
+                let _ = writeln!(out, "setvar rc={}", rc(l.set_var(&name, &unescape(f[2]))));
+            }
+            b"delvar" if n == 2 => {
+                let name = String::from_utf8_lossy(f[1]).into_owned();
+                let _ = writeln!(out, "delvar rc={}", rc(l.del_var(&name)));
+            }
+            b"getvar" if n == 2 => {
+                let name = String::from_utf8_lossy(f[1]).into_owned();
+                let (r, v) = match l.get_var(&name) {
+                    Ok(v) => (0, v),
+                    Err(e) => (e, Vec::new()),
+                };
+                let _ = out.write_all(&[format!("getvar rc={r} value=").as_bytes(), &esc(&v), b"\n"].concat());
+            }
+            b"tagcreate" if n == 3 => {
+                let Some(mut filter) = parse_filter(reg, &log, numbers, f[2]) else { bad() };
+                let name = String::from_utf8_lossy(f[1]).into_owned();
+                let fl = if filter.is_empty() { None } else { Some(&mut filter) };
+                let _ = writeln!(out, "tagcreate rc={}", rc(tags::create_tag(l, s, &name, fl, false, numbers)));
+            }
+            b"tagdestroy" if n == 2 => {
+                let name = String::from_utf8_lossy(f[1]).into_owned();
+                let _ = writeln!(out, "tagdestroy rc={}", rc(tags::destroy_tag(l, &name)));
+            }
+            b"tag" if n == 3 => {
+                let Some(id) = parse_id(f[2]) else { bad() };
+                let name = String::from_utf8_lossy(f[1]).into_owned();
+                let _ = writeln!(out, "tag rc={}", rc(tags::tag_entry(l, &name, &id)));
+            }
+            b"untagged" if n == 4 => {
+                let mut mask = AttrMask::NULL;
+                for col in f[2].split(|&c| c == b',').filter(|c| !c.is_empty()) {
+                    let Some(i) = col2index(reg, col) else { bad() };
+                    mask.set_index(i);
+                }
+                let opt = IterOpt { list_count_max: num(f[3]).unwrap_or(0) as u32, allow_no_attr: false };
+                let name = String::from_utf8_lossy(f[1]).into_owned();
+                match tags::list_untagged(l, &name, Some(opt), mask) {
+                    Err(_) => {
+                        let _ = writeln!(out, "untagged NULL");
+                    }
+                    Ok(mut it) => {
+                        let _ = writeln!(out, "untagged ok");
+                        let r = loop {
+                            match it.next(l, s, numbers) {
+                                Ok(Some((id, a))) => {
+                                    let _ = writeln!(out, "entry {} {:X}/{:X}/{:X}", id2pk(&id), a.mask.std,
+                                        a.mask.status, a.mask.sm_info);
+                                }
+                                Ok(None) => break lamplighter_listmgr::rc::DB_END_OF_LIST,
+                                Err(e) => break e,
+                            }
+                        };
+                        let _ = writeln!(out, "getnext rc={r}");
+                    }
+                }
             }
             b"discard" if n == 2 => {
                 let Some(id) = parse_id(f[1]) else { bad() };
