@@ -109,3 +109,40 @@ args = ["--scan", "--once"]
 [[case.step]]
 run = "touch a/w"
 args = ["--scan", "--once"]
+
+# stage 5b.4: the status managers' scan-time code (get_status)
+[[case]]
+name = "modeguard: set and clear masks"
+tree = "modeguard"
+prepare = """
+mkdir -p ok bad open open/inner plain/sub
+chmod 2755 ok; chmod 0755 bad; chmod 2777 open; chmod 2775 open/inner
+touch ok/f bad/g; chmod 2755 ok/f
+ln -s ok link
+"""
+replace = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+            "%include \"/src/doc/templates/includes/alerts.inc\"\n%include \"/src/doc/templates/includes/modeguard.inc\"\nmodeguard_config { set_mask = \"2000\"; clear_mask = \"0002\"; }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 2755 bad && chmod 0755 ok && chmod 2770 open && mkdir new && chmod 2700 new"
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 0700 plain/sub && rmdir new"
+args = ["--scan=/build/scantree/modeguard/plain", "--once"]
+
+[[case]]
+name = "modeguard: default masks, a scope on files, an invalid mask"
+tree = "modeguard2"
+prepare = """
+mkdir -p d1 d2
+chmod 2755 d1; chmod 0755 d2
+touch f1 f2 f3; chmod 2644 f1; chmod 0644 f2; chmod 4755 f3
+"""
+replace = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+            "%include \"/src/doc/templates/includes/alerts.inc\"\ndefine_policy modeguard { status_manager = modeguard; scope { type == file or type == directory } default_action = modeguard.enforce_mode; default_lru_sort_attr = none; }\nmodeguard_config { clear_mask = \"1z\"; }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 0644 f1 && chmod 2640 f2 && chmod 2754 d2"
+args = ["--scan", "--once"]

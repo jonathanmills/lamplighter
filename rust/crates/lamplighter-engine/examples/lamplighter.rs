@@ -89,7 +89,7 @@ fn main() {
 
     // not translated yet: refuse rather than scan differently
     for smi in &loaded.registry.instances {
-        if matches!(smi.sm.name, "modeguard" | "backup" | "lhsm" | "shook") {
+        if matches!(smi.sm.name, "backup" | "lhsm" | "shook") {
             eprintln!("lamplighter (Rust, test-only): the '{}' status manager's scan-time code is not translated yet \
                 (stage 5b.4)", smi.sm.name);
             std::process::exit(95);
@@ -125,6 +125,7 @@ fn main() {
     };
     let mut pipe = Pipeline::new(log.clone(), &schema, pols, updt, ep, g.fs_path.clone(), fs.root_id,
         g.uid_gid_as_numbers, lmgr);
+    pipe.sm_cfgs = loaded.smi.clone().unwrap_or_default();
     logs::display(&log, LVL_VERB, MAIN_TAG, b"EntryProcessor successfully initialized");
 
     // FSScan_Start

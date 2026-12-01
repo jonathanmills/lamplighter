@@ -32,7 +32,7 @@ would see a later one. So after `prepare` and after each `run`, their
 access times are set a day ahead of the real clock, which relatime does
 not touch (files are only stat'ed: they keep their times).
 Normalized: log prefixes, the database names, the scan durations, where
-a line too long was cut (it depends on the prefix), the timing columns of the pipeline statistics and the ms-per-entry variables,
+a line too long was cut (it depends on the prefix), the timing columns of the pipeline statistics, how much was batched and the ms-per-entry variables,
 which measure the machine, not the engine.
 
 Usage: scantest.py --ref DIR --cand CMD [--only NAME] scan-cases/*.toml
@@ -61,6 +61,7 @@ LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] "
 TMP_TABLE = re.compile(r"TMP_TABLE_\d+_\d+")
 DURATION = re.compile(r"Duration = [0-9.]+s")
 DECIMAL = re.compile(r"\d+\.\d+")
+BATCHED = re.compile(r" [0-9.]+% batched \(avg batch size: [0-9.]+\)$")
 MS_VARS = re.compile(r"^(LastScan(Avg|Cur)MsPerEntry)\t.*$", re.M)
 # a log line is cut at 2048 bytes with its prefix, whose length varies
 # (process and thread ids): the cut is compared at a fixed length
@@ -121,7 +122,9 @@ def normalize_log(text: str) -> list[str]:
     lines = []
     for line in text.splitlines():
         if line.startswith("STATS |"):
-            line = DECIMAL.sub("<n>", line)
+            # how much DB_APPLY batched depends on what was waiting
+            # there at the time, which threads decide: timing too
+            line = DECIMAL.sub("<n>", BATCHED.sub("", line))
         line = TRUNCATED.sub(r"\1\2", line)
         lines.append(line)
     return sorted(lines)

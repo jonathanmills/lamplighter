@@ -10,7 +10,7 @@
 //! database result is C's, whatever the threads did there.
 
 use lamplighter_config::attrs::*;
-use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_MAJOR, LVL_VERB};
+use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_FULL, LVL_MAJOR, LVL_VERB};
 use lamplighter_config::modules::{UpdtParams, UPDT_ALWAYS};
 use lamplighter_config::policies::Policies;
 use lamplighter_config::scancfg::EntryProcConfig;
@@ -115,6 +115,8 @@ pub struct Pipeline<'a> {
     pub numbers: bool,
     /// the workers' list manager session
     pub lmgr: Lmgr,
+    /// the status manager instances' configurations (by instance)
+    pub sm_cfgs: Vec<lamplighter_config::smcfg::SmConfig>,
     stats: Vec<StageStats>,
     /// DB_APPLY operations waiting to be applied together
     batch: Vec<Op>,
@@ -125,7 +127,7 @@ impl<'a> Pipeline<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(log: LogState, schema: &'a Schema<'a>, pols: &'a Policies, updt: &'a UpdtParams, ep: &'a EntryProcConfig,
                fs_path: Vec<u8>, root_id: EntryId, numbers: bool, lmgr: Lmgr) -> Pipeline<'a> {
-        Pipeline { log, schema, pols, updt, ep, fs_path, root_id, numbers, lmgr,
+        Pipeline { log, schema, pols, updt, ep, fs_path, root_id, numbers, lmgr, sm_cfgs: Vec::new(),
                    stats: vec![StageStats::default(); ep.pipeline.len()], batch: Vec::new(), batch_mask: AttrMask::NULL }
     }
 
@@ -312,8 +314,29 @@ impl<'a> Pipeline<'a> {
             op.fs_attr_need.status &= !self.all_status_mask();
             matching::add_matching_scopes_mask(&self.log, self.schema, self.pols, &self.fs_path, self.numbers, &id,
                 &merged, true, &mut op.fs_attr_need.status);
-            // the status managers with a get_status function are refused
-            // at start (stage 5b.4)
+            for (i, smi) in self.schema.reg.instances.iter().enumerate() {
+                if op.fs_attr_need.status & (1 << i) == 0 || !crate::status::has_get_status(smi) {
+                    continue;
+                }
+                self.display(LVL_FULL, format!("{}: retrieving status for policy '{}'", id.to_str(), smi.sm.name)
+                    .as_bytes());
+                let mut new_attrs = AttrSet::default();
+                // this also check if entry is ignored for this policy
+                let cfg = self.sm_cfgs.get(i).unwrap_or(&lamplighter_config::smcfg::SmConfig::None);
+                let rc = crate::status::get_status(&self.log, smi, cfg, &id, &merged, &mut new_attrs);
+                if rc.abs() == libc::ENOENT || rc.abs() == libc::ESTALE {
+                    self.display(LVL_DEBUG, &lamplighter_config::cat!(b"Entry ", path, b" no longer exists"));
+                    // scan: entry will be garbage collected at the end of
+                    // the scan
+                    return false;
+                } else if rc != 0 {
+                    self.display(LVL_MAJOR, &lamplighter_config::cat!(b"Failed to get status for ", path, b" (",
+                        smi.sm.name.as_bytes(), format!(" status manager): error {rc}").as_bytes()));
+                } else {
+                    // merge/update attributes
+                    merge(self.schema, &mut op.fs_attrs, &new_attrs, true);
+                }
+            }
         }
         if op.fs_attr_need.has_std(ATTR_INDEX_LINK) {
             if let Some(a) = fs_or_db(op, ATTR_INDEX_TYPE) {

@@ -12,6 +12,7 @@
 
 pub mod pipeline;
 pub mod scan;
+pub mod status;
 
 /// The C code's tags
 pub const ENTRYPROC_TAG: &str = "EntryProc";

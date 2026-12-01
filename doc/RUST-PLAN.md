@@ -170,8 +170,15 @@ Stage 5 is done in three steps:
   vary between runs; they come with the threads (5b.5). A line longer
   than C's 2048 bytes is cut where its prefix (process and thread ids)
   makes it end, so cut lines are compared at a fixed length.
-  Refused for now: status managers with scan-time code (modeguard; the
-  Lustre ones) and completion_command.
+  5b.4 so far: modeguard's get_status (set and clear masks, the default
+  masks, an invalid mask, which C reads up to the bad digit, a scope
+  on files), identical to C over scans, rescans and a partial scan.
+  How much DB_APPLY batches is normalized like the other statistics:
+  C applies an operation as soon as it reaches DB_APPLY, unless others
+  are already waiting there, so its batches depend on its threads'
+  timing (the one engine thread batches whatever comes in a row).
+  Refused for now: the backup status manager (next), the Lustre ones,
+  and completion_command.
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 
