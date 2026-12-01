@@ -98,6 +98,9 @@ struct ScanState {
     scan_interval: i64,
     /// root_task != NULL
     running: bool,
+    last_scan_time: i64,
+    last_duration: i64,
+    last_scan_complete: bool,
 }
 
 /// The scan
@@ -126,6 +129,8 @@ pub struct Scanner<'a> {
     /// scan_finished and one_shot_cond
     finished: Mutex<bool>,
     finished_cv: Condvar,
+    /// the threads' force_stop (Robinhood_StopScanModule sets it for all)
+    force_stop: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -190,7 +195,7 @@ impl<'a> Scanner<'a> {
         let st = ScanState {
             is_first_scan: false, scan_start_time: 0, accurate_start: Instant::now(),
             threads: vec![ThreadInfo::default(); cfg.nb_threads_scan as usize], usage_max: 50.0, scan_interval: 0,
-            running: false,
+            running: false, last_scan_time: 0, last_duration: 0, last_scan_complete: false,
         };
         let stack = Stack { at_depth: vec![Vec::new(); MAX_TASK_DEPTH + 1], max_task_depth: 0, count: 0, stop: false };
         Scanner {
@@ -198,6 +203,7 @@ impl<'a> Scanner<'a> {
             fsname: Vec::new(), cfg_path: Vec::new(), root_dev: AtomicU64::new(root_dev), nogc: AtomicBool::new(nogc),
             noatime_permitted: AtomicBool::new(true), st: Mutex::new(st), stack: Mutex::new(stack),
             stack_cv: Condvar::new(), finished: Mutex::new(false), finished_cv: Condvar::new(),
+            force_stop: AtomicBool::new(false),
         }
     }
 
@@ -309,9 +315,13 @@ impl<'a> Scanner<'a> {
     /// Thr_scan: take a task, process it, end it
     fn thr_scan(&self, index: u32, ep: &EntryProcessor) {
         let i = index as usize;
-        loop {
+        while !self.force_stop.load(Ordering::Relaxed) {
             self.display(LVL_FULL, format!("ThrScan-{index}: Waiting for a task").as_bytes());
             let Some(task) = self.get_task() else { break };
+            // skip it if the thread was requested to stop
+            if self.force_stop.load(Ordering::Relaxed) {
+                break;
+            }
             {
                 let mut st = lock(&self.st);
                 st.threads[i].busy = true;
@@ -333,9 +343,78 @@ impl<'a> Scanner<'a> {
                     th.last_processing_time = diff / nb_entries;
                 }
             }
-            self.recursive_task_termination(i, ep, task, rc == 0);
+            self.recursive_task_termination(i, ep, task, rc == 0 && !self.force_stop.load(Ordering::Relaxed));
         }
-        lock(&self.st).threads[i].busy = false;
+        // check scan termination status
+        let idle = {
+            let mut st = lock(&self.st);
+            st.threads[i].busy = false;
+            st.threads.iter().all(|t| !t.busy)
+        };
+        if idle && self.force_stop.load(Ordering::Relaxed) {
+            self.signal_scan_finished();
+        }
+    }
+
+    /// Robinhood_StopScanModule (FSScan_Terminate): stop the scan threads,
+    /// wait for those working, and record the scan as aborted
+    pub fn stop(&self) {
+        let running = lock(&self.st).running;
+        self.force_stop.store(true, Ordering::Relaxed);
+        self.display(LVL_EVENT, b"Stop request has been sent to all scan threads");
+        let idle = lock(&self.st).threads.iter().all(|t| !t.busy);
+        if !idle {
+            let mut f = lock(&self.finished);
+            while !*f {
+                f = self.finished_cv.wait(f).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        if running {
+            match Lmgr::init_access(self.lmgr_cfg, &self.log) {
+                Ok(mut lmgr) => {
+                    let _ = lmgr.set_var(vars::LAST_SCAN_END_TIME, (now() as u64).to_string().as_bytes());
+                    let _ = lmgr.set_var(vars::LAST_SCAN_STATUS, vars::SCAN_STATUS_ABORTED.as_bytes());
+                    let _ = lmgr.flush_commit();
+                }
+                Err(_) => self.display(LVL_MAJOR, b"WARNING: not able to update scan stats"),
+            }
+        }
+    }
+
+    /// FSScan_DumpStats
+    pub fn dump_stats(&self) {
+        let s = |msg: Vec<u8>| logs::display(&self.log, LVL_MAJOR, "STATS", &msg);
+        self.update_max_usage();
+        let (last_scan_time, last_duration, complete, interval, running, start) = {
+            let st = lock(&self.st);
+            (st.last_scan_time, st.last_duration, st.last_scan_complete, st.scan_interval, st.running, st.scan_start_time)
+        };
+        let (last_action, scanned, errors, avg, cur) = self.stats();
+        use lamplighter_config::cvt::{format_duration, format_duration_float};
+        s(b"======== FS scan statistics =========".to_vec());
+        if last_scan_time != 0 {
+            s(cat!(b"last scan  = ", strftime(last_scan_time)));
+            s(cat!(b"duration    = ", format_duration(last_duration), format!(" ({} s)", last_duration as u32).as_bytes()));
+            s(cat!(b"status      = ", if complete { b"complete".as_slice() } else { b"incomplete" }));
+        }
+        if interval != 0 {
+            s(cat!(b"current scan interval = ", format_duration_float(interval)));
+        }
+        if running {
+            let t = now();
+            s(b"scan is running:".to_vec());
+            s(cat!(b"     started at : ", strftime(start), b" (", format_duration_float(t - start), b" ago)"));
+            s(cat!(b"     last action: ", strftime(last_action), b" (", format_duration_float(t - last_action), b" ago)"));
+            if scanned > 0 {
+                s(format!("     progress   : {scanned} entries scanned ({errors} errors)").into_bytes());
+                let speed = if cur > 0.0 { (1000.0 / cur) * self.cfg.nb_threads_scan as f64 } else { 0.0 };
+                s(format!("     inst. speed (potential): {speed:9.2} entries/sec ({cur:4.2} ms/entry/thread)").into_bytes());
+                if t - start > 0 {
+                    s(format!("     avg. speed  (effective): {:9.2} entries/sec ({avg:4.2} ms/entry/thread)",
+                        scanned as f32 / (t - start) as f32).into_bytes());
+                }
+            }
+        }
     }
 
     /// RecursiveTaskTermination: the task is done with its own work; if
@@ -679,6 +758,12 @@ impl<'a> Scanner<'a> {
                 let reclen = u16::from_ne_bytes([buf[pos + 16], buf[pos + 17]]) as usize;
                 let name = lamplighter_config::cstr(&buf[pos + 19..pos + reclen]).to_vec();
                 pos += reclen;
+                // break ASAP if requested
+                if self.force_stop.load(Ordering::Relaxed) {
+                    self.display(LVL_EVENT, &cat!(b"Stop requested: cancelling directory scan operation (in '",
+                        task.path, b"')"));
+                    return -libc::ECANCELED;
+                }
                 if name == b"." || name == b".." {
                     continue;
                 }
@@ -813,11 +898,15 @@ impl<'a> Scanner<'a> {
         (last_action, scanned, errors, avg, cur)
     }
 
-    /// FSScan_StoreStats (a scan running)
-    fn store_stats(&self, lmgr: &mut Lmgr) {
+    /// FSScan_StoreStats
+    pub fn store_stats(&self, lmgr: &mut Lmgr) {
         self.update_max_usage();
         let _ = lmgr.set_var(vars::LAST_SCAN_NB_THREADS, (self.cfg.nb_threads_scan as i32).to_string().as_bytes());
         let (last_action, scanned, errors, avg, cur) = self.stats();
+        if !lock(&self.st).running {
+            let _ = lmgr.set_var(vars::LAST_SCAN_TIMEOUTS, b"0");
+            return;
+        }
         if last_action > 0 {
             let _ = lmgr.set_var(vars::LAST_SCAN_LAST_ACTION_TIME, (last_action as u64).to_string().as_bytes());
         }
@@ -867,11 +956,15 @@ impl<'a> Scanner<'a> {
             ep.push_special_and_wait(Op { gc: Some(gc), ..Op::default() }, STAGE_RM_OLD_ENTRIES);
         }
         {
-            // ResetScanStats; no scan running
+            // ResetScanStats; the last scan's status; no scan running
             let mut st = lock(&self.st);
             for th in st.threads.iter_mut() {
                 *th = ThreadInfo { busy: th.busy, last_action: th.last_action, ..ThreadInfo::default() };
             }
+            st.last_scan_complete = complete;
+            st.last_scan_time = end;
+            st.last_duration = end - st.scan_start_time;
+            st.scan_start_time = 0;
             st.running = false;
         }
         self.display(LVL_EVENT, &cat!(b"File list of ", self.root_name(), b" has been updated"));
@@ -902,5 +995,18 @@ impl<'a> Scanner<'a> {
                 });
             }
         }
+    }
+}
+
+/// strftime("%Y/%m/%d %T", localtime_r(t))
+pub(crate) fn strftime(t: i64) -> Vec<u8> {
+    let t = t as libc::time_t;
+    // SAFETY: localtime_r and strftime with valid buffers
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        let mut buf = [0u8; 256];
+        let n = libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), b"%Y/%m/%d %T\0".as_ptr() as *const libc::c_char, &tm);
+        buf[..n].to_vec()
     }
 }

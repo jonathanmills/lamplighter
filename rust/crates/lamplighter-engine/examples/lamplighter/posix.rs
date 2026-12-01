@@ -3,7 +3,12 @@
 // Translated from Robinhood's src/robinhood/rbh_daemon.c (main, for
 // --scan --once) (Copyright (C) CEA/DAM, CeCILL-C).
 
-//! The one-shot scan of a POSIX build (see main.rs).
+//! The one-shot scan of a POSIX build (see main.rs). What lives as long
+//! as the daemon (the configuration, the schema, the entry processor and
+//! the scanner) is 'static, for the daemon's detached threads.
+
+use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -18,6 +23,8 @@ use lamplighter_listmgr::fsinfo::FsInfo;
 use lamplighter_listmgr::lmgr::check_last_fs;
 use lamplighter_listmgr::schema::Schema;
 use lamplighter_tools::lmgr_err2str;
+
+use crate::daemon::{self, Daemon, MODULE_MASK_ENTRY_PROCESSOR, MODULE_MASK_FS_SCAN};
 
 const MAIN_TAG: &str = "Main";
 
@@ -66,11 +73,12 @@ pub fn main() {
         i += 1;
     }
     let (Some(config), true, true) = (config, scan, once) else { usage() };
+    let boot_time = lamplighter_engine::now();
 
     // the modules a scan loads (action2parsing_mask)
     let wanted = ["global", "log", "updt", "lmgr", "entryproc", "fsscan", "policies", "smi"];
-    let loaded = match load(&config, &wanted) {
-        Ok(l) => l,
+    let loaded: &'static _ = match load(&config, &wanted) {
+        Ok(l) => Box::leak(Box::new(l)),
         Err(e) => {
             let _ = std::io::stderr().write_all(&cat!(b"Error reading configuration file '", config, b"': ", e.0, b"\n"));
             std::process::exit(1);
@@ -98,10 +106,18 @@ pub fn main() {
         Ok(f) => f,
         Err(rc) => std::process::exit(rc),
     };
-    let mut schema = Schema::new(&loaded.registry, g.uid_gid_as_numbers, g.lustre_projid);
+    let d: &'static Daemon = Box::leak(Box::new(Daemon {
+        log: log.clone(), lmgr_cfg, config_path: config.clone(),
+        stats_interval: loaded.log.as_ref().map(|l| l.stats_interval).unwrap_or(900),
+        boot_time: String::from_utf8_lossy(&daemon::strftime(boot_time)).into_owned(),
+        running_mask: Default::default(), scanner: OnceLock::new(), entryproc: OnceLock::new(),
+    }));
+    // (smi_init_all: no status manager here has an init function)
+    d.start_signal_thread();
+    let schema = Box::leak(Box::new(Schema::new(&loaded.registry, g.uid_gid_as_numbers, g.lustre_projid)));
     schema.fs_path = g.fs_path.clone();
     schema.root_id = fs.root_id;
-    let rc = lamplighter_listmgr::init::init_report_only(lmgr_cfg, &mut schema, &log);
+    let rc = lamplighter_listmgr::init::init_report_only(lmgr_cfg, schema, &log);
     if rc != 0 {
         logs::display(&log, LVL_CRIT, MAIN_TAG, format!("Error initializing list manager: {} ({rc})", lmgr_err2str(rc)).as_bytes());
         std::process::exit(rc);
@@ -110,11 +126,15 @@ pub fn main() {
     if check_last_fs(lmgr_cfg, g, &fs, &log) != 0 {
         std::process::exit(1);
     }
+    // used for dumping stats in one-shot mode
+    d.start_stats_thread();
+    let schema: &'static Schema = schema;
     // EntryProcessor_Init (its workers connect to the database)
-    let mut ctx = Ctx::new(log.clone(), &schema, pols, updt, ep, lmgr_cfg, g.fs_path.clone(), fs.root_id,
+    let mut ctx = Ctx::new(log.clone(), schema, pols, updt, ep, lmgr_cfg, g.fs_path.clone(), fs.root_id,
         g.uid_gid_as_numbers);
     ctx.sm_cfgs = loaded.smi.clone().unwrap_or_default();
-    let entryproc = EntryProcessor::new(ctx);
+    let entryproc: &'static EntryProcessor = Box::leak(Box::new(EntryProcessor::new(ctx)));
+    let _ = d.entryproc.set(entryproc);
     logs::display(&log, LVL_VERB, MAIN_TAG, b"EntryProcessor successfully initialized");
 
     // FSScan_Start
@@ -130,14 +150,23 @@ pub fn main() {
     scanner.reg = Some(&loaded.registry);
     scanner.fsname = fs.fsname.clone();
     scanner.cfg_path = config.clone();
+    let scanner: &'static Scanner = Box::leak(Box::new(scanner));
+    let _ = d.scanner.set(scanner);
     logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");
     std::thread::scope(|s| {
         entryproc.start(s);
+        d.running_mask.store(MODULE_MASK_FS_SCAN | MODULE_MASK_ENTRY_PROCESSOR, Ordering::SeqCst);
         // FSScan_Start, FSScan_Wait
-        scanner.run(&entryproc, s);
+        scanner.run(entryproc, s);
         logs::display(&log, LVL_MAJOR, MAIN_TAG, b"FS Scan finished");
+        // finished because of a termination signal: the shutdown ends
+        // the process
+        if daemon::terminate_sig() != 0 {
+            daemon::wait_shutdown();
+        }
         // the pipeline must be flushed
         entryproc.terminate(true);
+        d.running_mask.store(0, Ordering::SeqCst);
     });
     logs::display(&log, LVL_MAJOR, MAIN_TAG, b"All tasks done! Exiting.");
     std::process::exit(0);

@@ -225,6 +225,29 @@ pub fn format_file_size(size: u64) -> Vec<u8> {
     unreachable!()
 }
 
+/// FormatDuration
+pub fn format_duration(d: i64) -> Vec<u8> {
+    let d = d.unsigned_abs() as u32;
+    let (days, hours, minutes, secs) = (d / 86400, (d % 86400) / 3600, (d % 3600) / 60, d % 60);
+    let mut s = String::new();
+    if days > 0 {
+        s += &format!("{days}d ");
+    }
+    if hours > 0 {
+        s += &format!("{hours}h ");
+    }
+    if minutes > 0 {
+        s += &format!("{minutes:02}min ");
+    }
+    if secs > 0 || d == 0 {
+        s += &format!("{secs:02}s ");
+    }
+    if s.ends_with(' ') {
+        s.pop();
+    }
+    s.into_bytes()
+}
+
 /// FormatDurationFloat (computed in float, as the C code does)
 pub fn format_duration_float(duration: i64) -> Vec<u8> {
     let d = if duration < 0 { duration.wrapping_neg() } else { duration };

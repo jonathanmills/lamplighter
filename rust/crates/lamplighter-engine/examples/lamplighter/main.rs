@@ -10,6 +10,8 @@
 //! their ids from Lustre (GET_FID), which waits for a Lustre filesystem.
 
 #[cfg(not(feature = "fid"))]
+mod daemon;
+#[cfg(not(feature = "fid"))]
 mod posix;
 
 #[cfg(not(feature = "fid"))]

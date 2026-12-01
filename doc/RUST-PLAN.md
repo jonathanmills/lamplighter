@@ -205,8 +205,19 @@ Stage 5 is done in three steps:
   scan) and one thread with scan_only directories: identical, run after
   run; a mutant that ends tasks before their subdirectories is caught.
   A first scan of /data (24,513 entries, 4 + 4 threads) takes as long
-  as C's (1.8 to 1.9 s, against 1.9 to 2.1 s). Next: the daemon's signal
-  and statistics threads.
+  as C's (1.8 to 1.9 s, against 1.9 to 2.1 s). Then the daemon's own
+  threads (rbh_daemon.c), detached as in C: the signal handler (SIGTERM
+  and SIGINT stop the scan threads, record the scan as aborted, drop the
+  pipeline's waiting operations and exit with 128 + the signal; SIGUSR1
+  dumps the statistics) and the statistics thread (a dump every
+  stats_interval); a termination signal also stops the list manager's
+  retries. Compared at the DEBUG and VERB levels, and with signals sent
+  during a scan of /data: identical (49 of 49 steps).
+  Not translated yet: the configuration reload on SIGHUP (rbh_cfg_reload,
+  each module's reload rules); the Rust daemon logs C's two messages,
+  then that the configuration is unchanged. 5b is otherwise done on
+  POSIX: what remains of stage 5 needs Lustre (the backup and lhsm
+  status managers, GET_FID, the changelog reader).
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 
@@ -364,6 +375,17 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 
 ## Stage 5b: C behaviour kept on purpose
 
+- **The daemon's sleeps count seconds of `time()`** (rh_sleep): under
+  the side-by-side tests' fixed clock, C's signal and statistics threads
+  never wake, and the Rust ones do the same; the signal cases run on the
+  real clock and compare what does not depend on timing (exit code,
+  chosen log lines, the scan status).
+- **What the threads' timing decides** is left out of the comparison:
+  how many "Waiting for entry processor pipeline flush" lines the flush
+  logs, and whether a worker's "Pipeline worker thread #n terminated"
+  line comes out before the process exits (it logs after telling the
+  flush it is done, in C and in Rust).
+
 - **A command's error lines lose their last byte** (cb_stderr_to_log):
   the newline, or, for a last line with none, its last character
   ("last" is logged as "las").
@@ -380,6 +402,11 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   only an empty command, which C never parses; in the daemon, the stack
   happens to let C parse it, run after run, and the scan cases run
   completion commands.
+- **A termination signal during a retried database operation**: C's
+  callers then return `DB_RBH_SIG_SHUTDOWN`. In Rust the transaction
+  steps (the pipeline's writes) do; the other callers return the
+  operation's own error. Like the retries themselves, not tested: the
+  cases cannot provoke a retryable error.
 - **Status manager placeholders with no entry** (`{<policy>.status}`
   and the like in `completion_command`): C looks the value up in a NULL
   attribute set and crashes. Rust substitutes an empty value. Not tested.

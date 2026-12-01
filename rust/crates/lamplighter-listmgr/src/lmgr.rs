@@ -38,7 +38,14 @@ pub struct Lmgr {
     /// nbop[]: successful gets, inserts, updates and removals (the
     /// pipeline's statistics)
     pub nbop: [u32; 4],
+    /// the last delayed_retry gave up because of CANCEL_RETRY (C's
+    /// retry_status 2)
+    pub cancelled: bool,
 }
+
+/// lmgr_cancel_retry: set by a termination signal, so that operations
+/// stop retrying after a retryable error
+pub static CANCEL_RETRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// nbop indexes
 pub const OPIDX_GET: usize = 0;
@@ -72,6 +79,7 @@ impl Lmgr {
             last_commit: 0,
             force_commit: false,
             nbop: [0; 4],
+            cancelled: false,
         })
     }
 
@@ -90,6 +98,11 @@ impl Lmgr {
                 self.retry_count = 0;
                 self.first_error = None;
             }
+            return false;
+        }
+        // got a termination signal: stop transactions and exit
+        if CANCEL_RETRY.load(std::sync::atomic::Ordering::Relaxed) {
+            self.cancelled = true;
             return false;
         }
         if self.retry_delay == 0 {

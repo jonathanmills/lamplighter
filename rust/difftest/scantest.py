@@ -20,6 +20,12 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     [[case.step]]
     run = "rm a/f"         # optional: shell, in the tree, before the scan
     args = ["--scan", "--once"]    # the engine's arguments (-f added)
+    signal = "TERM"        # optional: send this signal `after` seconds,
+    after = 1.5            # on the real clock; then only the exit code,
+    keep = ["^SigHdlr"]    # the log lines matching `keep` and the
+    vars = ["LastScanStatus"]   # variables in `vars` are compared
+    rc = 0                 # the reference's expected exit code (default 0,
+                           # or 128 + the signal)
 
 The steps run in lockstep: each step changes the tree once, then both
 sides scan it, so both see the same files with the same inode numbers
@@ -34,8 +40,8 @@ not touch (files are only stat'ed: they keep their times).
 Normalized: log prefixes, the database names and configuration files,
 the scan durations, where a line too long was cut (it depends on the
 prefix), the timing columns of the pipeline statistics and how much was
-batched, the lines the pipeline's flush logs while it waits for its
-threads, and the ms-per-entry variables: they measure the machine and
+batched, the lines the pipeline's flush and its workers log as they
+end, and the ms-per-entry variables: they measure the machine and
 its threads' timing, not the engine.
 
 Usage: scantest.py --ref DIR --cand CMD [--only NAME] scan-cases/*.toml
@@ -69,8 +75,10 @@ BATCHED = re.compile(r" [0-9.]+% batched \(avg batch size: [0-9.]+\)$")
 MS_VARS = re.compile(r"^(LastScan(Avg|Cur)MsPerEntry)\t.*$", re.M)
 # EntryProcessor_Terminate logs how many threads still run each time one
 # ends, if it is still waiting then: how many lines, and their counts,
-# depend on the threads' timing
-FLUSH_WAIT = re.compile(r"^EntryProc \| Waiting for (entry processor pipeline flush|current operations to end): ")
+# depend on the threads' timing; and a worker logs its end after telling
+# it, so the process may exit first
+FLUSH_WAIT = re.compile(r"^EntryProc \| (Waiting for (entry processor pipeline flush|current operations to end): "
+                        r"|Pipeline worker thread #\d+ terminated$)")
 # a log line is cut at 2048 bytes with its prefix, whose length varies
 # (process and thread ids): the cut is compared at a fixed length
 TRUNCATED = re.compile(r"^(.{1900}).*(\.\.\. <Line truncated\. Original size=\d+>)$")
@@ -147,12 +155,30 @@ def freeze_atimes(tree: Path) -> None:
                     f"@{ahead}", "{}", "+"], cwd=tree, check=True)
 
 
-def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int) -> tuple[int, str, str]:
-    env = dict(os.environ, LL_FAKE_TIME=str(now), LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
+def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
+        signal: tuple[int, float] | None = None) -> tuple[int, str, str]:
+    """Run an engine. With `signal` (number, delay), on the real clock: the
+    signal is sent after the delay (the daemons poll for signals every
+    second of time(), which the fixed clock stops)."""
+    env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
     env.pop("LL_SQL_LOG", None)
-    p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
-                       timeout=600, cwd="/tmp")
-    return p.returncode, p.stdout, p.stderr
+    if signal is None:
+        env["LL_FAKE_TIME"] = str(now)
+        p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
+                           timeout=600, cwd="/tmp")
+        return p.returncode, p.stdout, p.stderr
+    import time
+    env.pop("LL_FAKE_TIME", None)
+    p = subprocess.Popen(cmd + args + ["-f", str(conf)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         errors="replace", env=env, cwd="/tmp")
+    time.sleep(signal[1])
+    p.send_signal(signal[0])
+    out, err = p.communicate(timeout=600)
+    return p.returncode, out, err
+
+
+def var(side: str, name: str) -> str:
+    return mysql("-e", f"SELECT value FROM VARS WHERE varname='{name}'", db=DBS[side]).strip()
 
 
 def main() -> int:
@@ -186,15 +212,35 @@ def main() -> int:
                     subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
                     freeze_atimes(tree)
                 now = FAKE_TIME + 1000 * k
-                r = run(ref_cmd, confs["ref"], step["args"], a.ref, now)
-                c = run(cand_cmd, confs["cand"], step["args"], a.ref, now)
-                parts = [("exit code", [str(r[0])], [str(c[0])]),
-                         ("stdout", normalize_log(r[1]), normalize_log(c[1])),
-                         ("log", normalize_log(r[2]), normalize_log(c[2])),
-                         ("database", dump("ref"), dump("cand"))]
+                sig = None
+                if "signal" in step:
+                    import signal as signals
+                    sig = (getattr(signals, "SIG" + step["signal"]), step.get("after", 1.0))
+                r = run(ref_cmd, confs["ref"], step["args"], a.ref, now, sig)
+                c = run(cand_cmd, confs["cand"], step["args"], a.ref, now, sig)
+                if sig is None:
+                    parts = [("exit code", [str(r[0])], [str(c[0])]),
+                             ("stdout", normalize_log(r[1]), normalize_log(c[1])),
+                             ("log", normalize_log(r[2]), normalize_log(c[2])),
+                             ("database", dump("ref"), dump("cand"))]
+                else:
+                    # on the real clock, and stopped where the signal finds
+                    # them: the exit codes, the log lines `keep` selects,
+                    # the variables `vars` names
+                    keep = [re.compile(k) for k in step.get("keep", [])]
+                    sel = lambda text: sorted(set(l for l in normalize_log(text) if any(k.search(l) for k in keep)))
+                    parts = [("exit code", [str(r[0])], [str(c[0])]),
+                             ("log", sel(r[2]), sel(c[2])),
+                             ("variables", [f"{v}={var('ref', v)}" for v in step.get("vars", [])],
+                              [f"{v}={var('cand', v)}" for v in step.get("vars", [])])]
                 bad = [(what, x, y) for what, x, y in parts if x != y]
+                # the reference must do what the step expects (both sides
+                # failing alike, on a broken setup, is not a pass)
+                want = step.get("rc", 128 + sig[0] if sig else 0)
+                if r[0] != want:
+                    bad.append(("reference exit code (expected)", [str(want)], [str(r[0])]))
                 if not bad:
-                    print(f"  PASS  {name}  ({len(parts[3][1])} rows)")
+                    print(f"  PASS  {name}  ({len(parts[-1][1])} {'rows' if sig is None else 'values'})")
                     continue
                 failed.append(name)
                 print(f"  FAIL  {name}")

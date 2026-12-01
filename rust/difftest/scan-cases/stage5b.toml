@@ -312,3 +312,63 @@ args = ["--scan", "--once"]
 [[case.step]]
 run = "rm -r w2/x1 && touch w5/x3/new"
 args = ["--scan", "--once"]
+
+# the daemon's threads (signal handler, statistics), at levels that show
+# them: C and Rust log the same, but for what the threads' timing decides
+# (scantest leaves the pipeline flush's waiting lines out)
+[[case]]
+name = "debug level"
+tree = "dbglevel"
+prepare = "mkdir -p a/b c && touch a/f a/b/g c/h && ln a/f c/hard && ln -s a l"
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm a/b/g && mv c d && touch new"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "verbose level"
+tree = "verblevel"
+prepare = "mkdir -p a/b c && touch a/f a/b/g c/h"
+replace = [["debug_level = MAJOR;", "debug_level = VERB;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+# signals, on the real clock (the daemons look for them every second of
+# time()), during a scan of /data made slow (one thread of each kind, no
+# batches): the scan stops, the pipeline drops what waits, and the scan
+# is recorded as aborted
+[[case]]
+name = "signals: SIGTERM during a scan"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "TERM"
+after = 3.0
+keep = ["^SigHdlr", "Stop request has been sent", "^EntryProc \\| (Pipeline successfully flushed|EntryProcessor shutdown mode)"]
+vars = ["LastScanStatus"]
+
+[[case]]
+name = "signals: SIGINT during a scan"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "INT"
+after = 3.0
+keep = ["^SigHdlr", "Stop request has been sent", "^EntryProc \\| Pipeline successfully flushed"]
+vars = ["LastScanStatus"]
+
+[[case]]
+name = "signals: SIGUSR1 during a scan"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "USR1"
+after = 3.0
+rc = 0
+keep = ["^SigHdlr", "^STATS \\| (=+ (General|FS scan) statistics|Started modules|scan is running)",
+        "^STATS \\| ==== EntryProcessor Pipeline Stats"]
+vars = ["LastScanStatus"]

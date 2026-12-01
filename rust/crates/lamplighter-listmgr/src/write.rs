@@ -211,7 +211,12 @@ impl Lmgr {
     pub(crate) fn step(&mut self, r: Result<(), i32>, func: &'static str, line: u32) -> Result<(), (i32, bool)> {
         match r {
             Ok(()) => Ok(()),
-            Err(rc) => Err((rc, self.delayed_retry(rc, func, line))),
+            Err(rc) => {
+                self.cancelled = false;
+                let retry = self.delayed_retry(rc, func, line);
+                // retry_status 2: the daemon is shutting down
+                Err((if self.cancelled { crate::rc::DB_RBH_SIG_SHUTDOWN } else { rc }, retry))
+            }
         }
     }
 }

@@ -95,6 +95,11 @@ logs (sorted) after each step, with the clock fixed. Only timing (and
 where an overlong log line is cut) is normalized. A case can build a tree
 of its own in `/build/scantree`, change it between scans, and change the
 configuration (`replace`); `--cand ref` runs the reference against itself.
+A step can send a signal during the scan (`signal`, `after`): it then runs
+on the real clock, and only the exit code, the log lines `keep` selects
+and the variables `vars` names are compared. The reference's exit code
+must be the expected one (`rc`), so that both sides failing alike on a
+broken setup is not a pass.
 The candidate is the Rust engine (`crates/lamplighter-engine`), driven by
 its test-only example `lamplighter`, which nothing installs.
 
