@@ -118,7 +118,12 @@ Stage 5 is done in three steps:
   their names (one by one and in batches), removing entries (and moving
   them to `SOFT_RM`), the variables a scan records, transactions and
   retries. Compared like stage 2b: the same calls in the same order send
-  the same SQL.
+  the same SQL. The harness (`c/wrtest.c` and the Rust `wrtest`) runs a
+  list of writes on both sides and compares return codes, logs, SQL and
+  the tables left, under each `commit_behavior` (`cases/stage5a.toml`).
+  Done so far: single and batched inserts and upserts, updates, removal
+  of one entry (and of one hard link), commits. Next: mass removals and
+  `SOFT_RM`, the scan variables, tags, attribute merging.
 - **5b, the scanner and the pipeline, POSIX:** the directory walk, the
   pipeline stages (ids, database and filesystem attributes, fileclass and
   status, database update, removal of entries no longer seen), and the

@@ -75,6 +75,13 @@ reference's `rbh_cfg_load()`, connects with its `db_connect()` and runs
 the queries given on the command line; the Rust example `dbtest` does the
 same. A case with `sql = true` also compares the SQL each side sends:
 `c/sqllog.c` is preloaded on libmariadb and logs every `mysql_real_query`.
+For the list manager's writes (stage 5a), `c/wrtest.c` runs a sequence
+of inserts, updates, batches, removals and commits given on the command
+line with the reference list manager, and the Rust example `wrtest` runs
+it with the Rust one, on the write test database `setup.sh` makes
+(`robinhood_difftest_write`, one configuration per `commit_behavior`).
+Each prints its return codes and dumps the tables it leaves; the cases
+share their operations through `args`.
 
 `schema_cases.sh` (run by `setup.sh`) builds throwaway databases for the
 schema checks: copies of the difftest schema (tables, functions, `VARS`)

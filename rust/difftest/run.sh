@@ -48,6 +48,14 @@ gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/incl
     "$r/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
     $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -lmariadb -lz -lpthread -ldl -lm -ljemalloc
 gcc -O1 -Wall -shared -fPIC -o /build/difftest-c/sqllog.so "$here/c/sqllog.c" -ldl
+# Stage 5a: wrtest, the reference list manager's writes
+gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/include" -I"$r/list_mgr" \
+    -I"$r/cfg_parsing" $(pkg-config --cflags glib-2.0) -o /build/difftest-c/wrtest "$here/c/wrtest.c" \
+    -Wl,--start-group "$r/cfg_parsing/.libs/librbhcfg.a" "$r/fs_scan/.libs/libfsscan.a" \
+    "$r/entry_processor/.libs/libentryproc.a" "$r/policies/.libs/libpolicies.a" \
+    "$r/robinhood/.libs/librbhhelpers.a" "$r/list_mgr/.libs/liblistmgr.a" "$r/common/.libs/libcommontools.a" \
+    "$r/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+    $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -lmariadb -lz -lpthread -ldl -lm -ljemalloc
 
 # Environment variables some configuration cases refer to ($VAR values and
 # %include "$VAR"); both sides see the same environment.

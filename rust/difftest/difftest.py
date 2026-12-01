@@ -19,12 +19,14 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
                         # (logged by c/sqllog.so, preloaded on libmariadb)
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
                         # matching file, with {file} in the commands
+    args = ["..."]      # optional: arguments appended to both commands
 
 Placeholders: {ref} the C reference build, {cur} the current C build,
 {rust} cargo's release directory, {conf} the harness's engine config,
 {cdump} the C cfgdump (c/cfgdump.c, linked with the reference parser),
 {cload} the C cfgload (c/cfgload.c, the reference configuration modules),
 {cdb} the C dbtest (c/dbtest.c, the reference list manager),
+{cwr} the C wrtest (c/wrtest.c, the reference list manager's writes),
 {src} the repository, {here} this directory.
 Log line prefixes (date, time, [pid/thread]) are normalized, since they
 differ between any two runs. Each side gets LD_LIBRARY_PATH for the
@@ -91,12 +93,13 @@ def main() -> int:
     ap.add_argument("--cdump", default="/build/difftest-c/cfgdump")
     ap.add_argument("--cload", default="/build/difftest-c/cfgload")
     ap.add_argument("--cdb", default="/build/difftest-c/dbtest")
+    ap.add_argument("--cwr", default="/build/difftest-c/wrtest")
     ap.add_argument("--src", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--only")
     ap.add_argument("--quiet", action="store_true", help="print failures and the summary only")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
-    subst = {"ref": a.ref, "cur": a.cur, "rust": a.rust, "conf": a.conf, "cdump": a.cdump, "cload": a.cload, "cdb": a.cdb,
+    subst = {"ref": a.ref, "cur": a.cur, "rust": a.rust, "conf": a.conf, "cdump": a.cdump, "cload": a.cload, "cdb": a.cdb, "cwr": a.cwr,
              "src": a.src, "here": str(Path(__file__).resolve().parent)}
 
     def expand(cmd, file=None):
@@ -127,6 +130,8 @@ def main() -> int:
                 continue
             total += 1
             ref, cand = expand(case["reference"], file), expand(case["candidate"], file)
+            ref += expand(case.get("args", []), file)
+            cand += expand(case.get("args", []), file)
             env = {k: v.format(**subst, file=file or "") for k, v in case.get("env", {}).items()}
             sql = case.get("sql", False)
             argv0 = case.get("argv0")
