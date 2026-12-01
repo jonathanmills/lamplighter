@@ -30,8 +30,10 @@ const EXEC_TAG: &str = "ExecCmd";
 pub struct SubstCtx<'a> {
     pub log: &'a LogState,
     pub reg: &'a Registry,
-    pub id: &'a EntryId,
-    pub attrs: &'a AttrSet,
+    /// the entry (None: a command with no entry, as a scan's completion
+    /// command)
+    pub id: Option<&'a EntryId>,
+    pub attrs: Option<&'a AttrSet>,
     /// additional parameters: (name, value), e.g. ("", path) for "{}"
     pub addl: &'a [(&'a [u8], Option<&'a [u8]>)],
     pub fsname: &'a [u8],
@@ -70,17 +72,27 @@ enum Lookup {
     NotFound,
 }
 
+/// get_fid_str with no entry
+fn no_fid(ctx: &SubstCtx) -> Lookup {
+    logs::display(ctx.log, LVL_MAJOR, PARAMS_TAG, b"ERROR: entry fid is not available in this context");
+    Lookup::Missing
+}
+
 fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
     use lamplighter_config::cvt::eq_nocase;
     let attr = |index: u32| -> Lookup {
-        if !mask_test(&ctx.attrs.mask, index) {
+        let Some(attrs) = ctx.attrs else {
+            logs::display(ctx.log, LVL_MAJOR, PARAMS_TAG, b"ERROR: entry attributes are not available in this context");
+            return Lookup::Missing;
+        };
+        if !mask_test(&attrs.mask, index) {
             logs::display(ctx.log, LVL_MAJOR, PARAMS_TAG, format!(
                 "ERROR: missing attribute '{}' to perform variable substitution", FIELD_INFOS[index as usize].name).as_bytes());
             return Lookup::Missing;
         }
         match index {
-            ATTR_INDEX_NAME => Lookup::Value(ctx.attrs.name.clone()),
-            ATTR_INDEX_FULLPATH => Lookup::Value(ctx.attrs.fullpath.clone()),
+            ATTR_INDEX_NAME => Lookup::Value(attrs.name.clone()),
+            ATTR_INDEX_FULLPATH => Lookup::Value(attrs.fullpath.clone()),
             // ost_pool: POSIX builds have no stripe information
             _ => Lookup::Missing,
         }
@@ -93,10 +105,18 @@ fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
         return attr(ATTR_INDEX_FULLPATH);
     }
     if eq_nocase(name, b"fid") {
-        return Lookup::Value(ctx.id.nobrace().into_bytes());
+        return match ctx.id {
+            Some(id) => Lookup::Value(id.nobrace().into_bytes()),
+            None => no_fid(ctx),
+        };
     }
     if eq_nocase(name, b"parent_fid") {
-        return Lookup::Value(ctx.attrs.parent_id.nobrace().into_bytes());
+        // (C reads the attributes without checking them, which are always
+        // there when the id is)
+        return match (ctx.id, ctx.attrs) {
+            (Some(_), Some(a)) => Lookup::Value(a.parent_id.nobrace().into_bytes()),
+            _ => no_fid(ctx),
+        };
     }
     if eq_nocase(name, b"ost_pool") {
         return attr(ATTR_INDEX_STRIPE_INFO);
@@ -125,10 +145,13 @@ fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
     if name.contains(&b'.') {
         match ctx.reg.attr_get(ctx.log, None, name) {
             Some(SmAttr::Status { smi }) => {
-                return Lookup::Value(ctx.attrs.status_of(smi).map(|s| s.to_vec()).unwrap_or_default());
+                // (with no entry, C dereferences a NULL attribute set: not
+                // tested, doc/RUST-PLAN.md)
+                return Lookup::Value(ctx.attrs.and_then(|a| a.status_of(smi)).map(|s| s.to_vec()).unwrap_or_default());
             }
             Some(SmAttr::Info { def, index, .. }) => {
-                return Lookup::Value(ctx.attrs.sm_info_of(index).map(|v| print_sm_value(def.db_type, v)).unwrap_or_default());
+                return Lookup::Value(ctx.attrs.and_then(|a| a.sm_info_of(index)).map(|v| print_sm_value(def.db_type, v))
+                    .unwrap_or_default());
             }
             None => {}
         }
@@ -243,6 +266,34 @@ fn child_status2errno(status: i32) -> (i32, &'static str) {
 /// execute_shell_command(cmd, cb_redirect_all): run a command, its
 /// standard output lines written to `out`, its error lines to stderr.
 pub fn execute_shell_command(log: &LogState, cmd: &[Vec<u8>], out: &mut Out) -> i32 {
+    execute_shell_command_cb(log, cmd, &mut |stream, line| {
+        let l = redirect_line(line);
+        if stream == libc::STDOUT_FILENO { out.write(&l) } else { eprint(&l) }
+    })
+}
+
+/// cb_stderr_to_log(level): a command's error lines in the log, at
+/// `level` (its standard output is dropped). As in C, the last byte of a
+/// line is cut: its newline, or its last character when it has none.
+pub fn cb_stderr_to_log(log: &LogState, level: i32, stream: i32, line: &[u8]) {
+    if stream != libc::STDERR_FILENO || log.debug_level < level {
+        return;
+    }
+    let len = line.iter().position(|&c| c == 0).unwrap_or(line.len());
+    let mut l = &line[..len];
+    if len >= line.len() {
+        if len > 0 {
+            l = &l[..len - 1];
+        }
+    } else if len > 0 && l[len - 1] == b'\n' {
+        l = &l[..len - 1];
+    }
+    logs::display(log, level, EXEC_TAG, l);
+}
+
+/// execute_shell_command: run a command, each line of its output passed
+/// to `cb` with its stream (STDOUT_FILENO, STDERR_FILENO).
+pub fn execute_shell_command_cb(log: &LogState, cmd: &[Vec<u8>], cb: &mut dyn FnMut(i32, &[u8])) -> i32 {
     logs::display(log, LVL_DEBUG, EXEC_TAG, &cat!(b"Spawning external command \"", cmd[0], b"\""));
     let cargs: Vec<std::ffi::CString> = cmd.iter()
         .map(|w| std::ffi::CString::new(lamplighter_config::cstr(w)).expect("no NUL")).collect();
@@ -272,10 +323,7 @@ pub fn execute_shell_command(log: &LogState, cmd: &[Vec<u8>], out: &mut Out) -> 
     let mut bufs: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
     let mut open = 2;
     let mut chunk = [0u8; 4096];
-    let emit = |stream: usize, line: &[u8], out: &mut Out| {
-        let l = redirect_line(line);
-        if stream == 0 { out.write(&l) } else { eprint(&l) }
-    };
+    let mut emit = |k: usize, line: &[u8]| cb(if k == 0 { libc::STDOUT_FILENO } else { libc::STDERR_FILENO }, line);
     while open > 0 {
         // SAFETY: two valid pollfd entries.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
@@ -295,12 +343,12 @@ pub fn execute_shell_command(log: &LogState, cmd: &[Vec<u8>], out: &mut Out) -> 
                 bufs[k].extend_from_slice(&chunk[..r as usize]);
                 while let Some(nl) = bufs[k].iter().position(|&c| c == b'\n') {
                     let line: Vec<u8> = bufs[k].drain(..=nl).collect();
-                    emit(k, &line, out);
+                    emit(k, &line);
                 }
             } else {
                 if !bufs[k].is_empty() {
                     let line = std::mem::take(&mut bufs[k]);
-                    emit(k, &line, out);
+                    emit(k, &line);
                 }
                 // SAFETY: closing our end of the pipe.
                 unsafe { libc::close(fds[k].fd) };

@@ -146,3 +146,88 @@ args = ["--scan", "--once"]
 [[case.step]]
 run = "chmod 0644 f1 && chmod 2640 f2 && chmod 2754 d2"
 args = ["--scan", "--once"]
+
+# the scan completion command: run after a complete scan (also partial),
+# with the global placeholders only; its error lines are logged at EVENT
+[[case]]
+name = "completion command"
+tree = "completion"
+prepare = "mkdir -p d && touch d/f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"/bin/sh -c 'echo done {cfg} {fspath} {fsroot} {fsname} >&2; echo out; printf last >&2'\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan=/build/scantree/completion/d", "--once"]
+
+[[case]]
+name = "completion command: an entry path"
+tree = "completion2"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {path}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an entry name"
+tree = "completion3"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {name}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an entry fid"
+tree = "completion4"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {fid}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: a parent fid"
+tree = "completion5"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {parent_fid}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an unknown placeholder"
+tree = "completion6"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {bogus}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an unknown status manager"
+tree = "completion7"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {nosuch.status}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: a command that fails"
+tree = "completion8"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"/bin/sh -c 'echo failing >&2; exit 3'\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: a command not found"
+tree = "completion9"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"/nonexistent/cmd {fspath}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]

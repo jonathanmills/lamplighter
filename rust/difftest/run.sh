@@ -141,7 +141,7 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
 
     # the features configure gives a Lustre build (with Lustre/HSM)
     features=""
-    for crate in lamplighter-common lamplighter-config lamplighter-listmgr lamplighter-tools; do
+    for crate in lamplighter-common lamplighter-config lamplighter-listmgr lamplighter-tools lamplighter-engine; do
         features="$features $crate/lustre $crate/fid $crate/changelogs"
     done
     features="$features lamplighter-config/lhsm"

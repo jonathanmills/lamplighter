@@ -170,15 +170,22 @@ Stage 5 is done in three steps:
   vary between runs; they come with the threads (5b.5). A line longer
   than C's 2048 bytes is cut where its prefix (process and thread ids)
   makes it end, so cut lines are compared at a fixed length.
-  5b.4 so far: modeguard's get_status (set and clear masks, the default
-  masks, an invalid mask, which C reads up to the bad digit, a scope
-  on files), identical to C over scans, rescans and a partial scan.
-  How much DB_APPLY batches is normalized like the other statistics:
-  C applies an operation as soon as it reaches DB_APPLY, unless others
-  are already waiting there, so its batches depend on its threads'
-  timing (the one engine thread batches whatever comes in a row).
-  Refused for now: the backup status manager (next), the Lustre ones,
-  and completion_command.
+  5b.4 (done, POSIX): modeguard's get_status (set and clear masks, the
+  default masks, an invalid mask, which C reads up to the bad digit, a
+  scope on files), identical to C over scans, rescans and a partial
+  scan; and the scan completion command (after a complete scan, partial
+  ones included: the global placeholders, the entry ones refused with
+  C's messages, error lines logged at EVENT, a command that fails or
+  does not exist). The other status managers with scan-time code,
+  backup and lhsm, exist only in builds that address entries by FID
+  (configure builds backup, HSM_LITE, only with FIDs; its non-FID branch
+  does not even compile), so they wait for the Lustre stage with GET_FID;
+  the engine and its example are POSIX-only until then (a FID build
+  leaves the modules out, and the example exits 95). How much DB_APPLY
+  batches is normalized like the other statistics: C applies an
+  operation as soon as it reaches DB_APPLY, unless others are already
+  waiting there, so its batches depend on its threads' timing (the one
+  engine thread batches whatever comes in a row). Next: 5b.5, threads.
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 
@@ -334,6 +341,12 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   the 1024-byte escape buffer), and a stored value of 1024 bytes or more
   cannot be read back (`DB_BUFFER_TOO_SMALL`).
 
+## Stage 5b: C behaviour kept on purpose
+
+- **A command's error lines lose their last byte** (cb_stderr_to_log):
+  the newline, or, for a last line with none, its last character
+  ("last" is logged as "las").
+
 ## Stage 5b: undefined behaviour in the C code
 
 - **Commands in the configuration** (`completion_command`, and the
@@ -342,8 +355,13 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   `g_shell_parse_argv`, which requires NULL. When the stack holds
   garbage there, GLib refuses to parse (a GLib-CRITICAL assertion), and
   C reports "Cannot parse '...': (null)" for a valid command; otherwise it
-  works. The Rust code parses the command. The cases keep only an empty
-  command, which C never parses.
+  works. The Rust code parses the command. The configuration cases keep
+  only an empty command, which C never parses; in the daemon, the stack
+  happens to let C parse it, run after run, and the scan cases run
+  completion commands.
+- **Status manager placeholders with no entry** (`{<policy>.status}`
+  and the like in `completion_command`): C looks the value up in a NULL
+  attribute set and crashes. Rust substitutes an empty value. Not tested.
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 

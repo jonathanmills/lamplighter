@@ -3,10 +3,7 @@
 // Translated from Robinhood's src/robinhood/rbh_daemon.c (main, for
 // --scan --once) (Copyright (C) CEA/DAM, CeCILL-C).
 
-//! The daemon's one-shot scan, for the side-by-side tests of stage 5b
-//! (rust/difftest/scantest.py): `--scan[=DIR] --once [--no-gc] -f FILE`.
-//! Test-only: nothing installs it, and the C daemon stays the engine
-//! until the whole daemon is Rust (doc/RUST-PLAN.md).
+//! The one-shot scan of a POSIX build (see main.rs).
 
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -28,7 +25,7 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.as_bytes().to_vec()).collect();
     let (mut scan, mut once, mut nogc) = (false, false, false);
     let mut partial: Option<Vec<u8>> = None;
@@ -90,14 +87,10 @@ fn main() {
     // not translated yet: refuse rather than scan differently
     for smi in &loaded.registry.instances {
         if matches!(smi.sm.name, "backup" | "lhsm" | "shook") {
-            eprintln!("lamplighter (Rust, test-only): the '{}' status manager's scan-time code is not translated yet \
-                (stage 5b.4)", smi.sm.name);
+            eprintln!("lamplighter (Rust, test-only): the '{}' status manager's scan-time code waits for a Lustre \
+                filesystem (stage 3L)", smi.sm.name);
             std::process::exit(95);
         }
-    }
-    if fsscan.completion_command.is_some() {
-        eprintln!("lamplighter (Rust, test-only): completion_command is not translated yet");
-        std::process::exit(95);
     }
 
     let fs = match FsInfo::init(&log, g) {
@@ -138,6 +131,9 @@ fn main() {
         }
     }
     let mut scanner = Scanner::new(log.clone(), g, fsscan, lmgr_cfg, fs.fs_key, fs.dev_id, partial, nogc);
+    scanner.reg = Some(&loaded.registry);
+    scanner.fsname = fs.fsname.clone();
+    scanner.cfg_path = config.clone();
     logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");
     let rc = scanner.run(&mut pipe);
     if rc != 0 {

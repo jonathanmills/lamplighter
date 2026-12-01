@@ -31,7 +31,7 @@ after a change updates their access time: the side that scans second
 would see a later one. So after `prepare` and after each `run`, their
 access times are set a day ahead of the real clock, which relatime does
 not touch (files are only stat'ed: they keep their times).
-Normalized: log prefixes, the database names, the scan durations, where
+Normalized: log prefixes, the database names and configuration files, the scan durations, where
 a line too long was cut (it depends on the prefix), the timing columns of the pipeline statistics, how much was batched and the ms-per-entry variables,
 which measure the machine, not the engine.
 
@@ -116,8 +116,8 @@ def dump(side: str) -> list[str]:
 def normalize_log(text: str) -> list[str]:
     text = LOG_PREFIX.sub("", text)
     text = TMP_TABLE.sub("TMP_TABLE_<pid>", text)
-    for db in DBS.values():
-        text = text.replace(db, "<db>")
+    for side, db in DBS.items():
+        text = text.replace(db, "<db>").replace(str(ENV / f"{side}.conf"), "<conf>")
     text = DURATION.sub("Duration = <s>", text)
     lines = []
     for line in text.splitlines():

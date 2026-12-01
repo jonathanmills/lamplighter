@@ -50,6 +50,11 @@ pub struct Scanner<'a> {
     pub numbers: bool,
     pub partial_scan_root: Option<Vec<u8>>,
     pub nogc: bool,
+    /// for the completion command's placeholders: the status managers,
+    /// the filesystem name and the configuration file
+    pub reg: Option<&'a lamplighter_config::smi::Registry>,
+    pub fsname: Vec<u8>,
+    pub cfg_path: Vec<u8>,
     is_first_scan: bool,
     scan_start_time: i64,
     accurate_start: Instant,
@@ -121,7 +126,7 @@ impl<'a> Scanner<'a> {
                root_dev: u64, partial_scan_root: Option<Vec<u8>>, nogc: bool) -> Scanner<'a> {
         Scanner {
             log, g, cfg, lmgr_cfg, fs_key, root_dev, numbers: g.uid_gid_as_numbers, partial_scan_root, nogc,
-            is_first_scan: false, scan_start_time: 0, accurate_start: Instant::now(), entries_handled: 0,
+            reg: None, fsname: Vec::new(), cfg_path: Vec::new(), is_first_scan: false, scan_start_time: 0, accurate_start: Instant::now(), entries_handled: 0,
             entries_errors: 0, time_consumed: Duration::ZERO, last_processing_time: Duration::ZERO, last_action: 0,
             usage_max: 50.0, scan_interval: 0, noatime_permitted: true, stack: Vec::new(),
         }
@@ -624,5 +629,29 @@ impl<'a> Scanner<'a> {
         }
         self.display(LVL_EVENT, &cat!(b"File list of ", self.root_name(), b" has been updated"));
         self.display(LVL_VERB, b"Sending batched alerts, if any");
+        if complete {
+            if let (Some(cmd), Some(reg)) = (&self.cfg.completion_command, self.reg) {
+                self.run_completion_command(cmd, reg);
+            }
+        }
+    }
+
+    /// TerminateScan: the scan completion command, with only the global
+    /// standard parameters (no entry attributes, nor action parameters,
+    /// nor additional parameters), its error lines logged at EVENT level
+    fn run_completion_command(&self, cmd: &[Vec<u8>], reg: &lamplighter_config::smi::Registry) {
+        use lamplighter_tools::exec;
+        let descr = format!("scan completion command '{}'", String::from_utf8_lossy(&cmd[0]));
+        let ctx = exec::SubstCtx { log: &self.log, reg, id: None, attrs: None, addl: &[], fsname: &self.fsname,
+                                   fs_path: &self.g.fs_path, cfg_path: &self.cfg_path };
+        match exec::subst_shell_params(&ctx, cmd, &descr) {
+            Err(_) => self.display(LVL_MAJOR, &cat!(b"Invalid scan completion command: ", cmd.join(&b' '))),
+            Ok(c) => {
+                self.display(LVL_MAJOR, &cat!(b"Executing scan completion command: ", c.join(&b' ')));
+                exec::execute_shell_command_cb(&self.log, &c, &mut |stream, line| {
+                    exec::cb_stderr_to_log(&self.log, LVL_EVENT, stream, line)
+                });
+            }
+        }
     }
 }
