@@ -11,7 +11,9 @@
  * Usage: dbtest FILE [ARG...]
  *   ARG: an SQL query (connecting first, if needed), "esc:TEXT" (print TEXT
  *   escaped), or an action run as lux-du runs it: @initfs (InitFS),
- *   @lmgrinit (ListMgr_Init, report-only), @checklastfs (CheckLastFS).
+ *   @lmgrinit (ListMgr_Init, report-only), @checklastfs (CheckLastFS);
+ *   and @lmgrcreate (ListMgr_Init creating the missing tables, to set up
+ *   test databases: the Lustre one of setup_lustre.sh).
  */
 
 #include "config.h"
@@ -72,6 +74,14 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "@lmgrinit")) {
             rc = ListMgr_Init(LIF_REPORT_ONLY);
             printf("lmgrinit rc=%d acct=%d\n", rc, lmgr_config.acct);
+            continue;
+        }
+        if (!strcmp(argv[i], "@lmgrcreate")) {
+            /* creating the accounting table logs its progress */
+            rc = InitializeLogs("dbtest");
+            if (rc == 0)
+                rc = ListMgr_Init(0);
+            printf("lmgrcreate rc=%d\n", rc);
             continue;
         }
         if (!strcmp(argv[i], "@checklastfs")) {
