@@ -15,6 +15,8 @@
 //! modules are left out, as GET_FID needs a Lustre filesystem.
 
 #[cfg(not(feature = "fid"))]
+pub mod entryproc;
+#[cfg(not(feature = "fid"))]
 pub mod pipeline;
 #[cfg(not(feature = "fid"))]
 pub mod scan;

@@ -21,7 +21,8 @@ use lamplighter_listmgr::fsinfo::EntryId;
 use lamplighter_listmgr::lmgr::{vars, Lmgr};
 use lamplighter_listmgr::matching::{self, Match, MatchCtx};
 
-use crate::pipeline::{GcOp, Op, Pipeline};
+use crate::entryproc::EntryProcessor;
+use crate::pipeline::{GcOp, Op, STAGE_GET_INFO_DB, STAGE_RM_OLD_ENTRIES};
 use crate::{now, strerror, FSSCAN_TAG};
 
 /// RBH_PATH_MAX
@@ -159,7 +160,7 @@ impl<'a> Scanner<'a> {
 
     /// Robinhood_CheckScanDeadlines, once (--once), then the whole scan.
     /// Returns an error code if the scan could not start.
-    pub fn run(&mut self, pipe: &mut Pipeline) -> i32 {
+    pub fn run(&mut self, ep: &EntryProcessor) -> i32 {
         self.update_max_usage();
         // a first check: the last scan is not complete, and long ago
         self.display(LVL_MAJOR, &cat!(b"Starting scan of ", self.root_name()));
@@ -173,7 +174,7 @@ impl<'a> Scanner<'a> {
             self.last_action = now();
             let (mut nb_entries, mut nb_errors) = (0u32, 0u32);
             let t = Instant::now();
-            last_rc = self.process_one_task(pipe, &task, &mut nb_entries, &mut nb_errors);
+            last_rc = self.process_one_task(ep, &task, &mut nb_entries, &mut nb_errors);
             let diff = t.elapsed();
             self.time_consumed += diff;
             self.entries_handled += nb_entries;
@@ -190,7 +191,7 @@ impl<'a> Scanner<'a> {
             format!(" {}, {} entries found ({} errors). Duration = {}.{:02}s", if complete { "completed" } else { "aborted" },
                 self.entries_handled, self.entries_errors, d.as_secs(), d.subsec_micros() / 10000).as_bytes()));
         self.display(LVL_EVENT, b"Flushing pipeline...");
-        self.terminate_scan(pipe, complete, now());
+        self.terminate_scan(ep, complete, now());
         0
     }
 
@@ -364,7 +365,7 @@ impl<'a> Scanner<'a> {
 
     /// process_one_entry: stat an entry, then a child task for a
     /// directory, or its operation for the pipeline. `parentfd` -1: by path.
-    fn process_one_entry(&mut self, pipe: &mut Pipeline, task: &Task, name: &[u8], parentfd: i32) -> i32 {
+    fn process_one_entry(&mut self, ep: &EntryProcessor, task: &Task, name: &[u8], parentfd: i32) -> i32 {
         let path = cat!(task.path, b"/", name);
         if path.len() >= PATH_MAX {
             self.display(LVL_EVENT, &cat!(b"Path too long: ", task.path, b"/", name, b", skipping entry"));
@@ -390,7 +391,7 @@ impl<'a> Scanner<'a> {
                 return rc;
             }
         };
-        if self.ignore_entry(pipe.schema, &path, name, task.depth, &st) {
+        if self.ignore_entry(ep.ctx.schema, &path, name, task.depth, &st) {
             self.display(LVL_DEBUG, &cat!(path, b" matches an 'ignore' rule. Skipped."));
             return 0;
         }
@@ -420,12 +421,12 @@ impl<'a> Scanner<'a> {
         a.path_update = t;
         let op = Op { entry_id: Some(EntryId { fs_key: self.fs_key, inode: st.st_ino }), fs_attrs: a,
                       ..Op::default() };
-        pipe.push(op);
+        ep.push(op, STAGE_GET_INFO_DB);
         0
     }
 
     /// process_one_dir: read a directory, each entry processed
-    fn process_one_dir(&mut self, pipe: &mut Pipeline, task: &Task, nb_entries: &mut u32, nb_errors: &mut u32) -> i32 {
+    fn process_one_dir(&mut self, ep: &EntryProcessor, task: &Task, nb_entries: &mut u32, nb_errors: &mut u32) -> i32 {
         *nb_entries = 0;
         let fd = match self.open_dir(&task.path) {
             Ok(fd) => fd,
@@ -454,7 +455,7 @@ impl<'a> Scanner<'a> {
                     continue;
                 }
                 *nb_entries += 1;
-                if self.process_one_entry(pipe, task, &name, fd) != 0 {
+                if self.process_one_entry(ep, task, &name, fd) != 0 {
                     *nb_errors += 1;
                 }
             }
@@ -493,7 +494,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// process_one_task
-    fn process_one_task(&mut self, pipe: &mut Pipeline, task: &Task, nb_entries: &mut u32, nb_errors: &mut u32) -> i32 {
+    fn process_one_task(&mut self, ep: &EntryProcessor, task: &Task, nb_entries: &mut u32, nb_errors: &mut u32) -> i32 {
         let mut task_root;
         let task = if task.is_root {
             task_root = Task { path: task.path.clone(), depth: 0, dir_id: task.dir_id, dir_md: task.dir_md,
@@ -523,7 +524,7 @@ impl<'a> Scanner<'a> {
             }
             let name = next_name(&task.path, &root);
             self.display(LVL_DEBUG, &cat!(b"Partial scan: processing '", name, b"' in ", task.path));
-            let rc = self.process_one_entry(pipe, task, &name, -1);
+            let rc = self.process_one_entry(ep, task, &name, -1);
             if rc != 0 {
                 *nb_errors += 1;
                 return rc;
@@ -535,7 +536,7 @@ impl<'a> Scanner<'a> {
                 return rc;
             }
         } else {
-            let rc = self.process_one_dir(pipe, task, nb_entries, nb_errors);
+            let rc = self.process_one_dir(ep, task, nb_entries, nb_errors);
             if rc != 0 {
                 return rc;
             }
@@ -563,7 +564,7 @@ impl<'a> Scanner<'a> {
             a.mask.set_index(ATTR_INDEX_PATH_UPDATE);
             a.md_update = t;
             a.path_update = t;
-            pipe.push(Op { entry_id: Some(task.dir_id), fs_attrs: a, ..Op::default() });
+            ep.push(Op { entry_id: Some(task.dir_id), fs_attrs: a, ..Op::default() }, STAGE_GET_INFO_DB);
         }
         0
     }
@@ -597,7 +598,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// TerminateScan
-    fn terminate_scan(&mut self, pipe: &mut Pipeline, complete: bool, end: i64) {
+    fn terminate_scan(&mut self, ep: &EntryProcessor, complete: bool, end: i64) {
         match Lmgr::init_access(self.lmgr_cfg, &self.log) {
             Err(_) => self.display(LVL_MAJOR, b"WARNING: won't be able to update scan stats"),
             Ok(mut lmgr) => {
@@ -617,7 +618,7 @@ impl<'a> Scanner<'a> {
                 gc.what = "End of flush";
             } else {
                 gc.gc_names = true;
-                gc.gc_entries = !(self.partial_scan_root.is_some() && pipe.pols.manage_deleted);
+                gc.gc_entries = !(self.partial_scan_root.is_some() && ep.ctx.pols.manage_deleted);
                 gc.attrs.mask.set_index(ATTR_INDEX_MD_UPDATE);
                 gc.attrs.md_update = self.scan_start_time as u32;
             }
@@ -625,7 +626,8 @@ impl<'a> Scanner<'a> {
                 gc.attrs.mask.set_index(ATTR_INDEX_FULLPATH);
                 gc.attrs.fullpath = r.clone();
             }
-            pipe.rm_old_entries(&gc);
+            // the special operation, after every other: wait for its callback
+            ep.push_special_and_wait(Op { gc: Some(gc), ..Op::default() }, STAGE_RM_OLD_ENTRIES);
         }
         self.display(LVL_EVENT, &cat!(b"File list of ", self.root_name(), b" has been updated"));
         self.display(LVL_VERB, b"Sending batched alerts, if any");

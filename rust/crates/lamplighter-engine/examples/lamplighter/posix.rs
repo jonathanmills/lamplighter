@@ -10,11 +10,12 @@ use std::os::unix::ffi::OsStrExt;
 
 use lamplighter_config::cat;
 use lamplighter_config::load::load;
-use lamplighter_config::logs::{self, LVL_CRIT, LVL_DEBUG, LVL_MAJOR, LVL_VERB};
-use lamplighter_engine::pipeline::Pipeline;
+use lamplighter_config::logs::{self, LVL_CRIT, LVL_MAJOR, LVL_VERB};
+use lamplighter_engine::entryproc::EntryProcessor;
+use lamplighter_engine::pipeline::Ctx;
 use lamplighter_engine::scan::Scanner;
 use lamplighter_listmgr::fsinfo::FsInfo;
-use lamplighter_listmgr::lmgr::{check_last_fs, Lmgr};
+use lamplighter_listmgr::lmgr::check_last_fs;
 use lamplighter_listmgr::schema::Schema;
 use lamplighter_tools::lmgr_err2str;
 
@@ -109,16 +110,11 @@ pub fn main() {
     if check_last_fs(lmgr_cfg, g, &fs, &log) != 0 {
         std::process::exit(1);
     }
-    let lmgr = match Lmgr::init_access(lmgr_cfg, &log) {
-        Ok(l) => l,
-        Err(rc) => {
-            logs::display(&log, LVL_CRIT, MAIN_TAG, format!("Error {rc} initializing EntryProcessor pipeline").as_bytes());
-            std::process::exit(rc);
-        }
-    };
-    let mut pipe = Pipeline::new(log.clone(), &schema, pols, updt, ep, g.fs_path.clone(), fs.root_id,
-        g.uid_gid_as_numbers, lmgr);
-    pipe.sm_cfgs = loaded.smi.clone().unwrap_or_default();
+    // EntryProcessor_Init (its workers connect to the database)
+    let mut ctx = Ctx::new(log.clone(), &schema, pols, updt, ep, lmgr_cfg, g.fs_path.clone(), fs.root_id,
+        g.uid_gid_as_numbers);
+    ctx.sm_cfgs = loaded.smi.clone().unwrap_or_default();
+    let entryproc = EntryProcessor::new(ctx);
     logs::display(&log, LVL_VERB, MAIN_TAG, b"EntryProcessor successfully initialized");
 
     // FSScan_Start
@@ -135,13 +131,17 @@ pub fn main() {
     scanner.fsname = fs.fsname.clone();
     scanner.cfg_path = config.clone();
     logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");
-    let rc = scanner.run(&mut pipe);
-    if rc != 0 {
-        logs::display(&log, LVL_CRIT, lamplighter_engine::FSSCAN_TAG, format!("Error {rc} checking FS Scan status").as_bytes());
-    }
-    logs::display(&log, LVL_MAJOR, MAIN_TAG, b"FS Scan finished");
-    logs::display(&log, LVL_DEBUG, lamplighter_engine::ENTRYPROC_TAG, b"EntryProcessor shutdown mode: FLUSH");
-    pipe.terminate();
+    std::thread::scope(|s| {
+        entryproc.start(s);
+        let rc = scanner.run(&entryproc);
+        if rc != 0 {
+            logs::display(&log, LVL_CRIT, lamplighter_engine::FSSCAN_TAG,
+                format!("Error {rc} checking FS Scan status").as_bytes());
+        }
+        logs::display(&log, LVL_MAJOR, MAIN_TAG, b"FS Scan finished");
+        // the pipeline must be flushed
+        entryproc.terminate(true);
+    });
     logs::display(&log, LVL_MAJOR, MAIN_TAG, b"All tasks done! Exiting.");
     std::process::exit(0);
 }

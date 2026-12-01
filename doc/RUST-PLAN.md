@@ -185,7 +185,19 @@ Stage 5 is done in three steps:
   batches is normalized like the other statistics: C applies an
   operation as soon as it reaches DB_APPLY, unless others are already
   waiting there, so its batches depend on its threads' timing (the one
-  engine thread batches whatever comes in a row). Next: 5b.5, threads.
+  engine thread batches whatever comes in a row).
+  5b.5 so far: the entry processor's threads (entry_proc_impl.c): the
+  operations go through the stages in order, worked on by `nb_threads`
+  workers with a connection each, under C's rules (sequential and
+  parallel stages and their thread limits, the id and parent/name
+  constraints at GET_INFO_DB, DB_APPLY's batches of the consecutive
+  compatible operations waiting there, `max_pending_operations`); one
+  mutex holds the stages, where C locks each. Compared on trees with
+  many hard links and names reused between scans, with one pending
+  operation and 16 workers, one worker, and 32 workers with big
+  batches: identical to C, run after run, and a mutant that ignores the
+  id constraints is caught. The scan still runs on one thread (next:
+  its threads, then the daemon's signal and statistics threads).
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 

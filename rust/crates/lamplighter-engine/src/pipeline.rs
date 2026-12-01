@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: CECILL-C
 // Copyright (C) 2026 Jonathan Mills
 // Translated from Robinhood's src/entry_processor/std_pipeline.c (the
-// stages a scanned entry goes through) and entry_proc_impl.c (batching
-// and the statistics) (Copyright (C) CEA/DAM, CeCILL-C).
+// stages a scanned entry goes through) (Copyright (C) CEA/DAM, CeCILL-C).
 
-//! The standard pipeline, for scans: GET_INFO_DB, GET_INFO_FS,
-//! PRE_APPLY, DB_APPLY (batched), and RM_OLD_ENTRIES at the end of a
-//! scan. One thread runs an operation through its stages at once; the
-//! database result is C's, whatever the threads did there.
+//! The standard pipeline's stages, for scans: GET_INFO_DB, GET_INFO_FS,
+//! PRE_APPLY, DB_APPLY (one operation or a batch), and RM_OLD_ENTRIES at
+//! the end of a scan. Each stage function works on an operation with the
+//! worker's list manager connection and says where it goes next; the
+//! entry processor (entryproc.rs) runs them.
 
 use lamplighter_config::attrs::*;
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_FULL, LVL_MAJOR, LVL_VERB};
-use lamplighter_config::modules::{UpdtParams, UPDT_ALWAYS};
+use lamplighter_config::modules::{LmgrConfig, UpdtParams, UPDT_ALWAYS};
 use lamplighter_config::policies::Policies;
 use lamplighter_config::scancfg::EntryProcConfig;
 use lamplighter_listmgr::attrset::{merge, what_diff, AttrSet};
 use lamplighter_listmgr::filter::{Cmp, FValue, Filter};
 use lamplighter_listmgr::fsinfo::EntryId;
-use lamplighter_listmgr::lmgr::{Lmgr, OPIDX_GET, OPIDX_INSERT, OPIDX_RM, OPIDX_UPDATE};
+use lamplighter_listmgr::lmgr::Lmgr;
 use lamplighter_listmgr::matching;
 use lamplighter_listmgr::rc::*;
 use lamplighter_listmgr::schema::{is_read_only_field, Schema};
@@ -63,15 +63,16 @@ pub struct Op {
     pub fs_attr_need: AttrMask,
     pub db_exists: bool,
     pub db_op: Option<DbOp>,
+    /// the end-of-scan operation (RM_OLD_ENTRIES, with its callback)
+    pub gc: Option<GcOp>,
 }
 
-/// A stage's statistics (list_by_stage_t)
-#[derive(Clone, Copy, Debug, Default)]
-struct StageStats {
-    total_processed: u64,
-    nb_batches: u64,
-    total_batched: u64,
-    time: std::time::Duration,
+/// Where an operation goes after a stage (EntryProcessor_Acknowledge)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Stage(usize),
+    /// out of the pipeline
+    Remove,
 }
 
 fn and_not(a: &AttrMask, b: &AttrMask) -> AttrMask {
@@ -93,7 +94,7 @@ fn is_null(m: &AttrMask) -> bool {
 }
 
 /// ATTR_FSorDB: the attribute from the filesystem, or else the database
-fn fs_or_db(op: &Op, i: u32) -> Option<&AttrSet> {
+pub(crate) fn fs_or_db(op: &Op, i: u32) -> Option<&AttrSet> {
     if op.fs_attrs.has(i) {
         Some(&op.fs_attrs)
     } else if op.db_attrs.has(i) {
@@ -103,46 +104,74 @@ fn fs_or_db(op: &Op, i: u32) -> Option<&AttrSet> {
     }
 }
 
-/// The pipeline, and what its stages read.
-pub struct Pipeline<'a> {
+/// What the stages read (shared by the workers).
+pub struct Ctx<'a> {
     pub log: LogState,
     pub schema: &'a Schema<'a>,
     pub pols: &'a Policies,
     pub updt: &'a UpdtParams,
     pub ep: &'a EntryProcConfig,
+    /// for the workers' connections
+    pub lmgr_cfg: &'a LmgrConfig,
     pub fs_path: Vec<u8>,
     pub root_id: EntryId,
     pub numbers: bool,
-    /// the workers' list manager session
-    pub lmgr: Lmgr,
     /// the status manager instances' configurations (by instance)
     pub sm_cfgs: Vec<lamplighter_config::smcfg::SmConfig>,
-    stats: Vec<StageStats>,
-    /// DB_APPLY operations waiting to be applied together
-    batch: Vec<Op>,
-    batch_mask: AttrMask,
+    /// entry_proc_conf.match_classes (off when there is no fileclass)
+    pub match_classes: bool,
 }
 
-impl<'a> Pipeline<'a> {
+impl<'a> Ctx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(log: LogState, schema: &'a Schema<'a>, pols: &'a Policies, updt: &'a UpdtParams, ep: &'a EntryProcConfig,
-               fs_path: Vec<u8>, root_id: EntryId, numbers: bool, lmgr: Lmgr) -> Pipeline<'a> {
-        Pipeline { log, schema, pols, updt, ep, fs_path, root_id, numbers, lmgr, sm_cfgs: Vec::new(),
-                   stats: vec![StageStats::default(); ep.pipeline.len()], batch: Vec::new(), batch_mask: AttrMask::NULL }
+               lmgr_cfg: &'a LmgrConfig, fs_path: Vec<u8>, root_id: EntryId, numbers: bool) -> Ctx<'a> {
+        Ctx { log, schema, pols, updt, ep, lmgr_cfg, fs_path, root_id, numbers, sm_cfgs: Vec::new(),
+              match_classes: ep.match_classes }
     }
 
     fn display(&self, level: i32, msg: &[u8]) {
         logs::display(&self.log, level, ENTRYPROC_TAG, msg);
     }
 
-    fn count(&mut self, stage: usize, n: u64, t: std::time::Duration) {
-        let s = &mut self.stats[stage];
-        s.total_processed += n;
-        if n > 1 {
-            s.nb_batches += 1;
-            s.total_batched += n;
+    /// A stage's function for one operation: where it goes next
+    pub fn run_stage(&self, lmgr: &mut Lmgr, stage: usize, op: &mut Op) -> Next {
+        match stage {
+            STAGE_GET_INFO_DB => if self.get_info_db(lmgr, op) { Next::Stage(STAGE_GET_INFO_FS) } else { Next::Remove },
+            STAGE_GET_INFO_FS => if self.get_info_fs(op) { Next::Stage(STAGE_PRE_APPLY) } else { Next::Remove },
+            STAGE_PRE_APPLY => {
+                self.pre_apply(op);
+                Next::Stage(STAGE_DB_APPLY)
+            }
+            STAGE_DB_APPLY => {
+                self.db_apply(lmgr, op);
+                Next::Remove
+            }
+            // GET_FID: scans push their operations at GET_INFO_DB (POSIX
+            // builds know the ids); RM_OLD_ENTRIES: the special operation
+            _ => Next::Remove,
         }
-        s.time += t;
+    }
+
+    /// DB_APPLY's batch function
+    pub fn run_batch(&self, lmgr: &mut Lmgr, ops: &mut [Op]) -> Next {
+        self.db_batch_apply(lmgr, ops);
+        Next::Remove
+    }
+
+    /// dbop_is_batchable
+    pub fn dbop_is_batchable(&self, first: &Op, next: &Op, full_mask: &mut AttrMask) -> bool {
+        if first.db_op != next.db_op || first.db_op.is_none() {
+            return false;
+        }
+        if first.db_op == Some(DbOp::None) {
+            return true;
+        }
+        if write::batch_compat(self.schema, full_mask, &next.fs_attrs.mask) {
+            *full_mask = full_mask.or(&next.fs_attrs.mask);
+            return true;
+        }
+        false
     }
 
     /// all_status_mask
@@ -160,32 +189,6 @@ impl<'a> Pipeline<'a> {
             }
         }
         out
-    }
-
-    /// EntryProcessor_Push: run a scanned entry through the stages.
-    pub fn push(&mut self, mut op: Op) {
-        // the id constraint (STAGE_FLAG_ID_CONSTRAINT at GET_INFO_DB): an
-        // operation waits until those on the same entry are applied (a hard
-        // link's second name is then an update)
-        if op.entry_id.is_some() && self.batch.iter().any(|b| b.entry_id == op.entry_id) {
-            self.flush();
-        }
-        let t = std::time::Instant::now();
-        let keep = self.get_info_db(&mut op);
-        self.count(STAGE_GET_INFO_DB, 1, t.elapsed());
-        if !keep {
-            return;
-        }
-        let t = std::time::Instant::now();
-        let keep = self.get_info_fs(&mut op);
-        self.count(STAGE_GET_INFO_FS, 1, t.elapsed());
-        if !keep {
-            return;
-        }
-        let t = std::time::Instant::now();
-        self.pre_apply(&mut op);
-        self.count(STAGE_PRE_APPLY, 1, t.elapsed());
-        self.db_apply_queue(op);
     }
 
     /// scan2dbneed: what to read from the database for a scanned entry
@@ -218,7 +221,7 @@ impl<'a> Pipeline<'a> {
                 unset(&mut op.db_attr_need, ATTR_INDEX_LINK);
             }
         }
-        if self.ep.match_classes {
+        if self.match_classes {
             if self.updt.fileclass.when != UPDT_ALWAYS {
                 op.db_attr_need.set_index(ATTR_INDEX_CLASS_UPDATE);
             }
@@ -227,7 +230,7 @@ impl<'a> Pipeline<'a> {
     }
 
     /// EntryProc_get_info_db: whether the entry goes on
-    fn get_info_db(&mut self, op: &mut Op) -> bool {
+    fn get_info_db(&self, lmgr: &mut Lmgr, op: &mut Op) -> bool {
         if op.entry_id == Some(self.root_id) {
             self.display(LVL_DEBUG, b"Ignoring record for root directory");
             return false;
@@ -240,7 +243,7 @@ impl<'a> Pipeline<'a> {
         let id = op.entry_id.unwrap_or_default();
         if !is_null(&op.db_attr_need) {
             op.db_attrs = AttrSet { mask: op.db_attr_need, ..AttrSet::default() };
-            match get::get(&mut self.lmgr, self.schema, &id, &mut op.db_attrs, self.numbers) {
+            match get::get(lmgr, self.schema, &id, &mut op.db_attrs, self.numbers) {
                 Ok(()) => {
                     op.db_exists = true;
                     let missing = and_not(&op.db_attr_need, &op.db_attrs.mask);
@@ -259,7 +262,7 @@ impl<'a> Pipeline<'a> {
             }
         } else {
             // db_exists is a 1-bit field: an error code's low bit
-            op.db_exists = get::exists(&mut self.lmgr, &id) & 1 != 0;
+            op.db_exists = get::exists(lmgr, &id) & 1 != 0;
         }
         op.fs_attr_need.status |= self.all_status_mask();
         let is_link = op.fs_attrs.has(ATTR_INDEX_TYPE) && op.fs_attrs.type_ == b"symlink";
@@ -296,7 +299,7 @@ impl<'a> Pipeline<'a> {
     }
 
     /// EntryProc_get_info_fs: whether the entry goes on
-    fn get_info_fs(&mut self, op: &mut Op) -> bool {
+    fn get_info_fs(&self, op: &mut Op) -> bool {
         let Some(path) = fs_or_db(op, ATTR_INDEX_FULLPATH).map(|a| a.fullpath.clone()) else {
             self.display(LVL_CRIT, b"Entry path is needed for retrieving file info");
             return false;
@@ -355,7 +358,7 @@ impl<'a> Pipeline<'a> {
                     crate::strerror(e).as_bytes())),
             }
         }
-        if self.ep.match_classes {
+        if self.match_classes {
             let db = op.db_attrs.clone();
             matching::match_classes(&self.log, self.schema, self.pols, &self.fs_path, self.numbers, &id,
                 &mut op.fs_attrs, Some(&db));
@@ -403,7 +406,7 @@ impl<'a> Pipeline<'a> {
     }
 
     /// EntryProc_pre_apply
-    fn pre_apply(&mut self, op: &mut Op) {
+    fn pre_apply(&self, op: &mut Op) {
         if op.db_op != Some(DbOp::Insert) {
             unset(&mut op.fs_attrs.mask, ATTR_INDEX_CREATION_TIME);
         }
@@ -436,49 +439,22 @@ impl<'a> Pipeline<'a> {
         }
     }
 
-    /// DB_APPLY: queue the operation with the batch it can join, or apply
-    /// that batch and start another (dbop_is_batchable)
-    fn db_apply_queue(&mut self, op: Op) {
-        if let Some(first) = self.batch.first() {
-            let same = first.db_op == op.db_op;
-            let ok = same && (op.db_op == Some(DbOp::None)
-                || write::batch_compat(self.schema, &self.batch_mask, &op.fs_attrs.mask));
-            if ok && self.batch.len() < self.ep.max_batch_size as usize {
-                self.batch_mask = self.batch_mask.or(&op.fs_attrs.mask);
-                self.batch.push(op);
-                return;
-            }
-            self.flush();
-        }
-        self.batch_mask = op.fs_attrs.mask;
-        self.batch.push(op);
-        if self.ep.max_batch_size <= 1 {
-            self.flush();
-        }
-    }
-
-    /// Apply the waiting DB_APPLY operations.
-    pub fn flush(&mut self) {
-        let ops = std::mem::take(&mut self.batch);
-        if ops.is_empty() {
-            return;
-        }
-        let t = std::time::Instant::now();
-        if ops.len() == 1 {
-            self.db_apply(&ops[0]);
-        } else {
-            self.db_batch_apply(&ops);
-        }
-        self.count(STAGE_DB_APPLY, ops.len() as u64, t.elapsed());
-    }
-
     /// EntryProc_db_apply
-    fn db_apply(&mut self, op: &Op) {
+    fn db_apply(&self, lmgr: &mut Lmgr, op: &Op) {
         let id = op.entry_id.unwrap_or_default();
         let r = match op.db_op {
-            Some(DbOp::Insert) => write::insert(&mut self.lmgr, self.schema, &id, &op.fs_attrs, false, self.numbers),
-            Some(DbOp::Update) => write::update(&mut self.lmgr, self.schema, &id, &op.fs_attrs, self.numbers),
-            _ => Ok(()),
+            Some(DbOp::Insert) => {
+                self.display(LVL_FULL, format!("Insert({})", id.to_str()).as_bytes());
+                write::insert(lmgr, self.schema, &id, &op.fs_attrs, false, self.numbers)
+            }
+            Some(DbOp::Update) => {
+                self.display(LVL_FULL, format!("Update({})", id.to_str()).as_bytes());
+                write::update(lmgr, self.schema, &id, &op.fs_attrs, self.numbers)
+            }
+            _ => {
+                self.display(LVL_FULL, format!("NoOp({})", id.to_str()).as_bytes());
+                Ok(())
+            }
         };
         if let Err(rc) = r {
             self.display(LVL_CRIT, format!("Error {rc} performing database operation: {}.", lmgr_err2str(rc)).as_bytes());
@@ -486,13 +462,23 @@ impl<'a> Pipeline<'a> {
     }
 
     /// EntryProc_db_batch_apply
-    fn db_batch_apply(&mut self, ops: &[Op]) {
+    fn db_batch_apply(&self, lmgr: &mut Lmgr, ops: &[Op]) {
         let ids: Vec<EntryId> = ops.iter().map(|o| o.entry_id.unwrap_or_default()).collect();
         let attrs: Vec<AttrSet> = ops.iter().map(|o| o.fs_attrs.clone()).collect();
+        let n = ops.len();
         let r = match ops[0].db_op {
-            Some(DbOp::Insert) => write::batch_insert(&mut self.lmgr, self.schema, &ids, &attrs, false, self.numbers),
-            Some(DbOp::Update) => write::batch_insert(&mut self.lmgr, self.schema, &ids, &attrs, true, self.numbers),
-            _ => Ok(()),
+            Some(DbOp::Insert) => {
+                self.display(LVL_FULL, format!("BatchInsert({n} ops: {}...)", ids[0].to_str()).as_bytes());
+                write::batch_insert(lmgr, self.schema, &ids, &attrs, false, self.numbers)
+            }
+            Some(DbOp::Update) => {
+                self.display(LVL_FULL, format!("BatchUpdate({n} ops: {}...)", ids[0].to_str()).as_bytes());
+                write::batch_insert(lmgr, self.schema, &ids, &attrs, true, self.numbers)
+            }
+            _ => {
+                self.display(LVL_FULL, format!("NoOp({n} ops: {}...)", ids[0].to_str()).as_bytes());
+                Ok(())
+            }
         };
         if let Err(rc) = r {
             self.display(LVL_CRIT, format!("Error {rc} performing batch database operation: {}.", lmgr_err2str(rc))
@@ -500,11 +486,9 @@ impl<'a> Pipeline<'a> {
         }
     }
 
-    /// EntryProc_rm_old_entries, after every operation before it, then
-    /// the callback (db_special_op_callback)
-    pub fn rm_old_entries(&mut self, gc: &GcOp) {
-        self.flush();
-        let t = std::time::Instant::now();
+    /// EntryProc_rm_old_entries: the removal of what the scan did not see,
+    /// then the callback (always, to unblock the scan)
+    pub fn rm_old_entries(&self, lmgr: &mut Lmgr, gc: &GcOp, callback: impl FnOnce(&mut Lmgr)) {
         if gc.gc_entries || gc.gc_names {
             let mut f = Filter::default();
             let v = FValue::Int(gc.attrs.md_update as i64);
@@ -519,70 +503,19 @@ impl<'a> Pipeline<'a> {
                 p.extend_from_slice(b"/*");
                 let _ = f.add(&self.log, ATTR_INDEX_FULLPATH, Cmp::Like, FValue::Str(Some(p)), 0);
             }
-            self.lmgr.force_commit = true;
+            lmgr.force_commit = true;
             let r = if self.pols.manage_deleted {
-                remove::mass_soft_remove(&mut self.lmgr, self.schema, Some(&mut f), now(), None, self.numbers)
+                remove::mass_soft_remove(lmgr, self.schema, Some(&mut f), now(), None, self.numbers)
             } else {
-                remove::mass_remove_entries(&mut self.lmgr, self.schema, Some(&mut f), None, self.numbers)
+                remove::mass_remove_entries(lmgr, self.schema, Some(&mut f), None, self.numbers)
             };
             if let Err(rc) = r {
                 self.display(LVL_CRIT, format!("Error: ListMgr MassRemove operation failed with code {rc}: {}",
                     lmgr_err2str(rc)).as_bytes());
             }
         }
-        // db_special_op_callback
-        logs::display(&self.log, LVL_VERB, crate::FSSCAN_TAG,
-            format!("Callback from database for operation '{}'", gc.what).as_bytes());
-        let _ = self.lmgr.set_var(lamplighter_listmgr::lmgr::vars::LAST_SCAN_PROCESSING_END_TIME,
-            now().to_string().as_bytes());
-        self.lmgr.force_commit = false;
-        self.count(STAGE_RM_OLD_ENTRIES, 1, t.elapsed());
-    }
-
-    /// EntryProcessor_Terminate(flush) and EntryProcessor_DumpCurrentStages
-    pub fn terminate(&mut self) {
-        self.flush();
-        let _ = self.lmgr.flush_commit();
-        self.display(LVL_EVENT, b"Pipeline successfully flushed");
-        self.dump_stats();
-    }
-
-    fn dump_stats(&mut self) {
-        let s = |level: i32, msg: String| logs::display(&self.log, level, "STATS", msg.as_bytes());
-        if self.log.debug_level < LVL_MAJOR {
-            return;
-        }
-        s(LVL_MAJOR, "==== EntryProcessor Pipeline Stats ===".into());
-        s(LVL_MAJOR, "Idle threads: 0".into());
-        // the id and name constraints: none left once flushed
-        s(LVL_MAJOR, "Id constraints count: 0 (hash min=0/max=0/avg=0.0)".into());
-        s(LVL_MAJOR, "Name constraints count: 0 (hash min=0/max=0/avg=0.0)".into());
-        s(LVL_MAJOR, format!("{:<18} | Wait | Curr | Done |     Total | ms/op |", "Stage"));
-        for (i, st) in self.stats.iter().enumerate() {
-            let name = self.ep.pipeline[i].name.strip_prefix("STAGE_").unwrap_or(self.ep.pipeline[i].name);
-            let tpe = if st.total_processed != 0 {
-                st.time.as_secs_f64() * 1000.0 / st.total_processed as f64
-            } else {
-                0.0
-            };
-            let mut line = format!("{i:2}: {name:<14} |{:5} | {:4} | {:4} | {:9} | {tpe:5.2} |", 0, 0, 0, st.total_processed);
-            if st.nb_batches > 0 {
-                let pct = if st.total_processed != 0 {
-                    100.0 * st.total_batched as f32 / st.total_processed as f32
-                } else {
-                    0.0
-                };
-                line.push_str(&format!(" {pct:.2}% batched (avg batch size: {:.1})",
-                    st.total_batched as f32 / st.nb_batches as f32));
-            }
-            s(LVL_MAJOR, line);
-        }
-        let n = &self.lmgr.nbop;
-        s(LVL_MAJOR, format!("DB ops: get={}/ins={}/upd={}/rm={}", n[OPIDX_GET], n[OPIDX_INSERT], n[OPIDX_UPDATE],
-            n[OPIDX_RM]));
-        for st in self.stats.iter_mut() {
-            *st = StageStats::default();
-        }
+        callback(lmgr);
+        lmgr.force_commit = false;
     }
 }
 

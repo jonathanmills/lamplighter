@@ -231,3 +231,51 @@ replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \
            ["debug_level = MAJOR;", "debug_level = EVENT;"]]
 [[case.step]]
 args = ["--scan", "--once"]
+
+# stage 5b.5: the pipeline's threads, on a tree with many hard links (the
+# id constraints order the operations on one inode) and parent/name
+# reuse between scans
+[[case]]
+name = "pipeline: one pending operation, 16 workers, sequential DB_APPLY"
+tree = "pipe1"
+prepare = """
+for d in $(seq 1 20); do mkdir d$d; for f in $(seq 1 40); do echo $f > d$d/f$f; done; done
+for d in $(seq 2 20); do for f in $(seq 1 10); do ln d1/f$f d$d/h$f; done; done
+"""
+replace = [["nb_threads = 4;", "nb_threads = 16; max_pending_operations = 1; STAGE_DB_APPLY_threads_max = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "for d in $(seq 1 10); do mv d$d/f20 d$d/g20; rm d$d/f21; ln d1/f30 d$d/f21; done; mv d3 d3b"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "pipeline: one worker"
+tree = "pipe2"
+prepare = """
+for d in $(seq 1 10); do mkdir d$d; for f in $(seq 1 30); do echo $f > d$d/f$f; done; ln d1/f1 d$d/h; done
+"""
+replace = [["nb_threads = 4;", "nb_threads = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm -r d2 && mv d3/f1 d4/f1x && rm d6/f5 && ln d5/f5 d6/f5"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "pipeline: many pending operations, big batches, 32 workers"
+tree = "pipe3"
+prepare = """
+for d in $(seq 1 30); do mkdir d$d; for f in $(seq 1 60); do echo $f > d$d/f$f; done; done
+for d in $(seq 2 30); do for f in $(seq 1 5); do ln d1/f$f d$d/h$f; done; done
+mkdir links; echo x > links/a; echo y > links/b
+for i in $(seq 1 300); do ln links/a links/a$i; ln links/b links/b$i; done
+"""
+replace = [["nb_threads = 4;", "nb_threads = 32; max_pending_operations = 100000; max_batch_size = 1000;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "for d in $(seq 1 15); do mv d$d/f40 d$d/f41b; rm d$d/f41; mv d$d/f41b d$d/f41; done"
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan=/build/scantree/pipe3/d7", "--once"]

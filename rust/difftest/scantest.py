@@ -63,7 +63,8 @@ FAKE_TIME = 1796000000
 LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] ", re.M)
 TMP_TABLE = re.compile(r"TMP_TABLE_\d+_\d+")
 DURATION = re.compile(r"Duration = [0-9.]+s")
-DECIMAL = re.compile(r"\d+\.\d+")
+# (with the padding: a time of 100 ms or more is one column wider)
+DECIMAL = re.compile(r" *\d+\.\d+")
 BATCHED = re.compile(r" [0-9.]+% batched \(avg batch size: [0-9.]+\)$")
 MS_VARS = re.compile(r"^(LastScan(Avg|Cur)MsPerEntry)\t.*$", re.M)
 # EntryProcessor_Terminate logs how many threads still run each time one
@@ -133,7 +134,7 @@ def normalize_log(text: str) -> list[str]:
         if line.startswith("STATS |"):
             # how much DB_APPLY batched depends on what was waiting
             # there at the time, which threads decide: timing too
-            line = DECIMAL.sub("<n>", BATCHED.sub("", line))
+            line = DECIMAL.sub(" <n>", BATCHED.sub("", line))
         line = TRUNCATED.sub(r"\1\2", line)
         lines.append(line)
     return sorted(lines)
