@@ -16,6 +16,7 @@ use lamplighter_config::smi::DbType;
 
 use crate::attrset::{id2pk, pk2id, AttrSet, StripeInfo, StripeItem};
 use crate::filter::{self, field_type, FieldCount, Filter, AOF_LEADING_SEP, AOF_SKIP_NAME};
+use crate::report::Sort;
 use crate::fsinfo::EntryId;
 use crate::lmgr::Lmgr;
 use crate::rc::*;
@@ -51,7 +52,7 @@ fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &
             if leading || n > 0 {
                 out.push(b',');
             }
-            if is_funcattr(i) {
+            if is_funcattr(i) && t != Table::Softrm {
                 // print_func_call: fullpath is this_path(parent_id, name)
                 out.extend_from_slice(format!("{THIS_PATH_FUNC}({prefix}parent_id,{prefix}name)").as_bytes());
             } else {
@@ -85,7 +86,12 @@ fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a
             continue;
         };
         let v = lamplighter_config::cstr(v);
-        set_value(s, log, a, i, v, numbers);
+        if i == ATTR_INDEX_FULLPATH && t == Table::Softrm {
+            // (SOFT_RM holds absolute paths)
+            a.fullpath = v.to_vec();
+        } else {
+            set_value(s, log, a, i, v, numbers);
+        }
         n += 1;
     }
     Ok(())
@@ -155,6 +161,11 @@ fn set_value(s: &Schema, log: &LogState, a: &mut AttrSet, i: u32, v: &[u8], numb
         ATTR_INDEX_PARENT_ID => a.parent_id = pk2id(v).unwrap_or_default(),
         ATTR_INDEX_PROJID => a.projid = u64v() as u32,
         ATTR_INDEX_LINK => a.link = v.to_vec(),
+        ATTR_INDEX_MD_UPDATE => a.md_update = u64v() as u32,
+        ATTR_INDEX_PATH_UPDATE => a.path_update = u64v() as u32,
+        ATTR_INDEX_CLASS_UPDATE => a.class_update = u64v() as u32,
+        ATTR_INDEX_RM_TIME => a.rm_time = u64v() as u32,
+        ATTR_INDEX_INVALID => a.invalid = cvt::scan_int(v).1 != 0,
         // separated_db2list: "+a+b+" -> "a+b"
         ATTR_INDEX_FILECLASS => a.fileclass = if v.len() >= 2 { v[1..v.len() - 1].to_vec() } else { Vec::new() },
         ATTR_INDEX_NAME => a.name = v.to_vec(),
@@ -284,10 +295,9 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
         // POSIX builds: no stripe attributes
         a.mask.std &= !stripe_bits;
     }
-    if a.mask.std & dir_std_mask() != 0 {
-        // listmgr_get_dirattrs: no read-only tool asks for dircount or
-        // avgsize yet
-        unimplemented!("directory attributes in ListMgr_Get");
+    if a.mask.std & dir_std_mask() != 0 && get_dirattrs(lmgr, &log, pk, a).is_err() {
+        logs::display(&log, LVL_MAJOR, LISTMGR_TAG, format!("listmgr_get_dirattrs failed for '{pk}'").as_bytes());
+        a.mask.std &= !dir_std_mask();
     }
     if checkmain {
         let q = format!("SELECT id FROM ENTRIES WHERE id='{pk}'");
@@ -355,6 +365,49 @@ pub fn get_stripe_info(lmgr: &mut Lmgr, log: &LogState, pk: &str, items: bool)
         });
     }
     Ok((info, Some(out)))
+}
+
+/// listmgr_get_dirattrs: a directory's child count and average file size
+pub fn get_dirattrs(lmgr: &mut Lmgr, log: &LogState, pk: &str, a: &mut AttrSet) -> Result<(), i32> {
+    if a.has(ATTR_INDEX_TYPE) && a.type_ != b"dir" {
+        logs::display(log, LVL_FULL, LISTMGR_TAG, &cat!(b"Type='", a.type_, b"' != 'dir' => unsetting dirattrs in attr mask"));
+        a.mask.std &= !dir_std_mask();
+        return Ok(());
+    }
+    if a.has(ATTR_INDEX_DIRCOUNT) {
+        let q = format!("SELECT {} FROM {DNAMES_TABLE} WHERE parent_id='{pk}'", dirattr2str(ATTR_INDEX_DIRCOUNT));
+        let mut res = lmgr.conn.exec(q.as_bytes(), true, false)?.expect("a result");
+        match res.next_record(log, 1)? {
+            None => a.mask.std &= !mask(ATTR_INDEX_DIRCOUNT),
+            Some(row) => {
+                let Some(v) = row[0].as_deref() else { return Err(DB_REQUEST_FAILED) };
+                let n = lamplighter_config::cvt::str2int(lamplighter_config::cstr(v));
+                if n == -1 {
+                    return Err(DB_REQUEST_FAILED);
+                }
+                a.dircount = n as u32;
+            }
+        }
+    }
+    if a.has(ATTR_INDEX_AVGSIZE) {
+        let q = format!("SELECT {} FROM {MAIN_TABLE} m, {DNAMES_TABLE} d WHERE m.id = d.id and type='file' and d.parent_id='{pk}'",
+            dirattr2str(ATTR_INDEX_AVGSIZE));
+        let mut res = lmgr.conn.exec(q.as_bytes(), true, false)?.expect("a result");
+        match res.next_record(log, 1)? {
+            None => a.mask.std &= !mask(ATTR_INDEX_AVGSIZE),
+            Some(row) => match row[0].as_deref() {
+                None => a.mask.std &= !mask(ATTR_INDEX_AVGSIZE),
+                Some(v) => {
+                    let (n, x, _) = lamplighter_config::cvt::scan_u64(lamplighter_config::cstr(v));
+                    if n < 1 {
+                        return Err(DB_REQUEST_FAILED);
+                    }
+                    a.avgsize = x;
+                }
+            },
+        }
+    }
+    Ok(())
 }
 
 /// stripe_attr_set (standard attributes)
@@ -426,59 +479,193 @@ pub fn generate_target(s: &Schema, log: &LogState, a: &mut AttrSet, target: &Att
     DB_SUCCESS
 }
 
-/// A ListMgr_Iterator over the entries matching a filter (no sort order,
-/// no options: as lux-find uses it).
+/// lmgr_iter_opt_t, as the read-only tools use it
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IterOpt {
+    pub list_count_max: u32,
+    /// entries missing from the main tables are returned with their
+    /// directory attributes only
+    pub allow_no_attr: bool,
+}
+
+/// A ListMgr_Iterator over the entries matching a filter.
 pub struct Iter {
     res: crate::mysql::ResultSet,
     mask: AttrMask,
+    allow_no_attr: bool,
+}
+
+/// dirattr2str
+fn dirattr2str(i: u32) -> &'static str {
+    if i == ATTR_INDEX_DIRCOUNT { "COUNT(*)" } else { "ROUND(AVG(size),0)" }
+}
+
+/// append_dirattr_select
+fn dirattr_select(out: &mut Vec<u8>, index: u32, name: &str) {
+    if index == ATTR_INDEX_DIRCOUNT {
+        out.extend_from_slice(format!("SELECT parent_id, {} as {name} FROM {DNAMES_TABLE} GROUP BY parent_id",
+            dirattr2str(index)).as_bytes());
+    } else {
+        out.extend_from_slice(format!("SELECT parent_id, {} as {name} from {DNAMES_TABLE} d,{MAIN_TABLE} m WHERE d.id=m.id and m.type='file' GROUP BY parent_id",
+            dirattr2str(index)).as_bytes());
+    }
+}
+
+/// filter_dir_e
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirFilter {
+    None,
+    Empty,
+    Other,
+}
+
+/// dir_filter: the first condition on a directory attribute
+fn dir_filter(lmgr: &Lmgr, f: &Filter, prefix: &str, numbers: bool) -> (DirFilter, Vec<u8>, u32) {
+    for it in &f.items {
+        if !is_dirattr(it.index) {
+            continue;
+        }
+        let zero = matches!(it.value, filter::FValue::Int(0));
+        if it.index == ATTR_INDEX_DIRCOUNT && zero && it.comp == filter::Cmp::Equal {
+            logs::display(&lmgr.conn.log, LVL_FULL, LISTMGR_TAG, b"Special filter on empty directory");
+            return (DirFilter::Empty, format!("{prefix}.id NOT IN (SELECT distinct(parent_id) FROM {DNAMES_TABLE})").into_bytes(),
+                it.index);
+        }
+        let mut out = format!("dirattr{}", filter::compar2str(it.comp)).into_bytes();
+        filter::print_value(&lmgr.conn, &mut out, FIELD_INFOS[it.index as usize].db_type, &it.value, numbers);
+        return (DirFilter::Other, out, it.index);
+    }
+    (DirFilter::None, Vec::new(), 0)
 }
 
 impl Iter {
     /// ListMgr_Iterator(filter, NULL, NULL)
     pub fn new(lmgr: &mut Lmgr, s: &Schema, filter: &mut Filter, mask: AttrMask, numbers: bool) -> Result<Iter, i32> {
+        Iter::new_ext(lmgr, s, Some(filter), None, None, mask, numbers)
+    }
+
+    /// ListMgr_Iterator(filter, sort, opt)
+    pub fn new_ext(lmgr: &mut Lmgr, s: &Schema, filter: Option<&mut Filter>, sort: Option<(u32, Sort)>,
+                   opt: Option<IterOpt>, mask: AttrMask, numbers: bool) -> Result<Iter, i32> {
         let log = lmgr.conn.log.clone();
-        let mut req: Vec<u8>;
-        let all = |log: &LogState| {
-            logs::display(log, LVL_FULL, LISTMGR_TAG, b"Empty filter: all records will be selected");
-            format!("SELECT id FROM {MAIN_TABLE}").into_bytes()
-        };
-        if filter.is_empty() {
-            req = all(&log);
-        } else {
-            if filter.items.iter().any(|i| is_dirattr(i.index)) {
-                // dir_filter: no read-only tool filters on dircount/avgsize yet
-                unimplemented!("filter on a directory attribute in ListMgr_Iterator");
-            }
-            let mut where_ = Vec::new();
-            let mut fcnt = FieldCount::default();
-            filter::filter_where(s, &lmgr.conn, filter, &mut fcnt, &mut where_, 0, numbers);
-            let nbft = [fcnt.nb_main, fcnt.nb_annex, fcnt.nb_names, fcnt.nb_stripe_info, fcnt.nb_stripe_items]
-                .iter().filter(|&&n| n > 0).count();
-            if nbft == 0 {
-                req = all(&log);
+        // check_sort
+        let (mut sort_table, mut sort_dirattr, mut distinct): (Option<&str>, Option<u32>, bool) = (None, None, false);
+        let sort = sort.filter(|(i, o)| *o != Sort::None && i & ATTR_INDEX_FLG_UNSPEC == 0);
+        if let Some((i, _)) = sort {
+            if is_main_field(i) {
+                sort_table = Some(MAIN_TABLE);
+            } else if is_annex_field(i) {
+                sort_table = Some(ANNEX_TABLE);
+            } else if i == ATTR_INDEX_STRIPE_INFO {
+                sort_table = Some(STRIPE_INFO_TABLE);
+            } else if i == ATTR_INDEX_STRIPE_ITEMS {
+                sort_table = Some(STRIPE_ITEMS_TABLE);
+                distinct = true;
+            } else if is_dirattr(i) {
+                sort_dirattr = Some(i);
             } else {
-                let mut from = Vec::new();
-                let (query_tab, distinct) = filter::filter_from(&fcnt, &mut from, None, 0);
-                let query_tab = query_tab.expect("a table");
-                if nbft > 1 {
-                    where_.clear();
-                    let n = filter::filter2str(s, &lmgr.conn, &mut where_, filter, filter::FTable::None, filter::AOF_PREFIX,
-                                               numbers);
-                    assert!(n > 0, "Inconsistent case: more than 1 filter table, but no filter???");
-                }
-                req = if distinct {
-                    format!("SELECT DISTINCT({query_tab}.id) AS id").into_bytes()
-                } else {
-                    format!("SELECT {query_tab}.id AS id").into_bytes()
-                };
-                req.extend_from_slice(b" FROM ");
-                req.extend_from_slice(&from);
-                req.extend_from_slice(b" WHERE ");
-                req.extend_from_slice(&where_);
+                logs::display(&log, LVL_CRIT, LISTMGR_TAG, format!("Invalid field for sort order (index={i})").as_bytes());
             }
         }
+        let do_sort = sort_table.is_some() || sort_dirattr.is_some();
+        let select_all = |req: &mut Vec<u8>, distinct: bool| {
+            if !do_sort {
+                logs::display(&log, LVL_FULL, LISTMGR_TAG, b"Empty filter: all records will be selected");
+                *req = format!("SELECT id FROM {MAIN_TABLE}").into_bytes();
+            } else if let Some(t) = sort_table {
+                *req = format!("SELECT {} FROM {t}", if distinct { "DISTINCT(id)" } else { "id" }).into_bytes();
+            } else if let Some(d) = sort_dirattr {
+                dirattr_select(req, d, "dirattr_sort");
+            }
+        };
+        let mut req: Vec<u8> = Vec::new();
+        match filter.filter(|f| !f.is_empty()) {
+            None => select_all(&mut req, distinct),
+            Some(filter) => {
+                let prefix = sort_table.unwrap_or(MAIN_TABLE);
+                let (fd_type, fd_str, fd_index) = dir_filter(lmgr, filter, prefix, numbers);
+                let mut where_ = Vec::new();
+                let mut fcnt = FieldCount::default();
+                filter::filter_where(s, &lmgr.conn, filter, &mut fcnt, &mut where_, 0, numbers);
+                let nbft = [fcnt.nb_main, fcnt.nb_annex, fcnt.nb_names, fcnt.nb_stripe_info, fcnt.nb_stripe_items]
+                    .iter().filter(|&&n| n > 0).count();
+                if nbft == 0 && fd_type == DirFilter::None {
+                    select_all(&mut req, distinct);
+                } else {
+                    let mut from = Vec::new();
+                    let (query_tab, d2) = filter::filter_from(&fcnt, &mut from, None, 0);
+                    distinct |= d2;
+                    if nbft > 1 {
+                        where_.clear();
+                        let n = filter::filter2str(s, &lmgr.conn, &mut where_, filter, filter::FTable::None,
+                                                   filter::AOF_PREFIX, numbers);
+                        assert!(n > 0, "Inconsistent case: more than 1 filter table, but no filter???");
+                    }
+                    // append_dir_req
+                    match sort_dirattr {
+                        None => match fd_type {
+                            DirFilter::None => {}
+                            DirFilter::Empty => where_.extend_from_slice(&cat!(b" AND ", fd_str)),
+                            DirFilter::Other => {
+                                from.extend_from_slice(b" INNER JOIN (");
+                                dirattr_select(&mut from, fd_index, "dirattr");
+                                from.extend_from_slice(b") AS da ON id=da.parent_id");
+                                where_.extend_from_slice(&cat!(b" AND ", fd_str));
+                            }
+                        },
+                        Some(sd) => match fd_type {
+                            DirFilter::None => {
+                                from.extend_from_slice(b" INNER JOIN (");
+                                dirattr_select(&mut from, sd, "dirattr_sort");
+                                from.extend_from_slice(b") AS ds ON id=ds.parent_id");
+                            }
+                            DirFilter::Empty => {
+                                from.extend_from_slice(b" INNER JOIN (");
+                                dirattr_select(&mut from, sd, "dirattr_sort");
+                                from.extend_from_slice(b") AS ds ON id=ds.parent_id");
+                                where_.extend_from_slice(&fd_str);
+                            }
+                            DirFilter::Other => {
+                                from.extend_from_slice(b"  LEFT JOIN (");
+                                dirattr_select(&mut from, sd, "dirattr_sort");
+                                from.extend_from_slice(b") ds ON id=ds.parent_id RIGHT JOIN (");
+                                dirattr_select(&mut from, fd_index, "dirattr");
+                                from.extend_from_slice(b") da ON id=da.parent_id");
+                                where_.extend_from_slice(&fd_str);
+                            }
+                        },
+                    }
+                    let qt = query_tab.unwrap_or("(null)");
+                    req = if distinct {
+                        format!("SELECT DISTINCT({qt}.id) AS id").into_bytes()
+                    } else {
+                        format!("SELECT {qt}.id AS id").into_bytes()
+                    };
+                    req.extend_from_slice(b" FROM ");
+                    req.extend_from_slice(&from);
+                    req.extend_from_slice(b" WHERE ");
+                    req.extend_from_slice(&where_);
+                }
+            }
+        }
+        if let Some((i, order)) = sort.filter(|_| do_sort) {
+            let o = if order == Sort::Asc { "ASC" } else { "DESC" };
+            if sort_table == Some(STRIPE_INFO_TABLE) {
+                req.extend_from_slice(format!(" ORDER BY {STRIPE_INFO_TABLE}.pool_name {o}").as_bytes());
+            } else if sort_table == Some(STRIPE_ITEMS_TABLE) {
+                req.extend_from_slice(format!(" ORDER BY {STRIPE_ITEMS_TABLE}.ostidx {o}").as_bytes());
+            } else if let Some(t) = sort_table {
+                req.extend_from_slice(format!(" ORDER BY {t}.{} {o}", s.field_name(i)).as_bytes());
+            } else {
+                req.extend_from_slice(format!(" ORDER BY dirattr_sort {o}").as_bytes());
+            }
+        }
+        // (no cursor: the read-only tools never ask for one)
+        if let Some(o) = opt.filter(|o| o.list_count_max > 0) {
+            req.extend_from_slice(format!(" LIMIT {}", o.list_count_max).as_bytes());
+        }
         let res = lmgr.conn.exec(&req, true, false)?.expect("a result");
-        Ok(Iter { res, mask })
+        Ok(Iter { res, mask, allow_no_attr: opt.map_or(false, |o| o.allow_no_attr) })
     }
 
     /// ListMgr_GetNext: the next entry and its attributes (None at the end)
@@ -496,6 +683,16 @@ impl Iter {
             let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
             match get_by_pk(lmgr, s, &pk, &mut a, numbers) {
                 Ok(()) => return Ok(Some((id, a))),
+                Err(DB_NOT_EXISTS) if self.allow_no_attr => {
+                    // its directory attributes only
+                    a.mask = AttrMask { std: a.mask.std & dir_std_mask(), status: 0, sm_info: 0 };
+                    if a.mask.std != 0 && get_dirattrs(lmgr, &log, &pk, &mut a).is_err() {
+                        logs::display(&log, LVL_MAJOR, LISTMGR_TAG, format!("listmgr_get_dirattrs failed for '{pk}'").as_bytes());
+                        a.mask.std &= !dir_std_mask();
+                    }
+                    generate_fields(s, &log, &mut a);
+                    return Ok(Some((id, a)));
+                }
                 Err(DB_NOT_EXISTS) => continue,
                 Err(rc) => return Err(rc),
             }
@@ -616,4 +813,77 @@ pub fn scrub(lmgr: &mut Lmgr, s: &Schema, roots: &[Wagon], mask: AttrMask, numbe
         }
     }
     last_err
+}
+
+/// A ListMgr_RmList: the entries of SOFT_RM.
+pub struct RmList {
+    res: crate::mysql::ResultSet,
+    len: usize,
+}
+
+impl RmList {
+    /// ListMgr_RmList(filter, sort): Err after the message
+    pub fn new(lmgr: &mut Lmgr, s: &Schema, filter: Option<&mut Filter>, sort: Option<(u32, Sort)>, numbers: bool)
+        -> Result<RmList, i32> {
+        let log = lmgr.conn.log.clone();
+        let mut req = b"SELECT id".to_vec();
+        let nb = fieldlist(s, &mut req, &s.softrm_attr_set.clone(), Table::Softrm, "", true);
+        req.extend_from_slice(format!(" FROM {SOFT_RM_TABLE}").as_bytes());
+        if let Some(f) = filter {
+            // lmgr_check_filter_fields
+            if let Some(it) = f.items.iter().find(|it| it.flags & (filter::FILTER_FLAG_BEGIN_BLOCK | filter::FILTER_FLAG_END_BLOCK) == 0
+                && !mask_test(&s.softrm_attr_set, it.index)) {
+                logs::display(&log, LVL_CRIT, LISTMGR_TAG, format!("Unsupported field in filter: {} (in ListMgr_RmList())",
+                    s.field_name(it.index)).as_bytes());
+                return Err(DB_NOT_SUPPORTED);
+            }
+            req.extend_from_slice(b" WHERE ");
+            if filter::filter2str(s, &lmgr.conn, &mut req, f, filter::FTable::Softrm, 0, numbers) <= 0 {
+                logs::display(&log, LVL_CRIT, LISTMGR_TAG, b"Error converting filter to SQL request");
+                return Err(DB_INVALID_ARG);
+            }
+        }
+        match sort {
+            None => req.extend_from_slice(b" ORDER BY rm_time ASC"),
+            Some((_, Sort::None)) => {}
+            Some((i, _)) if !s.is_softrm_field(i) => {
+                logs::display(&log, LVL_CRIT, LISTMGR_TAG, format!("ERROR: attribute '{}' is not part of {SOFT_RM_TABLE} table",
+                    s.field_name(i)).as_bytes());
+                return Err(DB_INVALID_ARG);
+            }
+            Some((i, o)) => req.extend_from_slice(format!(" ORDER BY {} {}", s.field_name(i),
+                if o == Sort::Asc { "ASC" } else { "DESC" }).as_bytes()),
+        }
+        let r = loop {
+            let r = lmgr.conn.exec(&req, true, false);
+            let rc = r.as_ref().err().copied().unwrap_or(DB_SUCCESS);
+            if !lmgr.delayed_retry(rc, "ListMgr_RmList", 919) {
+                break r;
+            }
+        };
+        match r {
+            Ok(Some(res)) => Ok(RmList { res, len: nb + 1 }),
+            Ok(None) => Err(DB_REQUEST_FAILED),
+            Err(rc) => {
+                // (C passes sizeof(1024) as the message buffer size: 3 characters)
+                let e = lmgr.conn.error();
+                let e = &e[..e.len().min(3)];
+                logs::display(&log, LVL_CRIT, LISTMGR_TAG, &cat!(b"DB query failed in ListMgr_RmList line 927: query=\"",
+                    req, format!("\",code={rc}, "), e));
+                Err(rc)
+            }
+        }
+    }
+
+    /// ListMgr_GetNextRmEntry
+    pub fn next(&mut self, lmgr: &Lmgr, s: &Schema, numbers: bool) -> Result<Option<(EntryId, AttrSet)>, i32> {
+        let log = lmgr.conn.log.clone();
+        let Some(row) = self.res.next_record(&log, self.len)? else { return Ok(None) };
+        let Some(pk) = row.first().cloned().flatten() else { return Err(DB_REQUEST_FAILED) };
+        // sscanf(record[0], SFID): at least one field (POSIX keys never match)
+        let Some(id) = EntryId::scan_sfid_partial(&pk) else { return Err(DB_REQUEST_FAILED) };
+        let mut a = AttrSet { mask: s.softrm_attr_set, ..AttrSet::default() };
+        result2attrs(s, &log, Table::Softrm, &row[1..], &mut a, numbers)?;
+        Ok(Some((id, a)))
+    }
 }

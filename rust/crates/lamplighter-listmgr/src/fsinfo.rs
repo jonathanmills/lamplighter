@@ -84,6 +84,33 @@ impl EntryId {
     }
 }
 
+impl EntryId {
+    /// sscanf(s, SFID, RFID(id)) > 0: as many fields as match (the others 0)
+    pub fn scan_sfid_partial(s: &[u8]) -> Option<EntryId> {
+        let c = CString::new(lamplighter_config::cstr(s)).ok()?;
+        #[cfg(not(feature = "fid"))]
+        {
+            let (mut k, mut i): (u64, u64) = (0, 0);
+            // SAFETY: the format matches the two arguments.
+            let n = unsafe {
+                libc::sscanf(c.as_ptr(), b"0X%lX/%lu\0".as_ptr() as *const libc::c_char, &mut k as *mut u64,
+                             &mut i as *mut u64)
+            };
+            (n > 0).then_some(EntryId { fs_key: k, inode: i })
+        }
+        #[cfg(feature = "fid")]
+        {
+            let mut id = EntryId::default();
+            // SAFETY: the format matches the three arguments.
+            let n = unsafe {
+                libc::sscanf(c.as_ptr(), b"0x%llx:0x%x:0x%x\0".as_ptr() as *const libc::c_char, &mut id.seq as *mut u64,
+                             &mut id.oid as *mut u32, &mut id.ver as *mut u32)
+            };
+            (n > 0).then_some(id)
+        }
+    }
+}
+
 /// The filesystem identity InitFS sets (the C code's globals).
 #[derive(Clone, Debug, Default)]
 pub struct FsInfo {

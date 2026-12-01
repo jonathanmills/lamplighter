@@ -64,3 +64,34 @@ sed -e "s/shook_archive/migration/" -e "s/shook_release/purge/" -e "s/shook_remo
 
 # Stage 2b: throwaway databases with schema defects, for the schema checks
 bash "$here/schema_cases.sh"
+
+# lamplighter-report's activity, deferred removal and maintenance reports:
+# a copy of the test database in other states (a scan running, a policy
+# run in progress, usage checked, entries removed), which the maintenance
+# cases also write to (stage 4).
+rdb=robinhood_difftest_report
+mysql -h mariadb -u root -pdevroot -e \
+    "DROP DATABASE IF EXISTS $rdb; CREATE DATABASE $rdb; GRANT ALL PRIVILEGES ON $rdb.* TO 'robinhood'@'%';" 2>/dev/null
+mysqldump -h mariadb -u root -pdevroot --routines --triggers "$db" 2>/dev/null | mysql -h mariadb -u root -pdevroot "$rdb" 2>/dev/null
+mysql -h mariadb -u root -pdevroot "$rdb" 2>/dev/null <<'SQL'
+REPLACE INTO VARS VALUES ('LastScanStatus','running'),('LastScanLastActionTime','1795999000'),
+  ('LastScanCurMsPerEntry','0.25'),('PrevScanStartTime','1795000000'),('PrevScanEndTime','1795003725'),
+  ('LastScanErrors','3'),('LastScanTimeouts','1'),('MaxUsage','87.25'),
+  ('alert_start_current','1795990000'),('alert_trigger_current','scheduled run, target: all'),
+  ('purge_start','1795900000'),('purge_trigger','usage > 85%'),('purge_status','12 successful actions'),
+  ('NextMaintenance','1797000000');
+INSERT INTO SOFT_RM (id,fullpath,uid,gid,size,blocks,last_access,last_mod,last_mdchange,type,mode,nlink,rm_time) VALUES
+  ('84ABCC3:FFFF01','/data/home/alice/gone1.dat','alice','proj-astro',1234,8,1795000000,1795000000,1795000000,'file',420,1,1795500000),
+  ('84ABCC3:FFFF02','/data/scratch/gone2','bob','proj-astro',0,0,1795100000,1795100000,1795100000,'dir',493,2,1795400000);
+SQL
+# 30 directories with distinct child counts (rank x 100 extra names, with no
+# entries): the generated tree has many directories of 40 children, and
+# the C top-dirs report returns ties in no stable order
+mysql -h mariadb -u root -pdevroot "$rdb" 2>/dev/null <<'SQL'
+INSERT INTO NAMES (id,pkn,parent_id,name,path_update)
+WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 3000)
+SELECT CONCAT('FAKE', d.rk, '_', s.n), SHA1(CONCAT(d.id, '/fake', s.n)), d.id, CONCAT('fake', s.n), 0
+FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) rk FROM ENTRIES WHERE type='dir') d
+JOIN seq s ON s.n <= d.rk * 100 WHERE d.rk <= 30;
+SQL
+sed -e "s|db = $db;|db = $rdb;|" "$here/difftest.conf" > "$env/report.conf"

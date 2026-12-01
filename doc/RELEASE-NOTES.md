@@ -2,14 +2,14 @@
 
 ## 1.1.0 (in preparation)
 
-### lux-find and lux-du are now written in Rust
+### lux-find, lux-du and lamplighter-report are now written in Rust
 
 The first Lamplighter tools to move from Robinhood's C code to Rust
-(`doc/RUST-PLAN.md`, stages 2 and 3). They are translations, not
+(`doc/RUST-PLAN.md`, stages 2 to 4). They are translations, not
 rewrites: the same options, output, messages and exit codes as the C
-`lux-du` and `lux-find` of Lamplighter 1.0, proven side by side on the
-same database, down to the SQL they send. They ship in both packages, in
-place of the C binaries.
+`lux-du`, `lux-find` and `lamplighter-report` of Lamplighter 1.0, proven
+side by side on the same database, down to the SQL they send. They ship
+in both packages, in place of the C binaries.
 
 - **Lustre:** the Lustre parts are in the Rust tools too: FID arguments,
   the `STRIPE_INFO` and `STRIPE_ITEMS` schema checks, `lux-find -ost`,
@@ -24,8 +24,11 @@ place of the C binaries.
   An invalid `-printf` format now exits with an error message instead
   of crashing.
 - **Unknown users and groups** in policy conditions (with
-  `uid_gid_as_numbers`) no longer stop `lux-du` or `lux-find`: they
-  report them and go on, since they never act on files. The daemon still refuses to start
+  `uid_gid_as_numbers`) no longer stop `lux-du`, `lux-find` or
+  `lamplighter-report`: they report them and go on, since they never act
+  on files. An unknown name given to `lamplighter-report -u` (with
+  `uid_gid_as_numbers`) is now reported instead of matching whatever id
+  was in memory. The daemon still refuses to start
   on them (the C code used whatever id was in memory).
 - **Database:** Lamplighter requires MySQL or MariaDB; the Rust tools use
   the same client library as the C ones (libmariadb).

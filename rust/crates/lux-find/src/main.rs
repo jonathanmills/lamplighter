@@ -57,32 +57,6 @@ const LSOST_DISPLAY_MASK: u32 = mask(ATTR_INDEX_SIZE) | mask(ATTR_INDEX_STRIPE_I
 /// _LUSTRE: -ost, -pool, -projid, -lsost, %Ro and %Rp
 pub(crate) const LUSTRE: bool = lamplighter_listmgr::LUSTRE;
 
-/// lmgr_range2list: "2" or "3,5-8,10-12" (unsigned integers)
-fn range2list(set: &[u8]) -> Option<Vec<u32>> {
-    let set = &set[..set.len().min(1023)];
-    let mut out = Vec::new();
-    for tok in set.split(|&c| c == b',').filter(|t| !t.is_empty()) {
-        let str2int = lamplighter_config::cvt::str2int;
-        match tok.iter().position(|&c| c == b'-') {
-            None => {
-                let v = str2int(tok);
-                if v == -1 {
-                    return None;
-                }
-                out.push(v as u32);
-            }
-            Some(d) => {
-                let (a, b) = (str2int(&tok[..d]), str2int(&tok[d + 1..]));
-                if a == -1 || b == -1 || b < a {
-                    return None;
-                }
-                out.extend((a as u32)..=(b as u32));
-            }
-        }
-    }
-    Some(out)
-}
-
 /// type2char
 pub(crate) fn type2char(t: &[u8]) -> &'static str {
     let eq = |s: &str| lamplighter_config::cvt::eq_nocase(t, s.as_bytes());
@@ -747,7 +721,7 @@ fn run(bin: &str, out: &mut Out) -> i32 {
             c if LUSTRE && c == b'o' as i32 => {
                 toggle(o.ost_set.is_some(), "ost");
                 let a = arg();
-                match range2list(&a) {
+                match lamplighter_tools::range2list(&a) {
                     Some(set) => o.ost_set = Some(set),
                     None => {
                         eprint(&cat!(b"invalid value '", a,

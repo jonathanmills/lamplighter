@@ -106,3 +106,22 @@ stripe_items_order|ALTER TABLE STRIPE_ITEMS MODIFY ostidx INT UNSIGNED FIRST
 CASES
 rm -f "$dump"
 echo "Lustre schema cases: $(ls "$env"/schema-*.conf | wc -l)"
+
+# lamplighter-report: changelog statistics (two MDTs, one index apart) and
+# removed entries, which a Lustre build lists (its keys are FIDs)
+sql "$db" <<'SQL'
+REPLACE INTO VARS VALUES
+  ('CL_LastRead_MDT0000','1234567:1795990000.123456:1795990001.654321'),
+  ('CL_LastPushed_MDT0000','1234560:1795989000.5:1795989001.7'),
+  ('CL_LastCommit_MDT0000','1234500:1795988000.000001:1795988001.999999'),
+  ('CL_LastCleared_MDT0000','1234000:1795980000.0:1795980001.0'),
+  ('CL_DiffInt_MDT0000','60'),
+  ('CL_Count_MDT0000_CREAT','150000'),('CL_Diff_MDT0000_CREAT','120'),
+  ('CL_Count_MDT0000_UNLNK','90000'),('CL_Diff_MDT0000_UNLNK','0'),
+  ('CL_Count_MDT0000_CLOSE','abc'),
+  ('CL_LastRead_MDT0002','77:1795000000.0:1795000000.0'),
+  ('CL_Count_MDT0002_MKDIR','5');
+INSERT INTO SOFT_RM (id,fullpath,uid,gid,size,blocks,last_access,last_mod,last_mdchange,type,mode,nlink,rm_time) VALUES
+  ('0x200000400:0xffff01:0x0','/data/home/alice/gone1.dat','alice','proj-astro',1234,8,1795000000,1795000000,1795000000,'file',420,1,1795500000),
+  ('0x200000400:0xffff02:0x0','/data/scratch/gone2','bob','proj-astro',0,0,1795100000,1795100000,1795100000,'dir',493,2,1795400000);
+SQL

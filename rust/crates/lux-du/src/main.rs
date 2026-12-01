@@ -191,10 +191,10 @@ const DISP_MASK: u32 = mask(ATTR_INDEX_TYPE) | mask(ATTR_INDEX_BLOCKS) | mask(AT
 
 fn dir_info() -> [Field; 4] {
     [
-        Field { attr: ATTR_INDEX_TYPE, kind: ReportType::GroupBy, sort: Sort::None },
-        Field { attr: 0, kind: ReportType::Count, sort: Sort::None },
-        Field { attr: ATTR_INDEX_BLOCKS, kind: ReportType::Sum, sort: Sort::None },
-        Field { attr: ATTR_INDEX_SIZE, kind: ReportType::Sum, sort: Sort::None },
+        Field::new(ATTR_INDEX_TYPE, ReportType::GroupBy, Sort::None),
+        Field::new(0, ReportType::Count, Sort::None),
+        Field::new(ATTR_INDEX_BLOCKS, ReportType::Sum, Sort::None),
+        Field::new(ATTR_INDEX_SIZE, ReportType::Sum, Sort::None),
     ]
 }
 

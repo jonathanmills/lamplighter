@@ -514,6 +514,8 @@ pub enum FTable {
     Acct,
     StripeInfo,
     StripeItems,
+    /// SOFT_RM: fullpath is a real column there
+    Softrm,
     /// T_NONE: every table, each field prefixed with its own
     None,
 }
@@ -540,6 +542,7 @@ impl FTable {
             FTable::Acct => ACCT_TABLE,
             FTable::StripeInfo => STRIPE_INFO_TABLE,
             FTable::StripeItems => STRIPE_ITEMS_TABLE,
+            FTable::Softrm => SOFT_RM_TABLE,
             FTable::None => "",
         }
     }
@@ -552,6 +555,7 @@ impl FTable {
             FTable::Dnames => s.match_table(Table::Dnames, i),
             FTable::Acct => s.match_table(Table::Acct, i),
             FTable::StripeInfo | FTable::StripeItems => false,
+            FTable::Softrm => s.match_table(Table::Softrm, i),
             FTable::None => !is_stripe_field(i),
         }
     }
@@ -602,6 +606,28 @@ fn attr2filter_field(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, p
     }
 }
 
+/// relative_path + fullpath_attr2db
+fn fullpath_attr2db(s: &Schema, conn: &Conn, path: &[u8]) -> Option<Vec<u8>> {
+    let root = &s.fs_path;
+    let rel: &[u8] = if path == root.as_slice() {
+        b""
+    } else {
+        let mut r = root.clone();
+        if r.len() > 1 && r.last() != Some(&b'/') {
+            r.push(b'/');
+        }
+        if !path.starts_with(&r) {
+            // (the root with its final slash)
+            logs::display(&conn.log, LVL_MAJOR, "RelPath", &cat!(b"ERROR: file path '", path,
+                b"' is not under filesystem root '", r, b"'"));
+            logs::display(&conn.log, LVL_MAJOR, LISTMGR_TAG, &cat!(b"fullpath ", path, b" is not under FS root ", root));
+            return None;
+        }
+        &path[r.len()..]
+    };
+    Some(cat!(crate::attrset::id2pk(&s.root_id), b"/", rel))
+}
+
 /// The end of a condition: "x IS NULL" alternatives and parentheses
 fn suffix(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, prefix: bool, flags: u32) {
     if flags & FILTER_FLAG_NOT != 0 {
@@ -627,9 +653,16 @@ fn suffix(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, prefix: bool
 
 /// attr2filter_field (standard fields)
 fn field_ref(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, prefix: bool) {
-    if is_funcattr(index) {
-        // fullpath (one_path()): with lux-find (stage 3)
-        panic!("filter on a function attribute");
+    if is_funcattr(index) && table != FTable::Softrm {
+        // print_func_call: fullpath is this_path(parent_id, name)
+        let p = if prefix {
+            let t = if table == FTable::None { field2table(index) } else { table };
+            format!("{}.", t.name())
+        } else {
+            String::new()
+        };
+        out.extend_from_slice(format!("{THIS_PATH_FUNC}({p}parent_id,{p}name)").as_bytes());
+        return;
     }
     if prefix {
         let t = if table == FTable::None { field2table(index) } else { table };
@@ -757,6 +790,12 @@ pub fn filter2str(s: &Schema, conn: &Conn, out: &mut Vec<u8>, f: &mut Filter, ta
                         m.truncate(1023);
                         print_value(conn, out, field_type(s, index), &FValue::Str(Some(m)), numbers);
                     }
+                    // fullpath_attr2db: "<root pk>/<relative path>", or FALSE
+                    // when the path is not under the filesystem root
+                    FValue::Str(Some(v)) if index == ATTR_INDEX_FULLPATH && table != FTable::Softrm => match fullpath_attr2db(s, conn, v) {
+                        Some(rel) => print_value(conn, out, DbType::Text, &FValue::Str(Some(rel)), numbers),
+                        None => out.extend_from_slice(b"FALSE"),
+                    },
                     v => print_value(conn, out, field_type(s, index), v, numbers),
                 }
             }

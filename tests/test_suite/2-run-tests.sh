@@ -85,12 +85,14 @@ else
 fi
 
 RH="$VALGRIND $RBH_SBINDIR/lamplighter $RBH_OPT"
-REPORT="$VALGRIND $RBH_SBINDIR/lamplighter-report $RBH_OPT"
-# lux-find and lux-du are built by cargo (rust/target) in the source tree
+# lamplighter-report, lux-find and lux-du are built by cargo (rust/target) in
+# the source tree
 if [ -d "../../src/robinhood" ]; then
+    REPORT="$VALGRIND ../../rust/target/release/lamplighter-report $RBH_OPT"
     FIND="$VALGRIND ../../rust/target/release/lux-find"
     DU="$VALGRIND ../../rust/target/release/lux-du"
 else
+    REPORT="$VALGRIND $RBH_SBINDIR/lamplighter-report $RBH_OPT"
     FIND="$VALGRIND $RBH_BINDIR/lux-find"
     DU="$VALGRIND $RBH_BINDIR/lux-du"
 fi
