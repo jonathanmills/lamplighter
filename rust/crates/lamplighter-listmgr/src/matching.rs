@@ -181,8 +181,40 @@ fn eval(ctx: &MatchCtx, id: &EntryId, a: &AttrSet, t: &Triplet) -> Match {
             let rc = list.split(|&c| c == b'+').filter(|c| !c.is_empty()).any(|c| test_regexp(pat, c, 0));
             b2m(if eq_like { rc } else { !rc })
         }
-        // rm_time, Lustre criteria, status manager attributes and xattrs
-        // are not evaluated by the read-only tools
+        Crit::Projid if cfg!(feature = "lustre") => {
+            if !a.has(ATTR_INDEX_PROJID) {
+                return missing(ctx, id, "projid");
+            }
+            b2m(int_compare(ctx.log, a.projid as i32, t.op, int_of(&t.val) as i32))
+        }
+        Crit::Pool if cfg!(feature = "lustre") => {
+            // objects other than files and directories have no stripe
+            // information (never match)
+            if a.has(ATTR_INDEX_TYPE) && a.type_ != b"dir" && a.type_ != b"file" {
+                return Match::NoMatch;
+            }
+            if !a.has(ATTR_INDEX_STRIPE_INFO) {
+                return missing(ctx, id, "stripe_info");
+            }
+            let rc = test_regexp(str_of(&t.val), &a.stripe_info.pool_name, t.flags);
+            b2m(if eq_like { rc } else { !rc })
+        }
+        Crit::Ost if cfg!(feature = "lustre") => {
+            if a.has(ATTR_INDEX_TYPE) && a.type_ != b"file" {
+                return Match::NoMatch;
+            }
+            if !a.has(ATTR_INDEX_STRIPE_ITEMS) {
+                return missing(ctx, id, "stripe_items");
+            }
+            let found = a.stripe_items.iter().any(|s| s.ost_idx as i64 == int_of(&t.val) as u32 as i64);
+            match t.op {
+                Comp::Diff => b2m(!found),
+                Comp::Equal => b2m(found),
+                _ => Match::Err,
+            }
+        }
+        // rm_time, status manager attributes and xattrs are not evaluated
+        // by the read-only tools
         _ => Match::Err,
     }
 }

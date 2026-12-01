@@ -1,0 +1,496 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# The Lustre flavour of the side-by-side tests (doc/RUST-PLAN.md): the
+# Lustre builds of the C reference and of the Rust tools, on the Lustre
+# test database (setup_lustre.sh), with c/fakelustre.so standing in for a
+# mounted Lustre (the mount table, path and FID resolution: both sides
+# get the same answers). Run by run.sh --lustre.
+
+[[case]]
+name = "lux-find (Lustre): the whole filesystem"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -nobulk"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-nobulk"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-nobulk"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ls"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ls"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ls"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -lsost"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-lsost"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-lsost"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -lsost -type f"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-lsost", "-type", "f"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-lsost", "-type", "f"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -lsost -lsclass -lsstatus /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-lsost", "-lsclass", "-lsstatus", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-lsost", "-lsclass", "-lsstatus", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost 3"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "3"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "3"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost 3 -pool flash -ls"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "3", "-pool", "flash", "-ls"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "3", "-pool", "flash", "-ls"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost 3,5-7 -ls /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "3,5-7", "-ls", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "3,5-7", "-ls", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost 0-15 -type f /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "0-15", "-type", "f", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "0-15", "-type", "f", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost 15 -nobulk /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "15", "-nobulk", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "15", "-nobulk", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost x"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "x"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "x"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost 9-2"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "9-2"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "9-2"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost ''"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", ""]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", ""]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -not -ost 1"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-not", "-ost", "1"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-not", "-ost", "1"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ost 1 -ost 2"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "1", "-ost", "2"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ost", "1", "-ost", "2"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -pool flash"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-pool", "flash"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-pool", "flash"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -pool 'arch*' -lsost"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-pool", "arch*", "-lsost"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-pool", "arch*", "-lsost"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -not -pool flash -lsost /data/projects"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-not", "-pool", "flash", "-lsost", "/data/projects"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-not", "-pool", "flash", "-lsost", "/data/projects"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -pool '' -ls /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-pool", "", "-ls", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-pool", "", "-ls", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -projid 2000"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-projid", "2000"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-projid", "2000"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -not -projid 0 -lsost /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-not", "-projid", "0", "-lsost", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-not", "-projid", "0", "-lsost", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -projid abc"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-projid", "abc"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-projid", "abc"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -projid 3000 -user alice -ls"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-projid", "3000", "-user", "alice", "-ls"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-projid", "3000", "-user", "alice", "-ls"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -printf '%p|%RP|%Ro|%Rp|%Rf\\n' /data/home"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-printf", "%p|%RP|%Ro|%Rp|%Rf\\n", "/data/home"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-printf", "%p|%RP|%Ro|%Rp|%Rf\\n", "/data/home"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -printf '%-30Ro|%5RP|%Rp\\n' -type f"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-printf", "%-30Ro|%5RP|%Rp\\n", "-type", "f"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-printf", "%-30Ro|%5RP|%Rp\\n", "-type", "f"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -printf '%Rf %p\\n' -type d"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-printf", "%Rf %p\\n", "-type", "d"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-printf", "%Rf %p\\n", "-type", "d"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -exec 'echo {fid} {parent_fid} {ost_pool} {fsname}' /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-exec", "echo {{fid}} {{parent_fid}} {{ost_pool}} {{fsname}}", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-exec", "echo {{fid}} {{parent_fid}} {{ost_pool}} {{fsname}}", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -name '*.dat' -ost 4 -size +1M"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-name", "*.dat", "-ost", "4", "-size", "+1M"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-name", "*.dat", "-ost", "4", "-size", "+1M"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -d FULL /data/home/alice"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "FULL", "/data/home/alice"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "FULL", "/data/home/alice"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -d DEBUG -ost 2,3 -pool flash"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "DEBUG", "-ost", "2,3", "-pool", "flash"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "DEBUG", "-ost", "2,3", "-pool", "flash"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) /data/home/alice /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/data/home/alice", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/data/home/alice", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) /data/home/"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/data/home/"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/data/home/"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) 0x200000400:0x1:0x0"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x1:0x0"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x1:0x0"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -nobulk 0x200000400:0x1:0x0"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-nobulk", "0x200000400:0x1:0x0"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-nobulk", "0x200000400:0x1:0x0"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) 0x200000400:0x3f0:0x0"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x3f0:0x0"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x3f0:0x0"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -ls 0x200000400:0x5dd3:0x0"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ls", "0x200000400:0x5dd3:0x0"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-ls", "0x200000400:0x5dd3:0x0"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) 0x200000400:0x99999:0x0"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x99999:0x0"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x99999:0x0"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -d VERB 0x200000400:0x77777:0x0"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "VERB", "0x200000400:0x77777:0x0"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "VERB", "0x200000400:0x77777:0x0"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) 0x200000400:0x5dd3:0x0 /data/scratch"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x5dd3:0x0", "/data/scratch"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x5dd3:0x0", "/data/scratch"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) /nonexistent"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/nonexistent"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/nonexistent"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -h"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-h"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-h"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre) -V"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-V"]
+candidate = ["{rust}/lux-find", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-V"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre): the whole filesystem"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) -d"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) /data/home"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) -s -H /data/home /data/scratch"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "-H", "/data/home", "/data/scratch"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "-H", "/data/home", "/data/scratch"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) 0x200000400:0x5dd3:0x0"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x5dd3:0x0"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x5dd3:0x0"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) -d 0x200000400:0x1:0x0"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "0x200000400:0x1:0x0"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "0x200000400:0x1:0x0"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) 0x200000400:0x99999:0x0"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x99999:0x0"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "0x200000400:0x99999:0x0"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) -u alice -t f /data/home"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-u", "alice", "-t", "f", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-u", "alice", "-t", "f", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-du (Lustre) -V"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-V"]
+candidate = ["{rust}/lux-du", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-V"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+
+[[case]]
+name = "lux-find (Lustre): stripe table schema cases"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{file}", "-lsost"]
+candidate = ["{rust}/lux-find", "-f", "{file}", "-lsost"]
+argv0 = "lux-find"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+files = ["/build/difftest-env/lustre/schema-*.conf"]
+
+[[case]]
+name = "lux-du (Lustre): stripe table schema cases"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{file}"]
+candidate = ["{rust}/lux-du", "-f", "{file}"]
+argv0 = "lux-du"
+stderr = true
+sql = true
+env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
+files = ["/build/difftest-env/lustre/schema-*.conf"]

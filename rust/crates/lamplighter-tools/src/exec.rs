@@ -93,10 +93,10 @@ fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
         return attr(ATTR_INDEX_FULLPATH);
     }
     if eq_nocase(name, b"fid") {
-        return Lookup::Value(ctx.id.to_str().into_bytes());
+        return Lookup::Value(ctx.id.nobrace().into_bytes());
     }
     if eq_nocase(name, b"parent_fid") {
-        return Lookup::Value(ctx.attrs.parent_id.to_str().into_bytes());
+        return Lookup::Value(ctx.attrs.parent_id.nobrace().into_bytes());
     }
     if eq_nocase(name, b"ost_pool") {
         return attr(ATTR_INDEX_STRIPE_INFO);

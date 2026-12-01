@@ -156,3 +156,6 @@ mod tests {
         assert!(parse("General { x = 1; }\n# last line\n").is_ok());
     }
 }
+
+/// _LUSTRE_HSM: the build has the Lustre/HSM status manager (lhsm)
+pub const LUSTRE_HSM: bool = cfg!(feature = "lhsm");

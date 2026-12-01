@@ -194,7 +194,7 @@ pub fn check_last_fs(cfg: &LmgrConfig, g: &GlobalConfig, fs: &FsInfo, log: &LogS
         }
     };
     if fs.fs_key != 0 {
-        let str_id = fs.root_id.to_str();
+        let str_id = fs.root_id.nobrace();
         rc = match lmgr.get_var("RootId") {
             Ok(v) => {
                 if v != str_id.as_bytes() {

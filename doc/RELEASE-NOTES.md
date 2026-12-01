@@ -11,11 +11,13 @@ rewrites: the same options, output, messages and exit codes as the C
 same database, down to the SQL they send. They ship in both packages, in
 place of the C binaries.
 
-- **Lustre:** the Lustre-specific parts (FID arguments; the `STRIPE_INFO`
-  and `STRIPE_ITEMS` schema checks; `lux-find -ost`, `-pool`, `-projid`,
-  `-lsost`, `%Ro`, `%Rp`) are not yet in the Rust tools. They have been
-  tested only on POSIX filesystems; testing on Lustre comes with a Lustre
-  test system.
+- **Lustre:** the Lustre parts are in the Rust tools too: FID arguments,
+  the `STRIPE_INFO` and `STRIPE_ITEMS` schema checks, `lux-find -ost`,
+  `-pool`, `-projid`, `-lsost`, `%Ro` and `%Rp`. They are proven against
+  the C Lustre build (Lustre 2.17 client libraries), but with a stand-in
+  for a mounted Lustre: the calls that need one (the mount table, FIDs
+  from paths, paths from FIDs) get the same made-up answers on both sides.
+  They have not yet run on a real Lustre filesystem.
 - **`lux-find -printf` time directives without braces now work.**
   `%TY`, `%Tc`, `%AT` and the like printed garbage in the C `lux-find`
   (an uninitialized pointer); they now print the time as documented.

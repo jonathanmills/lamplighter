@@ -19,7 +19,12 @@ RUN dnf -y install epel-release dnf-plugins-core \
         openldap-clients jq rsync procps-ng which file diffutils git \
         rpm-build systemd systemd-rpm-macros \
         rust-toolset cargo \
+        libnl3-devel libyaml-devel keyutils-libs-devel libmount-devel \
+        json-c-devel kernel-headers libuuid-devel \
  && dnf clean all
+
+# (the second-to-last line: what Lustre's user-space build needs, for the
+# Lustre flavour of the Rust side-by-side tests, rust/difftest/build_lustre.sh)
 
 # The workbench trusts the dev test CA (mounted at /certs at runtime).
 COPY entrypoint.sh /usr/local/bin/lamplighter-dev-entrypoint

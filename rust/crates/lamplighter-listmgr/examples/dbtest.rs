@@ -61,7 +61,7 @@ fn main() {
                     }
                     Err(rc) => rc,
                 };
-                let _ = writeln!(out, "initfs rc={rc} fs_key={:X} root={}", fs.fs_key, fs.root_id.to_str());
+                let _ = writeln!(out, "initfs rc={rc} fs_key={:X} root={}", fs.fs_key, fs.root_id.nobrace());
                 continue;
             }
             b"@lmgrinit" => {

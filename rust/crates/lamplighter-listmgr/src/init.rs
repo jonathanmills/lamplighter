@@ -215,6 +215,65 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// check_table_stripe_info (Lustre builds)
+    fn check_stripe_info(&mut self, conn: &mut Conn) -> i32 {
+        let cols = match self.list(conn, STRIPE_INFO_TABLE) {
+            Ok(c) => c,
+            Err(DB_NOT_EXISTS) => return DB_NOT_EXISTS,
+            Err(rc) => {
+                self.schema_error(conn);
+                return rc;
+            }
+        };
+        let t = STRIPE_INFO_TABLE;
+        let mut idx = 0;
+        if !self.check_name_next(conn, "id", &mut idx, t, &cols) {
+            return DB_BAD_SCHEMA;
+        }
+        // check_field_name_type("validator", "INT"): a type of 2.5.3 and
+        // older is converted by the daemon, refused by the reports
+        if !self.check_name(conn, "validator", idx, t, &cols) {
+            return DB_BAD_SCHEMA;
+        }
+        if !type_matches(&cols[idx].1, "INT") {
+            log(conn, LVL_CRIT, format!("Incompatible DB type for {t}.validator").as_bytes());
+            return DB_BAD_SCHEMA;
+        }
+        idx += 1;
+        for name in ["stripe_count", "stripe_size", "pool_name"] {
+            if !self.check_name_next(conn, name, &mut idx, t, &cols) {
+                return DB_BAD_SCHEMA;
+            }
+        }
+        if self.has_extra(conn, idx, t, &cols, true) {
+            return DB_BAD_SCHEMA;
+        }
+        DB_SUCCESS
+    }
+
+    /// check_table_stripe_items (Lustre builds)
+    fn check_stripe_items(&mut self, conn: &mut Conn) -> i32 {
+        let cols = match self.list(conn, STRIPE_ITEMS_TABLE) {
+            Ok(c) => c,
+            Err(DB_NOT_EXISTS) => return DB_NOT_EXISTS,
+            Err(rc) => {
+                self.schema_error(conn);
+                return rc;
+            }
+        };
+        let t = STRIPE_ITEMS_TABLE;
+        let mut idx = 0;
+        for name in ["id", "stripe_index", "ostidx", "details"] {
+            if !self.check_name_next(conn, name, &mut idx, t, &cols) {
+                return DB_BAD_SCHEMA;
+            }
+        }
+        if self.has_extra(conn, idx, t, &cols, true) {
+            return DB_BAD_SCHEMA;
+        }
+        DB_SUCCESS
+    }
+
     fn check_main(&mut self, conn: &mut Conn) -> i32 {
         let mut cols = match self.list(conn, MAIN_TABLE) {
             Ok(c) => c,
@@ -427,12 +486,13 @@ pub fn init_report_only(cfg: &LmgrConfig, schema: &mut Schema, log_state: &LogSt
     let create_all_functions = check_functions_version(&mut conn) != DB_SUCCESS;
     let mut ck = Checker { s: schema, no_display: false };
     // o_list[], triggers excluded (report-only)
-    let objects: &[(&str, &str)] = &[("table", VAR_TABLE), ("table", MAIN_TABLE), ("table", DNAMES_TABLE),
-        ("table", ANNEX_TABLE), ("function", SZRANGE_FUNC), ("table", ACCT_TABLE), ("table", SOFT_RM_TABLE),
-        ("function", ONE_PATH_FUNC), ("function", THIS_PATH_FUNC)];
-    // Lustre builds also check STRIPE_INFO and STRIPE_ITEMS, before
-    // SOFT_RM: those checks come with the Lustre build of the Rust tools
-    for &(kind, name) in objects {
+    let mut objects: Vec<(&str, &str)> = vec![("table", VAR_TABLE), ("table", MAIN_TABLE), ("table", DNAMES_TABLE),
+        ("table", ANNEX_TABLE), ("function", SZRANGE_FUNC), ("table", ACCT_TABLE)];
+    if cfg!(feature = "lustre") {
+        objects.extend([("table", STRIPE_INFO_TABLE), ("table", STRIPE_ITEMS_TABLE)]);
+    }
+    objects.extend([("table", SOFT_RM_TABLE), ("function", ONE_PATH_FUNC), ("function", THIS_PATH_FUNC)]);
+    for (kind, name) in objects {
         let rc = if kind == "function" && create_all_functions {
             DB_NOT_EXISTS
         } else {
@@ -443,6 +503,8 @@ pub fn init_report_only(cfg: &LmgrConfig, schema: &mut Schema, log_state: &LogSt
                 ANNEX_TABLE => ck.check_annex(&mut conn),
                 ACCT_TABLE => ck.check_acct(&mut conn),
                 SOFT_RM_TABLE => ck.check_softrm(&mut conn),
+                STRIPE_INFO_TABLE => ck.check_stripe_info(&mut conn),
+                STRIPE_ITEMS_TABLE => ck.check_stripe_items(&mut conn),
                 f => check_function(&mut conn, f),
             }
         };

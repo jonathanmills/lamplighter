@@ -7,6 +7,8 @@
 #   2. build the Rust workspace's binaries and examples with the reference's
 #      build information (version, release, the same fixed build date)
 #   3. compare reference and candidate for every case in cases/*.toml
+#   4. the same for the Lustre builds, cases-lustre/*.toml (build_lustre.sh,
+#      setup_lustre.sh, c/fakelustre.c)
 # Expects the current engine built in /build/lamplighter (devenv.sh build).
 
 set -euo pipefail
@@ -93,3 +95,42 @@ python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release
     --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr,policies,smi \
     --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
     "$here/config-cases/defs/*.conf" "$here/config-cases/policies/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
+
+# The Lustre flavour (cases-lustre/): the Lustre builds of the reference and
+# of the Rust tools, on the Lustre test database, with c/fakelustre.so
+# standing in for a mounted Lustre. LUSTRE_TESTS=no skips it.
+if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
+    bash "$here/build_lustre.sh"
+    bash "$here/build_reference.sh" "$tag" lustre
+    lref=/build/reference/$tag-lustre
+    L=/build/lustre/root/usr
+    lr=$lref/src
+    mkdir -p /build/difftest-c-lustre
+    gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$L/include" -I"$lr/include" \
+        -I"$lr/list_mgr" -I"$lr/cfg_parsing" $(pkg-config --cflags glib-2.0) \
+        -o /build/difftest-c-lustre/dbtest "$here/c/dbtest.c" \
+        -Wl,--start-group "$lr/cfg_parsing/.libs/librbhcfg.a" "$lr/fs_scan/.libs/libfsscan.a" \
+        "$lr/entry_processor/.libs/libentryproc.a" "$lr/policies/.libs/libpolicies.a" \
+        "$lr/chglog_reader/.libs/libchglog_rd.a" \
+        "$lr/robinhood/.libs/librbhhelpers.a" "$lr/list_mgr/.libs/liblistmgr.a" "$lr/common/.libs/libcommontools.a" \
+        "$lr/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+        $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -L"$L/lib64" -Wl,-rpath,"$L/lib64" -llustreapi \
+        -lmariadb -lz -lpthread -ldl -lm -ljemalloc
+    gcc -O1 -Wall -shared -fPIC -o /build/difftest-c-lustre/fakelustre.so "$here/c/fakelustre.c" -ldl
+    bash "$here/setup_lustre.sh" "$lref" /build/difftest-c-lustre/dbtest
+
+    # the features configure gives a Lustre build (with Lustre/HSM)
+    features=""
+    for crate in lamplighter-common lamplighter-config lamplighter-listmgr lamplighter-tools; do
+        features="$features $crate/lustre $crate/fid $crate/changelogs"
+    done
+    features="$features lamplighter-config/lhsm"
+    echo "building the Rust candidates, Lustre build"
+    (cd "$cur/rust" && \
+     LAMPLIGHTER_VERSION="$version" LAMPLIGHTER_RELEASE="$release" \
+     LAMPLIGHTER_BUILD_DATE="$(date --utc --date "@$SOURCE_DATE_EPOCH" '+%F %T')" \
+     LAMPLIGHTER_LUSTRE_VERSION="$(sed -n 's/^LVERSION = //p' "$lref/Makefile")" CARGO_TARGET_DIR="$target-lustre" \
+     RUSTFLAGS="-L $L/lib64 -C link-arg=-Wl,-rpath,$L/lib64" \
+     cargo build -q --release --locked --workspace --bins --examples --features "$features")
+    python3.12 "$here/difftest.py" --ref "$lref" --cur "$cur" --rust "$target-lustre/release" "$here"/cases-lustre/*.toml
+fi

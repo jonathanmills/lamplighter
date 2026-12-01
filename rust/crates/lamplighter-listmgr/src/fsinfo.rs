@@ -14,17 +14,73 @@ use lamplighter_config::cat;
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_MAJOR};
 use lamplighter_config::modules::{GlobalConfig, FSKEY_DEVID, FSKEY_FSID, FSKEY_FSNAME};
 
-/// entry_id_t (POSIX builds)
+/// entry_id_t (POSIX builds: the filesystem key and the inode number)
+#[cfg(not(feature = "fid"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EntryId {
     pub fs_key: u64,
     pub inode: u64,
 }
 
+/// entry_id_t (builds that address entries by FID: struct lu_fid)
+#[cfg(feature = "fid")]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntryId {
+    pub seq: u64,
+    pub oid: u32,
+    pub ver: u32,
+}
+
+/// printf's "%#llx": "0x" and the hexadecimal digits, but "0" for zero
+#[cfg(feature = "fid")]
+fn alt_hex(v: u64) -> String {
+    if v == 0 { "0".to_string() } else { format!("{v:#x}") }
+}
+
 impl EntryId {
-    /// DFID_NOBRACE: "%"PRIX64"/%lu"
+    /// DFID: "%"PRIX64"/%lu" (POSIX), "[%#llx:0x%x:0x%x]" (FID)
     pub fn to_str(&self) -> String {
-        format!("{:X}/{}", self.fs_key, self.inode)
+        #[cfg(not(feature = "fid"))]
+        return format!("{:X}/{}", self.fs_key, self.inode);
+        #[cfg(feature = "fid")]
+        return format!("[{}]", self.nobrace());
+    }
+
+    /// DFID_NOBRACE: as DFID (POSIX), "%#llx:0x%x:0x%x" (FID)
+    pub fn nobrace(&self) -> String {
+        #[cfg(not(feature = "fid"))]
+        return self.to_str();
+        #[cfg(feature = "fid")]
+        return format!("{}:0x{:x}:0x{:x}", alt_hex(self.seq), self.oid, self.ver);
+    }
+}
+
+impl EntryId {
+    /// sscanf(s, SFID, RFID(id)) == FID_SCAN_CNT: "0X<hex>/<dec>" (POSIX),
+    /// "0x<hex>:0x<hex>:0x<hex>" (FID)
+    pub fn scan_sfid(s: &[u8]) -> Option<EntryId> {
+        let c = CString::new(lamplighter_config::cstr(s)).ok()?;
+        #[cfg(not(feature = "fid"))]
+        {
+            let (mut k, mut i): (u64, u64) = (0, 0);
+            // SAFETY: the format matches the two arguments.
+            let n = unsafe {
+                libc::sscanf(c.as_ptr(), b"0X%lX/%lu\0".as_ptr() as *const libc::c_char, &mut k as *mut u64,
+                             &mut i as *mut u64)
+            };
+            (n == 2).then_some(EntryId { fs_key: k, inode: i })
+        }
+        #[cfg(feature = "fid")]
+        {
+            let mut id = EntryId::default();
+            // SAFETY: the format matches the three arguments.
+            let n = unsafe {
+                libc::sscanf(c.as_ptr(), b"0x%llx:0x%x:0x%x\0".as_ptr() as *const libc::c_char, &mut id.seq as *mut u64,
+                             &mut id.oid as *mut u32, &mut id.ver as *mut u32)
+            };
+            (n == 3).then_some(id)
+        }
     }
 }
 
@@ -86,15 +142,15 @@ fn lstat(path: &[u8]) -> Result<libc::stat, i32> {
 }
 
 impl FsInfo {
-    /// path2id (POSIX: fs_key and the inode number from lstat)
+    /// path2id (POSIX: fs_key and the inode number from lstat; FID builds:
+    /// llapi_path2fid)
     pub fn path2id(&self, log: &LogState, path: &[u8]) -> Result<EntryId, i32> {
-        if cfg!(feature = "fid") {
-            // Lustre FIDs (llapi_path2fid) come with the Lustre build of the
-            // Rust tools; this build cannot address entries by FID
-            logs::display(log, LVL_CRIT, "path2id", &cat!(b"ERROR: cannot get the FID of '", path,
-                b"': not supported by this build"));
-            return Err(-libc::ENOTSUP);
+        #[cfg(feature = "fid")]
+        {
+            let _ = self;
+            crate::lustre::path2fid(log, path)
         }
+        #[cfg(not(feature = "fid"))]
         match lstat(path) {
             Ok(st) => Ok(EntryId { fs_key: self.fs_key, inode: st.st_ino as u64 }),
             Err(rc) => {
@@ -104,11 +160,32 @@ impl FsInfo {
         }
     }
 
+    /// Lustre_GetFullPath: the path of a FID, with its result code; None
+    /// in builds that do not address entries by FID
+    pub fn fid2path(&self, log: &LogState, id: &EntryId) -> Option<(i32, Vec<u8>)> {
+        #[cfg(feature = "fid")]
+        return Some(crate::lustre::full_path(log, &self.mount_point, id));
+        #[cfg(not(feature = "fid"))]
+        {
+            let _ = (log, id);
+            None
+        }
+    }
+
     /// set_fs_info: mount point, name, device, key and root id
     fn set(&mut self, log: &LogState, g: &GlobalConfig, name: &[u8], mountp: &[u8], dev: u64, fsid: libc::fsid_t)
         -> Result<(), i32> {
         if self.mount_point.is_empty() {
             self.mount_point = mountp.to_vec();
+            // _set_mount_point: the FIDs of the special directories
+            #[cfg(feature = "fid")]
+            for dir in [cat!(mountp, b"/.lustre"), cat!(mountp, b"/.lustre/fid/")] {
+                if let Err(rc) = self.path2id(log, &dir) {
+                    logs::display(log, LVL_MAJOR, "_set_mount_point", &cat!(b"Error: failed to get FID for special directory <",
+                        dir, b">: ", strerror(rc.abs()), b"."));
+                    return Err(rc);
+                }
+            }
         }
         self.fsname = name.to_vec();
         self.dev_id = dev;
@@ -149,6 +226,10 @@ impl FsInfo {
     /// configured type, and save its identity.
     pub fn init(log: &LogState, g: &GlobalConfig) -> Result<FsInfo, i32> {
         let mut fs = FsInfo::default();
+        #[cfg(feature = "lustre")]
+        if g.fs_type == b"lustre" {
+            crate::lustre::init(log);
+        }
         if let Err(rc) = fs.check_fs_info(log, g) {
             logs::display(log, LVL_CRIT, "InitFS", format!("Error {rc} checking Filesystem").as_bytes());
             return Err(rc);

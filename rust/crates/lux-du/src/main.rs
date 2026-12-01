@@ -286,8 +286,18 @@ impl Du<'_> {
             if !self.opts.sum {
                 st = [Stat::default(); TYPE_COUNT];
             }
+            // a FID's path (Lustre_GetFullPath), in builds that address
+            // entries by FID
+            let mut fid_path = None;
             let (id, is_id, rc) = match scan_sfid(arg) {
-                Some(id) => (id, true, 0),
+                Some(id) => match self.fs.fid2path(&self.log, &id) {
+                    Some((0, p)) => {
+                        fid_path = Some(p);
+                        (id, true, 0)
+                    }
+                    Some((e, _)) => (id, true, e),
+                    None => (id, true, 0),
+                },
                 None => match self.path2id(arg) {
                     Ok(id) => (id, false, 0),
                     Err(rc) => (EntryId::default(), false, rc),
@@ -297,7 +307,7 @@ impl Du<'_> {
                 self.display(LVL_MAJOR, &cat!(b"Invalid parameter: ", arg, b": ", strerror(-rc)));
                 return rc;
             }
-            let fullname = if is_id { None } else { Some(arg.clone()) };
+            let fullname = if is_id { fid_path } else { Some(arg.clone()) };
             ids.push(Wagon { id, fullname: fullname.clone().unwrap_or_default() });
             names.push(fullname.clone());
             if id == root_id {
