@@ -15,6 +15,8 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # /build/scantree/<tree>, built by `prepare`
                            # (without it, the shared, read-only /data)
     prepare = "mkdir -p a/b && echo x > a/f"    # shell, in the tree
+    replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; Ignore { ... }"]]
+                           # optional: changes to difftest.conf for the case
     [[case.step]]
     run = "rm a/f"         # optional: shell, in the tree, before the scan
     args = ["--scan", "--once"]    # the engine's arguments (-f added)
@@ -29,8 +31,8 @@ after a change updates their access time: the side that scans second
 would see a later one. So after `prepare` and after each `run`, their
 access times are set a day ahead of the real clock, which relatime does
 not touch (files are only stat'ed: they keep their times).
-Normalized: log prefixes, the database names, the scan durations, the
-timing columns of the pipeline statistics and the ms-per-entry variables,
+Normalized: log prefixes, the database names, the scan durations, where
+a line too long was cut (it depends on the prefix), the timing columns of the pipeline statistics and the ms-per-entry variables,
 which measure the machine, not the engine.
 
 Usage: scantest.py --ref DIR --cand CMD [--only NAME] scan-cases/*.toml
@@ -60,6 +62,9 @@ TMP_TABLE = re.compile(r"TMP_TABLE_\d+_\d+")
 DURATION = re.compile(r"Duration = [0-9.]+s")
 DECIMAL = re.compile(r"\d+\.\d+")
 MS_VARS = re.compile(r"^(LastScan(Avg|Cur)MsPerEntry)\t.*$", re.M)
+# a log line is cut at 2048 bytes with its prefix, whose length varies
+# (process and thread ids): the cut is compared at a fixed length
+TRUNCATED = re.compile(r"^(.{1900}).*(\.\.\. <Line truncated\. Original size=\d+>)$")
 
 
 def mysql(*args: str, db: str | None = None) -> str:
@@ -72,9 +77,14 @@ def mysql(*args: str, db: str | None = None) -> str:
     return p.stdout
 
 
-def conf_for(side: str, tree: Path | None) -> Path:
-    """difftest.conf, on this side's database (and tree)"""
+def conf_for(side: str, tree: Path | None, replace: list[list[str]]) -> Path:
+    """difftest.conf, on this side's database (and tree), with the case's
+    replacements"""
     text = (HERE / "difftest.conf").read_text()
+    for old, new in replace:
+        if old not in text:
+            raise SystemExit(f"replace: {old!r} is not in difftest.conf")
+        text = text.replace(old, new)
     text = text.replace("db = robinhood_difftest;", f"db = {DBS[side]};")
     if tree is not None:
         text = text.replace("fs_path = /data;", f"fs_path = {tree};\n    check_mounted = no;")
@@ -112,6 +122,7 @@ def normalize_log(text: str) -> list[str]:
     for line in text.splitlines():
         if line.startswith("STATS |"):
             line = DECIMAL.sub("<n>", line)
+        line = TRUNCATED.sub(r"\1\2", line)
         lines.append(line)
     return sorted(lines)
 
@@ -119,7 +130,7 @@ def normalize_log(text: str) -> list[str]:
 def freeze_atimes(tree: Path) -> None:
     import time
     ahead = int(time.time()) + 86400
-    subprocess.run(["find", ".", "(", "-type", "d", "-o", "-type", "l", ")", "-exec", "touch", "-h", "-a", "-d",
+    subprocess.run(["find", ".", "(", "-type", "d", "-o", "-type", "l", ")", "-execdir", "touch", "-h", "-a", "-d",
                     f"@{ahead}", "{}", "+"], cwd=tree, check=True)
 
 
@@ -152,7 +163,7 @@ def main() -> int:
                 tree.mkdir(parents=True)
                 subprocess.run(["bash", "-ec", case.get("prepare", "")], cwd=tree, check=True)
                 freeze_atimes(tree)
-            confs = {side: conf_for(side, tree) for side in DBS}
+            confs = {side: conf_for(side, tree, case.get("replace", [])) for side in DBS}
             for side in DBS:
                 fresh_db(a.ref, side, confs[side])
             for k, step in enumerate(case["step"]):

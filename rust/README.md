@@ -91,9 +91,10 @@ order of SQL statements vary: `scantest.py` runs the cases in
 `scan-cases/`, where the reference and the candidate scan the same tree in
 lockstep, each into its own database (`robinhood_scan_ref`,
 `robinhood_scan_cand`), and compares every table (rows sorted) and the
-logs (sorted) after each step, with the clock fixed. Only timing is
-normalized. A case can build a tree of its own in `/build/scantree` and
-change it between scans; `--cand ref` runs the reference against itself.
+logs (sorted) after each step, with the clock fixed. Only timing (and
+where an overlong log line is cut) is normalized. A case can build a tree
+of its own in `/build/scantree`, change it between scans, and change the
+configuration (`replace`); `--cand ref` runs the reference against itself.
 The candidate is the Rust engine (`crates/lamplighter-engine`), driven by
 its test-only example `lamplighter`, which nothing installs.
 

@@ -46,3 +46,66 @@ run = "rm d1/sub/y && touch newdir/z"
 args = ["--scan", "--once", "--no-gc"]
 [[case.step]]
 args = ["--scan", "--once"]
+
+[[case]]
+name = "ignore rules, fake mtimes, a path too long, no batches"
+tree = "options"
+prepare = """
+mkdir -p keep/sub skip/inner d1/x
+touch keep/a.tmp keep/b.dat keep/sub/c.tmp skip/c skip/inner/d d1/x/f
+touch -d @1000 keep/old
+touch -d @3000000000 keep/future
+long=$(printf 'n%.0s' $(seq 1 250))
+(mkdir deep && cd deep && for i in $(seq 1 17); do mkdir "$long" && cd "$long"; done && touch leaf)
+"""
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; Ignore { name == \"*.tmp\" } Ignore { tree == \"/build/scantree/options/skip\" }"],
+           ["nb_threads = 4;", "nb_threads = 4; detect_fake_mtime = yes; max_batch_size = 1;"]]
+# (no level above MAJOR: there, the C engine logs its threads, with counts
+# that vary between runs; threads are stage 5b.5)
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm keep/b.dat && touch keep/new.tmp keep/new.dat && mv d1/x d1/y"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "scan_only directories"
+tree = "scanonly"
+prepare = """
+mkdir -p d1/a d2/sub/b d2/other d3
+touch d1/a/f d2/sub/b/g d2/other/h d3/i top
+"""
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; scan_only = /build/scantree/scanonly/d1; scan_only = /build/scantree/scanonly/d2/sub;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm d1/a/f && touch d1/a/f2 d3/j"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "numeric owners, atime only, periodic fileclass updates"
+tree = "numbers"
+prepare = """
+mkdir -p a/b
+for i in 1 2 3; do head -c $((i * 700)) /dev/zero > a/f$i; done
+chown 12345:54321 a/f2 && touch -a -d @1500000000 a/f3
+ln -s f1 a/l
+"""
+replace = [["fs_type = tmpfs;", "fs_type = tmpfs; uid_gid_as_numbers = yes; last_access_only_atime = yes;"],
+           ["FS_Scan {", "db_update_params { fileclass_update = periodic(1h); md_update = always; }\nFS_Scan {"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "head -c 100000 /dev/zero > a/f1 && rm a/l && ln -s f2 a/l"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "no fileclass matching"
+tree = "noclass"
+prepare = "mkdir -p a && touch a/x a/y && head -c 5000 /dev/zero > a/z"
+replace = [["nb_threads = 4;", "nb_threads = 4; match_classes = no;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "touch a/w"
+args = ["--scan", "--once"]

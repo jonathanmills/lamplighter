@@ -159,7 +159,17 @@ Stage 5 is done in three steps:
   compatible operations (and, as C's id constraints do, applying a batch
   before an operation on an id it holds: a hard link's second name is
   then an update), the scan variables and the statistics. Identical to C
-  on the first scan of /data, a rescan, and six scans of a changing tree.
+  on the first scan of /data, a rescan, and six scans of a changing tree;
+  then on scans with other settings (a case can change the
+  configuration: `replace`): ignore rules, fake mtimes, a path longer
+  than PATH_MAX, batches of one, scan_only directories, numeric owners,
+  atime-only access times, periodic fileclass updates, and no fileclass
+  matching. Logs are compared at the default level: above it, the C
+  engine logs its threads (signal handler, statistics thread, how many
+  pipeline threads were still running at the flush), with counts that
+  vary between runs; they come with the threads (5b.5). A line longer
+  than C's 2048 bytes is cut where its prefix (process and thread ids)
+  makes it end, so cut lines are compared at a fixed length.
   Refused for now: status managers with scan-time code (modeguard; the
   Lustre ones) and completion_command.
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
