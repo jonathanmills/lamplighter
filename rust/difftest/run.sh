@@ -31,7 +31,7 @@ gcc -O1 -Wall -I"$ref/src/include" -I"$ref/src/cfg_parsing" $(pkg-config --cflag
 # (jemalloc too: the engine modules it dlopens need it loaded at start)
 r=$ref/src
 gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/include" -I"$r/list_mgr" \
-    -I"$r/cfg_parsing" -DPOLICY_LOADER_C="\"$r/policies/policy_loader.c\"" $(pkg-config --cflags glib-2.0) \
+    -I"$r/cfg_parsing" -I"$r/entry_processor" -DPOLICY_LOADER_C="\"$r/policies/policy_loader.c\"" $(pkg-config --cflags glib-2.0) \
     -o /build/difftest-c/cfgload "$here/c/cfgload.c" \
     -Wl,--start-group "$r/cfg_parsing/.libs/librbhcfg.a" "$r/fs_scan/.libs/libfsscan.a" \
     "$r/entry_processor/.libs/libentryproc.a" "$r/policies/.libs/libpolicies.a" \
@@ -97,6 +97,12 @@ python3.12 "$here/scantest.py" --ref "$ref" --cand "${SCAN_CANDIDATE:-ref}" "$he
     --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr \
     --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
     "$here/config-cases/modules/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
+
+# Stage 5b: the daemon's EntryProcessor and FS_Scan modules
+(cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
+    --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr,entryproc,fsscan \
+    --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
+    "$here/config-cases/scan/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
 
 # Stages 2a.3 and 2a.4: the policies and status managers modules, on the
 # test suite's configurations too (with the test suite's tmpfs policies)

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5b (doc/RUST-PLAN.md): the daemon's scanner and pipeline. The
+# scans themselves are compared by their result (scantest.py,
+# scan-cases/); here, their configuration: the EntryProcessor and FS_Scan
+# modules, as c/cfgload.c and the Rust cfgload print them.
+
+[[case]]
+name = "scan modules: edge cases"
+reference = ["{cload}", "global,log,updt,lmgr,entryproc,fsscan", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,entryproc,fsscan", "{file}"]
+stderr = true
+files = ["{here}/config-cases/scan/*.conf"]
+
+[[case]]
+name = "scan modules: test suite"
+reference = ["{cload}", "global,log,updt,lmgr,entryproc,fsscan", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,entryproc,fsscan", "{file}"]
+stderr = true
+files = ["{src}/tests/**/*.conf"]
+
+[[case]]
+name = "scan modules: templates and other configurations"
+reference = ["{cload}", "global,log,updt,lmgr,entryproc,fsscan", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,entryproc,fsscan", "{file}"]
+stderr = true
+files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{here}/config-cases/modules/*.conf",
+         "{src}/webui/devenv/engine/lamplighter.conf", "{here}/difftest.conf"]

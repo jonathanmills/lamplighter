@@ -143,6 +143,12 @@ Stage 5 is done in three steps:
   ms per entry, the statistics' timing columns), and the access times of
   directories and symlinks, which the first scan's reads update under
   `relatime` (the harness sets them a day ahead).
+  Steps: 5b.1 the harness (done); 5b.2 the configuration of the scanner
+  and the pipeline, the `FS_Scan` and `EntryProcessor` modules (done:
+  compared like stage 2a, on edge cases, the test suite and templates,
+  and by fuzzing); 5b.3 a test-only Rust engine: the walk and the
+  pipeline, one thread; 5b.4 the status managers' scan-time code; 5b.5
+  threads.
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 
@@ -297,6 +303,17 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **A variable is at most 511 bytes** (twice its length plus one must fit
   the 1024-byte escape buffer), and a stored value of 1024 bytes or more
   cannot be read back (`DB_BUFFER_TOO_SMALL`).
+
+## Stage 5b: undefined behaviour in the C code
+
+- **Commands in the configuration** (`completion_command`, and the
+  policies' `pre_run_command`, `post_run_command`, `rebind_cmd`):
+  GetCommandParam passes an uninitialised `GError *` to
+  `g_shell_parse_argv`, which requires NULL. When the stack holds
+  garbage there, GLib refuses to parse (a GLib-CRITICAL assertion), and
+  C reports "Cannot parse '...': (null)" for a valid command; otherwise it
+  works. The Rust code parses the command. The cases keep only an empty
+  command, which C never parses.
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 
