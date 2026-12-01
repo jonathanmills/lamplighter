@@ -52,7 +52,7 @@ come from redesign that Rust makes less risky.
 | 2b | `rust/2-lux-du` | `lux-du` in Rust on that layer, replacing the C binary in both packages | reads the database only | done (merged): the Rust `lux-du` replaces the C one |
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
-| 4 | `rust/4-report` | `lamplighter-report` | reads the database (writes the maintenance variable when asked) | done (on the branch): the Rust `lamplighter-report` replaces the C one |
+| 4 | `rust/4-report` | `lamplighter-report` | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5+ | | The changelog reader, then the scanner and the pipeline | writes the database | |
 | last | | Policy runs and their actions | deletes data | |
 
