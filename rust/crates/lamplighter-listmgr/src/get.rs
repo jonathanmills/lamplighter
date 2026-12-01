@@ -41,7 +41,7 @@ fn table_has(s: &Schema, t: Table, m: &AttrMask) -> bool {
 }
 
 /// attrmask2fieldlist: the fields of `mask` in table `t`; their number
-fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &str, leading: bool) -> usize {
+pub(crate) fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &str, leading: bool) -> usize {
     if !table_has(s, t, mask) {
         return 0;
     }
@@ -52,7 +52,7 @@ fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &
             if leading || n > 0 {
                 out.push(b',');
             }
-            if is_funcattr(i) && t != Table::Softrm {
+            if is_funcattr(i) && t != Table::Softrm && t != Table::TmpSoftrm {
                 // print_func_call: fullpath is this_path(parent_id, name)
                 out.extend_from_slice(format!("{THIS_PATH_FUNC}({prefix}parent_id,{prefix}name)").as_bytes());
             } else {
@@ -65,7 +65,7 @@ fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &
 }
 
 /// result2attrset: set the attributes of table `t` from a result row.
-fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a: &mut AttrSet, numbers: bool)
+pub(crate) fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a: &mut AttrSet, numbers: bool)
     -> Result<(), i32> {
     let mut n = 0;
     let mut cookie = -1;
@@ -97,7 +97,7 @@ fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a
     Ok(())
 }
 
-fn unset(m: &mut AttrMask, i: u32) {
+pub(crate) fn unset(m: &mut AttrMask, i: u32) {
     if i & ATTR_INDEX_FLG_STATUS != 0 {
         m.status &= !(1 << (i & !ATTR_INDEX_FLG_STATUS));
     } else if i & ATTR_INDEX_FLG_SMINFO != 0 {

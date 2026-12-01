@@ -67,7 +67,8 @@ bash "$here/schema_cases.sh"
 
 # Stage 5a: the list manager's writes (wrtest) go to their own database,
 # with the difftest schema and variables and no entries (each case clears
-# the entry tables first). One configuration per commit_behavior.
+# the entry tables first). One configuration per commit_behavior, and
+# one with debug messages.
 wdb=robinhood_difftest_write
 mysql -h mariadb -u root -pdevroot -e \
     "DROP DATABASE IF EXISTS $wdb; CREATE DATABASE $wdb; GRANT ALL PRIVILEGES ON $wdb.* TO 'robinhood'@'%';" 2>/dev/null
@@ -79,6 +80,8 @@ for cb in transaction autocommit "periodic(3)"; do
     sed -e "s|db = $db;|db = $wdb;|" -e "s|^ListManager {|ListManager {\n    commit_behavior = $cb;|" \
         "$here/difftest.conf" > "$env/write/$name.conf"
 done
+# and with the debug messages
+sed -e "s|debug_level = MAJOR;|debug_level = DEBUG;|" "$env/write/transaction.conf" > "$env/write/debug.conf"
 
 # lamplighter-report's activity, deferred removal and maintenance reports:
 # a copy of the test database in other states (a scan running, a policy

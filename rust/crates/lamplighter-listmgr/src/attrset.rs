@@ -238,3 +238,65 @@ pub fn stat2attrs(st: &libc::stat, a: &mut AttrSet, uid_gid_as_numbers: bool, la
     a.mask.set_index(ATTR_INDEX_MODE);
     a.mode = st.st_mode & 0o7777;
 }
+
+/// Copy one attribute's value (not its mask bit) from `src` to `dst`.
+fn copy_value(dst: &mut AttrSet, src: &AttrSet, i: u32) {
+    if i & ATTR_INDEX_FLG_STATUS != 0 {
+        let k = (i & !ATTR_INDEX_FLG_STATUS) as usize;
+        if dst.status.len() <= k {
+            dst.status.resize(k + 1, None);
+        }
+        dst.status[k] = src.status.get(k).cloned().flatten();
+        return;
+    }
+    if i & ATTR_INDEX_FLG_SMINFO != 0 {
+        let k = (i & !ATTR_INDEX_FLG_SMINFO) as usize;
+        if dst.sm_info.len() <= k {
+            dst.sm_info.resize(k + 1, None);
+        }
+        dst.sm_info[k] = src.sm_info.get(k).cloned().flatten();
+        return;
+    }
+    match i {
+        ATTR_INDEX_PARENT_ID => dst.parent_id = src.parent_id,
+        ATTR_INDEX_NAME => dst.name = src.name.clone(),
+        ATTR_INDEX_PATH_UPDATE => dst.path_update = src.path_update,
+        ATTR_INDEX_FULLPATH => dst.fullpath = src.fullpath.clone(),
+        ATTR_INDEX_DEPTH => dst.depth = src.depth,
+        ATTR_INDEX_DIRCOUNT => dst.dircount = src.dircount,
+        ATTR_INDEX_AVGSIZE => dst.avgsize = src.avgsize,
+        ATTR_INDEX_UID => dst.uid = src.uid.clone(),
+        ATTR_INDEX_GID => dst.gid = src.gid.clone(),
+        ATTR_INDEX_PROJID => dst.projid = src.projid,
+        ATTR_INDEX_SIZE => dst.size = src.size,
+        ATTR_INDEX_BLOCKS => dst.blocks = src.blocks,
+        ATTR_INDEX_CREATION_TIME => dst.creation_time = src.creation_time,
+        ATTR_INDEX_LAST_ACCESS => dst.last_access = src.last_access,
+        ATTR_INDEX_LAST_MOD => dst.last_mod = src.last_mod,
+        ATTR_INDEX_LAST_MDCHANGE => dst.last_mdchange = src.last_mdchange,
+        ATTR_INDEX_TYPE => dst.type_ = src.type_.clone(),
+        ATTR_INDEX_MODE => dst.mode = src.mode,
+        ATTR_INDEX_NLINK => dst.nlink = src.nlink,
+        ATTR_INDEX_MD_UPDATE => dst.md_update = src.md_update,
+        ATTR_INDEX_INVALID => dst.invalid = src.invalid,
+        ATTR_INDEX_FILECLASS => dst.fileclass = src.fileclass.clone(),
+        ATTR_INDEX_CLASS_UPDATE => dst.class_update = src.class_update,
+        ATTR_INDEX_STRIPE_INFO => dst.stripe_info = src.stripe_info.clone(),
+        ATTR_INDEX_STRIPE_ITEMS => dst.stripe_items = src.stripe_items.clone(),
+        ATTR_INDEX_LINK => dst.link = src.link.clone(),
+        ATTR_INDEX_RM_TIME => dst.rm_time = src.rm_time,
+        _ => {}
+    }
+}
+
+/// ListMgr_MergeAttrSets: the attributes of `src` that `dst` does not
+/// have (all of them with `update`) are copied to `dst`.
+pub fn merge(s: &crate::schema::Schema, dst: &mut AttrSet, src: &AttrSet, update: bool) {
+    let mut cookie = -1;
+    while let Some(i) = s.attr_index_iter(0, &mut cookie) {
+        if (update || !dst.has(i)) && src.has(i) {
+            copy_value(dst, src, i);
+            dst.mask.set_index(i);
+        }
+    }
+}

@@ -23,6 +23,7 @@ pub mod lustre;
 pub mod matching;
 pub mod mysql;
 pub mod report;
+pub mod remove;
 pub mod schema;
 pub mod write;
 

@@ -20,6 +20,10 @@
  *   remove|ID|ATTRS       ListMgr_Remove, last=true
  *   unlink|ID|ATTRS       ListMgr_Remove, last=false
  *   removenull|ID         ListMgr_Remove, no attributes, last=true
+ *   massrm|FILTER         ListMgr_MassRemove
+ *   masssoftrm|TIME|FILTER    ListMgr_MassSoftRemove (rm_time TIME)
+ *   softrm|ID|ATTRS       ListMgr_SoftRemove
+ *   discard|ID            ListMgr_SoftRemove_Discard
  *   force                 ListMgr_ForceCommitFlag(true)
  *   committed             ListMgr_GetCommitStatus
  *   close                 ListMgr_CloseAccess (flushes periodic commits)
@@ -27,7 +31,10 @@
  * ID is a database key (<fs_key>:<inode> in hexadecimal). ATTRS is a list
  * of column=value separated by '&', values with %XX escapes: the columns
  * of the standard attributes, of statuses (<policy>_status) and of status
- * manager attributes.
+ * manager attributes. FILTER is a list of conditions separated by '&',
+ * each [or:][not:]<column><op><value> with op one of == != <= >= << >>
+ * (strict) ~~ (like) !~ (unlike), or <column>=null / <column>!null; an
+ * empty FILTER is no filter. The removal callbacks print "removed ID".
  */
 
 #include "config.h"
@@ -148,6 +155,91 @@ static int parse_attrs(attr_set_t *a, char *list)
     return 0;
 }
 
+/* the attribute index of a column, or -1 */
+static int col2index(const char *col)
+{
+    int i;
+
+    for (i = 0; i < ATTR_COUNT; i++)
+        if (!strcmp(field_infos[i].field_name, col))
+            return i;
+    for (i = 0; i < sm_inst_count; i++)
+        if (!strcmp(get_sm_instance(i)->db_field, col))
+            return ATTR_INDEX_FLG_STATUS | i;
+    for (i = 0; i < sm_attr_count; i++)
+        if (!strcmp(sm_attr_info[i].db_attr_name, col))
+            return ATTR_INDEX_FLG_SMINFO | i;
+    return -1;
+}
+
+static const struct {
+    const char *tok;
+    filter_comparator_t comp;
+} ops[] = {
+    { "==", EQUAL }, { "!=", NOTEQUAL }, { "<=", LESSTHAN },
+    { ">=", MORETHAN }, { "<<", LESSTHAN_STRICT }, { ">>", MORETHAN_STRICT },
+    { "~~", LIKE }, { "!~", UNLIKE }, { "=null", ISNULL },
+    { "!null", NOTNULL }, { NULL, 0 }
+};
+
+/* "[or:][not:]col<op>value&..." (NULL: no filter) */
+static int parse_filter(lmgr_filter_t *f, char *list)
+{
+    char *save = NULL, *item;
+
+    lmgr_simple_filter_init(f);
+    for (item = strtok_r(list, "&", &save); item;
+         item = strtok_r(NULL, "&", &save)) {
+        int flags = 0, k, idx;
+        char *op = NULL;
+        filter_value_t fv;
+
+        memset(&fv, 0, sizeof(fv));
+        if (!strncmp(item, "or:", 3)) {
+            flags |= FILTER_FLAG_OR;
+            item += 3;
+        }
+        if (!strncmp(item, "not:", 4)) {
+            flags |= FILTER_FLAG_NOT;
+            item += 4;
+        }
+        for (k = 0; ops[k].tok; k++) {
+            op = strstr(item, ops[k].tok);
+            if (op != NULL)
+                break;
+        }
+        if (op == NULL)
+            return -1;
+        *op = '\0';
+        idx = col2index(item);
+        if (idx < 0)
+            return -1;
+        if (ops[k].comp != ISNULL && ops[k].comp != NOTNULL) {
+            char *val = op + strlen(ops[k].tok);
+            db_type_e t = DB_TEXT;
+
+            unescape(val);
+            if (is_std_attr(idx))
+                t = field_infos[idx].db_type;
+            else if (is_sm_info(idx))
+                t = sm_attr_info[idx & ~ATTR_INDEX_FLG_SMINFO].def->db_type;
+            if (parsedbtype(val, t, &fv.value) != 1)
+                return -1;
+        }
+        if (lmgr_simple_filter_add(f, idx, ops[k].comp, fv, flags))
+            return -1;
+    }
+    return 0;
+}
+
+static void rm_cb(const entry_id_t *id)
+{
+    DEF_PK(pk);
+
+    entry_id2pk(id, PTR_PK(pk));
+    printf("removed %s\n", pk);
+}
+
 static int parse_id(char *s, entry_id_t *id)
 {
     memset(id, 0, sizeof(*id));
@@ -247,6 +339,7 @@ int main(int argc, char **argv)
             exec_own("DELETE FROM NAMES");
             exec_own("DELETE FROM ANNEX_INFO");
             exec_own("DELETE FROM SOFT_RM");
+            exec_own("DELETE FROM ACCT_STAT");
             printf("clear\n");
         } else if (!strcmp(f[0], "dump") && n == 2) {
             char q[256];
@@ -269,6 +362,30 @@ int main(int argc, char **argv)
                 goto bad;
             rc = ListMgr_Remove(&lmgr, &id, NULL, true);
             printf("removenull rc=%d\n", rc);
+        } else if (!strcmp(f[0], "massrm") && n == 2) {
+            lmgr_filter_t filter;
+
+            if (parse_filter(&filter, f[1]))
+                goto bad;
+            rc = ListMgr_MassRemove(&lmgr, filter.filter_simple.filter_count
+                                    ? &filter : NULL, rm_cb);
+            printf("massrm rc=%d\n", rc);
+        } else if (!strcmp(f[0], "masssoftrm") && n == 3) {
+            lmgr_filter_t filter;
+
+            if (parse_filter(&filter, f[2]))
+                goto bad;
+            rc = ListMgr_MassSoftRemove(&lmgr,
+                                        filter.filter_simple.filter_count
+                                        ? &filter : NULL, atol(f[1]), rm_cb);
+            printf("masssoftrm rc=%d\n", rc);
+        } else if (!strcmp(f[0], "discard") && n == 2) {
+            entry_id_t id;
+
+            if (parse_id(f[1], &id))
+                goto bad;
+            rc = ListMgr_SoftRemove_Discard(&lmgr, &id);
+            printf("discard rc=%d\n", rc);
         } else if ((!strcmp(f[0], "batch") || !strcmp(f[0], "bupsert"))
                    && n >= 3 && n % 2 == 1) {
             int k, count = (n - 1) / 2;
@@ -303,6 +420,8 @@ int main(int argc, char **argv)
                 rc = ListMgr_Remove(&lmgr, &id, &a, true);
             else if (!strcmp(f[0], "unlink"))
                 rc = ListMgr_Remove(&lmgr, &id, &a, false);
+            else if (!strcmp(f[0], "softrm"))
+                rc = ListMgr_SoftRemove(&lmgr, &id, &a);
             else
                 goto bad;
             printf("%s rc=%d\n", f[0], rc);

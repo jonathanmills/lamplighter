@@ -122,8 +122,9 @@ Stage 5 is done in three steps:
   list of writes on both sides and compares return codes, logs, SQL and
   the tables left, under each `commit_behavior` (`cases/stage5a.toml`).
   Done so far: single and batched inserts and upserts, updates, removal
-  of one entry (and of one hard link), commits. Next: mass removals and
-  `SOFT_RM`, the scan variables, tags, attribute merging.
+  of one entry (and of one hard link), commits, removals by filter, soft
+  removal to `SOFT_RM` (one entry, or by filter) and attribute merging.
+  Next: the scan variables, tags.
 - **5b, the scanner and the pipeline, POSIX:** the directory walk, the
   pipeline stages (ids, database and filesystem attributes, fileclass and
   status, database update, removal of entries no longer seen), and the
@@ -255,6 +256,24 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   the same count, whichever MariaDB returns first: C is not stable from
   one run to the next. The comparison cases use a database copy where the
   top counts are unique.
+
+## Stage 5a: C behaviour kept on purpose
+
+- **A soft removal without a filter fails.** ListMgr_MassSoftRemove with
+  no filter builds `INSERT IGNORE INTO SOFT_RM(id,fullpath,...` and sends
+  it unfinished; MariaDB rejects it and the transaction is rolled back, so
+  nothing is removed. The Rust code sends the same query.
+- **A soft removal by path with another condition fails.** With a
+  condition on `fullpath` and one on `ENTRIES`, the temporary table's
+  query ends with `HAVING rmcnt=tot OR fullpath is NULL`, but its path
+  column is `this_path(...)` with no `AS fullpath`: MariaDB answers
+  "Unknown column 'fullpath'". A condition on names only (the path and
+  `path_update`, as a partial scan has) just deletes the names.
+- **ListMgr_SoftRemove_Discard removes nothing in a POSIX build.** It
+  names the entry `<fs_key>/<inode>` (DFID_NOBRACE: hexadecimal and
+  decimal), while POSIX keys are `<fs_key>:<inode>` in hexadecimal.
+- **Soft removals take the clock from `time()`** when no removal time is
+  given; the cases fix it (`LL_FAKE_TIME`).
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 

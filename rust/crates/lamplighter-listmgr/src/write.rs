@@ -208,7 +208,7 @@ impl Lmgr {
     }
 
     /// The step of a transaction: Ok, or Err with "retry" (true) or not
-    fn step(&mut self, r: Result<(), i32>, func: &'static str, line: u32) -> Result<(), (i32, bool)> {
+    pub(crate) fn step(&mut self, r: Result<(), i32>, func: &'static str, line: u32) -> Result<(), (i32, bool)> {
         match r {
             Ok(()) => Ok(()),
             Err(rc) => Err((rc, self.delayed_retry(rc, func, line))),
@@ -451,7 +451,7 @@ pub fn update(lmgr: &mut Lmgr, s: &Schema, id: &EntryId, a: &AttrSet, numbers: b
 }
 
 /// listmgr_remove_single: one DELETE over the tables but `exclude`
-fn remove_single(lmgr: &mut Lmgr, pk: &str, exclude: &str) -> Result<(), i32> {
+pub(crate) fn remove_single(lmgr: &mut Lmgr, pk: &str, exclude: &str) -> Result<(), i32> {
     let (mut fields, mut tables, mut where_) = (String::new(), String::new(), String::new());
     let mut first: Option<&str> = None;
     let mut tabs: Vec<(&str, &str)> = vec![(MAIN_TABLE, "M"), (ANNEX_TABLE, "A"), (DNAMES_TABLE, "N")];
@@ -508,6 +508,16 @@ pub fn remove_no_tx(lmgr: &mut Lmgr, id: &EntryId, a: Option<&AttrSet>, last: bo
 /// ListMgr_Remove
 pub fn remove(lmgr: &mut Lmgr, id: &EntryId, a: Option<&AttrSet>, last: bool) -> Result<(), i32> {
     in_transaction(lmgr, "ListMgr_Remove", (192, 201, 0, 211), false, |l| remove_no_tx(l, id, a, last))
+}
+
+/// The SOFT_RM columns of `m` (attrmask2fieldlist, T_SOFTRM)
+pub(crate) fn softrm_fields(s: &Schema, out: &mut Vec<u8>, m: &AttrMask) {
+    fieldlist(s, out, m, Table::Softrm, true);
+}
+
+/// The SOFT_RM values of `a` (attrset2valuelist, T_SOFTRM)
+pub(crate) fn softrm_values(lmgr: &Lmgr, s: &Schema, out: &mut Vec<u8>, a: &AttrSet, numbers: bool) {
+    valuelist(lmgr, s, out, a, Table::Softrm, true, numbers);
 }
 
 /// main_fields: whether `m` has attributes of the main table

@@ -28,8 +28,9 @@ Placeholders: {ref} the C reference build, {cur} the current C build,
 {cdb} the C dbtest (c/dbtest.c, the reference list manager),
 {cwr} the C wrtest (c/wrtest.c, the reference list manager's writes),
 {src} the repository, {here} this directory.
-Log line prefixes (date, time, [pid/thread]) are normalized, since they
-differ between any two runs. Each side gets LD_LIBRARY_PATH for the
+Log line prefixes (date, time, [pid/thread]) and the names of temporary
+tables (TMP_TABLE_<pid>_<thread>) are normalized, since they differ
+between any two runs. Each side gets LD_LIBRARY_PATH for the
 engine modules of the build its command comes from: the current build's
 for its own tools, the reference's for everything else (the C harnesses,
 which load the reference's modules, and the Rust candidates, which look
@@ -47,6 +48,8 @@ import tomllib
 from pathlib import Path
 
 LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] ", re.M)
+# the list manager's temporary tables are named after the process and thread
+TMP_TABLE = re.compile(r"TMP_TABLE_\d+_\d+")
 
 
 SQL_SHIM = "/build/difftest-c/sqllog.so"
@@ -80,7 +83,7 @@ def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: boo
 
 
 def normalize(text: str, sort: bool) -> list[str]:
-    lines = LOG_PREFIX.sub("<log> ", text).splitlines()
+    lines = TMP_TABLE.sub("TMP_TABLE_<pid>", LOG_PREFIX.sub("<log> ", text)).splitlines()
     return sorted(lines) if sort else lines
 
 
@@ -142,7 +145,7 @@ def main() -> int:
             if with_err:
                 parts.append(("stderr", normalize(r[2], sort), normalize(c[2], sort)))
             if sql:
-                parts.append(("SQL", r[3].splitlines(), c[3].splitlines()))
+                parts.append(("SQL", normalize(r[3], False), normalize(c[3], False)))
             bad = [(what, x, y) for what, x, y in parts if x != y]
             if not bad:
                 if not a.quiet:

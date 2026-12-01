@@ -11,12 +11,14 @@ use std::os::unix::ffi::OsStrExt;
 use lamplighter_config::attrs::*;
 use lamplighter_config::load::{load, ALWAYS};
 use lamplighter_config::smi::{DbType, Registry};
-use lamplighter_listmgr::attrset::{pk2id, AttrSet};
+use lamplighter_listmgr::attrset::{id2pk, pk2id, AttrSet};
+use lamplighter_listmgr::filter::{Cmp, FValue, Filter, FILTER_FLAG_NOT, FILTER_FLAG_OR};
 use lamplighter_listmgr::fsinfo::EntryId;
 use lamplighter_listmgr::lmgr::Lmgr;
 use lamplighter_listmgr::mysql::Conn;
 use lamplighter_listmgr::schema::{Schema, ATTR_COUNT, FIELD_INFOS};
-use lamplighter_listmgr::write;
+use lamplighter_listmgr::{remove, write};
+use lamplighter_config::logs::LogState;
 
 /// RBH_LOGIN_MAX
 const LOGIN_MAX: usize = 128;
@@ -150,6 +152,63 @@ fn parse_attrs(reg: &Registry, numbers: bool, list: &[u8]) -> Option<AttrSet> {
     Some(a)
 }
 
+/// The attribute index of a column (col2index in wrtest.c)
+fn col2index(reg: &Registry, col: &[u8]) -> Option<u32> {
+    if let Some(i) = (0..ATTR_COUNT).find(|&i| FIELD_INFOS[i as usize].name.as_bytes() == col) {
+        return Some(i);
+    }
+    if let Some(smi) = reg.instances.iter().find(|smi| smi.db_field == col) {
+        return Some(ATTR_INDEX_FLG_STATUS | smi.smi_index);
+    }
+    reg.attrs.iter().position(|a| a.db_attr_name == col).map(|k| ATTR_INDEX_FLG_SMINFO | k as u32)
+}
+
+const OPS: [(&str, Cmp); 10] = [("==", Cmp::Equal), ("!=", Cmp::NotEqual), ("<=", Cmp::LessThan), (">=", Cmp::MoreThan),
+    ("<<", Cmp::LessThanStrict), (">>", Cmp::MoreThanStrict), ("~~", Cmp::Like), ("!~", Cmp::Unlike),
+    ("=null", Cmp::IsNull), ("!null", Cmp::NotNull)];
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// "[or:][not:]col<op>value&..." (parse_filter in wrtest.c)
+fn parse_filter(reg: &Registry, log: &LogState, numbers: bool, list: &[u8]) -> Option<Filter> {
+    let mut f = Filter::default();
+    for mut item in list.split(|&c| c == b'&').filter(|i| !i.is_empty()) {
+        let mut flags = 0;
+        if let Some(r) = item.strip_prefix(b"or:") {
+            flags |= FILTER_FLAG_OR;
+            item = r;
+        }
+        if let Some(r) = item.strip_prefix(b"not:") {
+            flags |= FILTER_FLAG_NOT;
+            item = r;
+        }
+        let (pos, (tok, comp)) = OPS.iter().find_map(|op| find(item, op.0.as_bytes()).map(|p| (p, *op)))?;
+        let idx = col2index(reg, &item[..pos])?;
+        let value = if matches!(comp, Cmp::IsNull | Cmp::NotNull) {
+            FValue::Str(None)
+        } else {
+            let v = unescape(&item[pos + tok.len()..]);
+            let t = if idx & ATTR_INDEX_FLG_STATUS != 0 {
+                DbType::Text
+            } else if idx & ATTR_INDEX_FLG_SMINFO != 0 {
+                reg.attrs[(idx & !ATTR_INDEX_FLG_SMINFO) as usize].def.db_type
+            } else {
+                FIELD_INFOS[idx as usize].db_type
+            };
+            match t {
+                DbType::Id => FValue::Id(pk2id(&v)?),
+                DbType::Text | DbType::EnumFtype => FValue::Str(Some(v)),
+                DbType::UidGid if !numbers => FValue::Str(Some(v)),
+                _ => FValue::Int(num(&v)?),
+            }
+        };
+        f.add(log, idx, comp, value, flags).ok()?;
+    }
+    Some(f)
+}
+
 fn parse_id(s: &[u8]) -> Option<EntryId> {
     pk2id(s)
 }
@@ -175,6 +234,7 @@ fn main() {
     let numbers = g.uid_gid_as_numbers;
     let reg = &loaded.registry;
     let mut schema = Schema::new(reg, numbers, g.lustre_projid);
+    schema.fs_path = g.fs_path.clone();
     let mut lmgr: Option<Lmgr> = None;
 
     let own = |q: &[u8], rows: bool, out: &mut std::io::Stdout| {
@@ -234,7 +294,7 @@ fn main() {
                 continue;
             }
             b"@clear" => {
-                for t in ["ENTRIES", "NAMES", "ANNEX_INFO", "SOFT_RM"] {
+                for t in ["ENTRIES", "NAMES", "ANNEX_INFO", "SOFT_RM", "ACCT_STAT"] {
                     own(format!("DELETE FROM {t}").as_bytes(), false, &mut out);
                 }
                 let _ = writeln!(out, "clear");
@@ -268,6 +328,24 @@ fn main() {
                 let Some(id) = parse_id(f[1]) else { bad() };
                 let _ = writeln!(out, "removenull rc={}", rc(write::remove(l, &id, None, true)));
             }
+            b"massrm" | b"masssoftrm" if n == (if f[0] == b"massrm" { 2 } else { 3 }) => {
+                let Some(mut filter) = parse_filter(reg, &log, numbers, f[n - 1]) else { bad() };
+                let mut cb = |id: &EntryId| {
+                    let _ = writeln!(std::io::stdout(), "removed {}", id2pk(id));
+                };
+                let fl = if filter.is_empty() { None } else { Some(&mut filter) };
+                let r = if n == 2 {
+                    remove::mass_remove_entries(l, s, fl, Some(&mut cb), numbers)
+                } else {
+                    let t = num(f[1]).unwrap_or(0);
+                    remove::mass_soft_remove(l, s, fl, t, Some(&mut cb), numbers)
+                };
+                let _ = writeln!(out, "{} rc={}", String::from_utf8_lossy(f[0]), rc(r));
+            }
+            b"discard" if n == 2 => {
+                let Some(id) = parse_id(f[1]) else { bad() };
+                let _ = writeln!(out, "discard rc={}", rc(remove::soft_remove_discard(l, &id)));
+            }
             b"batch" | b"bupsert" if n >= 3 && n % 2 == 1 => {
                 let mut ids = Vec::new();
                 let mut attrs = Vec::new();
@@ -289,6 +367,7 @@ fn main() {
                     b"update" => write::update(l, s, &id, &a, numbers),
                     b"remove" => write::remove(l, &id, Some(&a), true),
                     b"unlink" => write::remove(l, &id, Some(&a), false),
+                    b"softrm" => remove::soft_remove(l, s, &id, &a, numbers),
                     _ => bad(),
                 };
                 let _ = writeln!(out, "{} rc={}", String::from_utf8_lossy(op), rc(r));

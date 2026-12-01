@@ -5,7 +5,7 @@
 # (c/wrtest.c, the reference list manager) and the Rust one
 # (lamplighter-listmgr) run the same operations on the write test database
 # (setup.sh), once per commit_behavior (transaction, autocommit,
-# periodic(3)): the return codes, the log lines, the SQL sent and the
+# periodic(3)) and once with debug messages: the return codes, the log lines, the SQL sent and the
 # tables left behind must be the same. Each case starts by clearing the
 # entry tables, and ends with a dump of them.
 
@@ -113,6 +113,81 @@ args = ["@clear", "@lmgrinit",
         "insert|1:4|fileclass=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1234567890",
         "insert|ABC:DEF0123456789|size=1",
         "close", "dump|ENTRIES", "dump|NAMES", "dump|ANNEX_INFO"]
+stderr = true
+sql = true
+files = ["/build/difftest-env/write/*.conf"]
+
+# Mass removals and SOFT_RM. The tree hangs from 0:0, the root id when
+# the harness has not looked at the filesystem (InitFS), so one_path() and
+# this_path() build full paths under fs_path.
+[[case]]
+name = "write: mass removals"
+reference = ["{cwr}", "{file}"]
+candidate = ["{rust}/examples/wrtest", "{file}"]
+args = ["@clear", "@lmgrinit",
+        "insert|1:2|name=d&parent_id=0:0&type=dir&size=4096&uid=u1&md_update=100",
+        "insert|1:3|name=f1&parent_id=1:2&type=file&size=10&uid=u1&md_update=100&alert_status=alert",
+        "insert|1:4|name=f2&parent_id=1:2&type=file&size=200&uid=u2&md_update=50",
+        "insert|1:5|name=l1&parent_id=1:2&type=symlink&link=/x/y&md_update=50",
+        "insert|1:6|name=h1&parent_id=1:2&type=file&size=300&nlink=2&uid=u2&md_update=100",
+        "insert|1:6|name=h2&parent_id=0:0",
+        "insert|1:7|name=g&parent_id=0:0&type=file&size=5&uid=u3&md_update=20",
+        "insert|1:8|type=file&size=1",
+        "massrm|size>>250", "dump|ENTRIES", "dump|NAMES",
+        "massrm|name~~f*", "dump|ENTRIES", "dump|NAMES",
+        "massrm|link~~/x*&type==symlink", "dump|ENTRIES", "dump|NAMES", "dump|ANNEX_INFO",
+        "massrm|md_update<<30&or:alert_status==alert",
+        "massrm|fullpath~~/data/d*", "dump|ENTRIES", "dump|NAMES",
+        "massrm|uid==nobody",
+        "massrm|not:size==0",
+        "massrm|", "dump|ENTRIES", "dump|NAMES", "dump|ACCT_STAT", "close"]
+stderr = true
+sql = true
+files = ["/build/difftest-env/write/*.conf"]
+
+[[case]]
+name = "write: soft removals"
+reference = ["{cwr}", "{file}"]
+candidate = ["{rust}/examples/wrtest", "{file}"]
+args = ["@clear", "@lmgrinit",
+        "insert|1:2|name=d&parent_id=0:0&type=dir&size=4096&uid=u1&md_update=100",
+        "insert|1:3|name=f1&parent_id=1:2&type=file&size=10&uid=u1&gid=g1&md_update=100&last_access=7&last_mod=8&last_mdchange=9&mode=420&nlink=1&blocks=8",
+        "insert|1:4|name=it%27s&parent_id=1:2&type=file&size=200&uid=u2&md_update=50",
+        "insert|1:5|name=orphan&parent_id=9:9&type=file&size=3",
+        "insert|1:6|type=file&size=1",
+        "softrm|1:3|rm_time=1000",
+        "softrm|1:4|",
+        "softrm|1:5|rm_time=2000&size=42",
+        "softrm|1:6|rm_time=3000",
+        "softrm|1:99|rm_time=4000&name=ghost&parent_id=1:2",
+        "softrm|1:98|rm_time=5000&fullpath=/data/given&name=x&parent_id=1:2",
+        "softrm|1:98|rm_time=5001&fullpath=/data/again",
+        "softrm|1:97|rm_time=6000",
+        "discard|1:3",
+        "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM", "dump|ACCT_STAT", "close"]
+env = { LL_FAKE_TIME = "1795900000" }
+stderr = true
+sql = true
+files = ["/build/difftest-env/write/*.conf"]
+
+[[case]]
+name = "write: mass soft removals"
+reference = ["{cwr}", "{file}"]
+candidate = ["{rust}/examples/wrtest", "{file}"]
+args = ["@clear", "@lmgrinit",
+        "insert|1:2|name=d&parent_id=0:0&type=dir&size=4096&uid=u1&md_update=100&path_update=100",
+        "insert|1:3|name=f1&parent_id=1:2&type=file&size=10&uid=u1&md_update=100&path_update=100",
+        "insert|1:4|name=f2&parent_id=1:2&type=file&size=200&uid=u2&md_update=50&path_update=50",
+        "insert|1:5|name=h1&parent_id=1:2&type=file&size=300&nlink=2&md_update=50&path_update=50",
+        "insert|1:5|name=h2&parent_id=0:0&path_update=100",
+        "insert|1:6|name=e&parent_id=1:2&type=dir&md_update=40&path_update=40",
+        "insert|1:7|name=x&parent_id=1:6&type=file&size=7&md_update=40&path_update=40",
+        "insert|1:8|type=file&size=1&md_update=10",
+        "masssoftrm|1111|md_update<<60", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM",
+        "masssoftrm|2222|path_update<<200&fullpath~~/data/d/*", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM",
+        "masssoftrm|2223|md_update<<200&fullpath~~/data/d/e*", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM",
+        "masssoftrm|3333|name==h2", "dump|NAMES",
+        "masssoftrm|4444|", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM", "close"]
 stderr = true
 sql = true
 files = ["/build/difftest-env/write/*.conf"]
