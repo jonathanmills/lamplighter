@@ -31,9 +31,12 @@ after a change updates their access time: the side that scans second
 would see a later one. So after `prepare` and after each `run`, their
 access times are set a day ahead of the real clock, which relatime does
 not touch (files are only stat'ed: they keep their times).
-Normalized: log prefixes, the database names and configuration files, the scan durations, where
-a line too long was cut (it depends on the prefix), the timing columns of the pipeline statistics, how much was batched and the ms-per-entry variables,
-which measure the machine, not the engine.
+Normalized: log prefixes, the database names and configuration files,
+the scan durations, where a line too long was cut (it depends on the
+prefix), the timing columns of the pipeline statistics and how much was
+batched, the lines the pipeline's flush logs while it waits for its
+threads, and the ms-per-entry variables: they measure the machine and
+its threads' timing, not the engine.
 
 Usage: scantest.py --ref DIR --cand CMD [--only NAME] scan-cases/*.toml
   --cand: the candidate engine ("ref" runs the reference against itself,
@@ -63,6 +66,10 @@ DURATION = re.compile(r"Duration = [0-9.]+s")
 DECIMAL = re.compile(r"\d+\.\d+")
 BATCHED = re.compile(r" [0-9.]+% batched \(avg batch size: [0-9.]+\)$")
 MS_VARS = re.compile(r"^(LastScan(Avg|Cur)MsPerEntry)\t.*$", re.M)
+# EntryProcessor_Terminate logs how many threads still run each time one
+# ends, if it is still waiting then: how many lines, and their counts,
+# depend on the threads' timing
+FLUSH_WAIT = re.compile(r"^EntryProc \| Waiting for (entry processor pipeline flush|current operations to end): ")
 # a log line is cut at 2048 bytes with its prefix, whose length varies
 # (process and thread ids): the cut is compared at a fixed length
 TRUNCATED = re.compile(r"^(.{1900}).*(\.\.\. <Line truncated\. Original size=\d+>)$")
@@ -121,6 +128,8 @@ def normalize_log(text: str) -> list[str]:
     text = DURATION.sub("Duration = <s>", text)
     lines = []
     for line in text.splitlines():
+        if FLUSH_WAIT.match(line):
+            continue
         if line.startswith("STATS |"):
             # how much DB_APPLY batched depends on what was waiting
             # there at the time, which threads decide: timing too
