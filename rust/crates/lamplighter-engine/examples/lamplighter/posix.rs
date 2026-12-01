@@ -133,11 +133,8 @@ pub fn main() {
     logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");
     std::thread::scope(|s| {
         entryproc.start(s);
-        let rc = scanner.run(&entryproc);
-        if rc != 0 {
-            logs::display(&log, LVL_CRIT, lamplighter_engine::FSSCAN_TAG,
-                format!("Error {rc} checking FS Scan status").as_bytes());
-        }
+        // FSScan_Start, FSScan_Wait
+        scanner.run(&entryproc, s);
         logs::display(&log, LVL_MAJOR, MAIN_TAG, b"FS Scan finished");
         // the pipeline must be flushed
         entryproc.terminate(true);

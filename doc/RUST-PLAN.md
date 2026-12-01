@@ -196,8 +196,17 @@ Stage 5 is done in three steps:
   many hard links and names reused between scans, with one pending
   operation and 16 workers, one worker, and 32 workers with big
   batches: identical to C, run after run, and a mutant that ignores the
-  id constraints is caught. The scan still runs on one thread (next:
-  its threads, then the daemon's signal and statistics threads).
+  id constraints is caught. Then the scan's threads (fs_scan.c):
+  `nb_threads_scan` threads take directories (tasks) deepest first; a
+  directory is opened from its parent's descriptor, which stays open
+  until its subdirectories are done; a task ends once its subdirectories'
+  tasks have, and the root's end ends the scan (C's task tree). Compared
+  with 32 scan threads on a wide tree 60 levels deep (rescan, partial
+  scan) and one thread with scan_only directories: identical, run after
+  run; a mutant that ends tasks before their subdirectories is caught.
+  A first scan of /data (24,513 entries, 4 + 4 threads) takes as long
+  as C's (1.8 to 1.9 s, against 1.9 to 2.1 s). Next: the daemon's signal
+  and statistics threads.
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 
