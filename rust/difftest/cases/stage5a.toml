@@ -24,7 +24,7 @@ args = ["@clear", "@lmgrinit",
         "update|1:4|link=/other",
         "update|1:5|name=only",
         "update|1:5|parent_id=1:1",
-        "close", "dump|ENTRIES", "dump|NAMES", "dump|ANNEX_INFO", "dump|ACCT_STAT"]
+        "nbop", "close", "dump|ENTRIES", "dump|NAMES", "dump|ANNEX_INFO", "dump|ACCT_STAT"]
 stderr = true
 sql = true
 files = ["/build/difftest-env/write/*.conf"]
@@ -61,7 +61,7 @@ args = ["@clear", "@lmgrinit",
         "batch|1:10|size=1|1:11|size=2",
         "bupsert|1:12|link=/l&type=symlink|1:13|link=/m&type=symlink",
         "batch|1:14|fullpath=/x",
-        "batch|1:2|size=1",
+        "batch|1:2|size=1", "nbop",
         "close", "dump|ENTRIES", "dump|NAMES", "dump|ANNEX_INFO", "dump|ACCT_STAT"]
 stderr = true
 sql = true
@@ -140,7 +140,7 @@ args = ["@clear", "@lmgrinit",
         "massrm|fullpath~~/data/d*", "dump|ENTRIES", "dump|NAMES",
         "massrm|uid==nobody",
         "massrm|not:size==0",
-        "massrm|", "dump|ENTRIES", "dump|NAMES", "dump|ACCT_STAT", "close"]
+        "massrm|", "nbop", "dump|ENTRIES", "dump|NAMES", "dump|ACCT_STAT", "close"]
 stderr = true
 sql = true
 files = ["/build/difftest-env/write/*.conf"]
@@ -163,7 +163,7 @@ args = ["@clear", "@lmgrinit",
         "softrm|1:98|rm_time=5000&fullpath=/data/given&name=x&parent_id=1:2",
         "softrm|1:98|rm_time=5001&fullpath=/data/again",
         "softrm|1:97|rm_time=6000",
-        "discard|1:3",
+        "discard|1:3", "nbop",
         "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM", "dump|ACCT_STAT", "close"]
 env = { LL_FAKE_TIME = "1795900000" }
 stderr = true
@@ -187,7 +187,7 @@ args = ["@clear", "@lmgrinit",
         "masssoftrm|2222|path_update<<200&fullpath~~/data/d/*", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM",
         "masssoftrm|2223|md_update<<200&fullpath~~/data/d/e*", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM",
         "masssoftrm|3333|name==h2", "dump|NAMES",
-        "masssoftrm|4444|", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM", "close"]
+        "masssoftrm|4444|", "nbop", "dump|ENTRIES", "dump|NAMES", "dump|SOFT_RM", "close"]
 stderr = true
 sql = true
 files = ["/build/difftest-env/write/*.conf"]
@@ -244,6 +244,7 @@ args = ["@clear", "@lmgrinit",
         "tag|nosuch|1:3", "tag|t1|1:4", "untagged|t1||0",
         "tagdestroy|t1", "tagdestroy|t1", "untagged|t1||0",
         "tagdestroy|t2", "tagdestroy|t3", "tagdestroy|t4",
+        "exists|1:3", "exists|1:2", "exists|99:99", "count", "nbop",
         "close", "dump|ENTRIES"]
 stderr = true
 sql = true

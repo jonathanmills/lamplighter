@@ -39,6 +39,9 @@
  *   close                 ListMgr_CloseAccess (flushes periodic commits)
  *   dump|TABLE            the rows of a table, ordered (own connection)
  *   sql|QUERY             run a query (own connection, %XX escapes)
+ *   exists|ID             ListMgr_Exists
+ *   count                 ListMgr_EntryCount
+ *   nbop                  the session's operation counters (lmgr_t nbop[])
  * ID is a database key (<fs_key>:<inode> in hexadecimal). ATTRS is a list
  * of column=value separated by '&', values with %XX escapes: the columns
  * of the standard attributes, of statuses (<policy>_status) and of status
@@ -362,6 +365,21 @@ int main(int argc, char **argv)
             unescape(f[1]);
             exec_own(f[1]);
             printf("sql\n");
+        } else if (!strcmp(f[0], "exists") && n == 2) {
+            entry_id_t id;
+
+            if (parse_id(f[1], &id))
+                goto bad;
+            printf("exists %d\n", ListMgr_Exists(&lmgr, &id));
+        } else if (!strcmp(f[0], "count")) {
+            uint64_t count = 0;
+
+            rc = ListMgr_EntryCount(&lmgr, &count);
+            printf("count rc=%d %llu\n", rc, (unsigned long long)count);
+        } else if (!strcmp(f[0], "nbop")) {
+            printf("nbop get=%u ins=%u upd=%u rm=%u\n", lmgr.nbop[OPIDX_GET],
+                   lmgr.nbop[OPIDX_INSERT], lmgr.nbop[OPIDX_UPDATE],
+                   lmgr.nbop[OPIDX_RM]);
         } else if (!strcmp(f[0], "force")) {
             ListMgr_ForceCommitFlag(&lmgr, true);
             printf("force\n");

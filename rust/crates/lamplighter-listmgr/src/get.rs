@@ -308,7 +308,54 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
     }
     a.mask.std |= gen;
     generate_fields(s, &log, a);
+    lmgr.nbop[crate::lmgr::OPIDX_GET] += 1;
     Ok(())
+}
+
+/// ListMgr_Exists: 1 if the entry is in ENTRIES, 0 if not, a negative
+/// error code
+pub fn exists(lmgr: &mut Lmgr, id: &EntryId) -> i32 {
+    let q = format!("SELECT id FROM ENTRIES WHERE id='{}'", id2pk(id));
+    let log = lmgr.conn.log.clone();
+    loop {
+        let mut res = match lmgr.conn.exec(q.as_bytes(), true, false) {
+            Ok(r) => r.expect("a result"),
+            Err(rc) => {
+                if lmgr.delayed_retry(rc, "ListMgr_Exists", 50) {
+                    continue;
+                }
+                return -rc;
+            }
+        };
+        match res.next_record(&log, 1) {
+            Ok(Some(_)) => return 1,
+            Ok(None) => return 0,
+            Err(rc) => {
+                if lmgr.delayed_retry(rc, "ListMgr_Exists", 64) {
+                    continue;
+                }
+                return -rc;
+            }
+        }
+    }
+}
+
+/// ListMgr_EntryCount (lmgr_table_count on ENTRIES)
+pub fn entry_count(lmgr: &mut Lmgr) -> Result<u64, i32> {
+    let log = lmgr.conn.log.clone();
+    loop {
+        let r = (|| -> Result<u64, i32> {
+            let mut res = lmgr.conn.exec(b"SELECT COUNT(*) FROM ENTRIES", true, false)?.expect("a result");
+            let row = res.next_record(&log, 1)?.ok_or(DB_END_OF_LIST)?;
+            let v = row.into_iter().next().flatten().unwrap_or_default();
+            std::str::from_utf8(&v).ok().and_then(|s| s.trim().parse().ok()).ok_or(DB_REQUEST_FAILED)
+        })();
+        match r {
+            Ok(n) => return Ok(n),
+            Err(rc) if lmgr.delayed_retry(rc, "ListMgr_EntryCount", 738) => continue,
+            Err(rc) => return Err(rc),
+        }
+    }
 }
 
 /// get_stripe_info: a file's stripe information, and its stripe items when

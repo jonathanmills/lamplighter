@@ -35,7 +35,16 @@ pub struct Lmgr {
     /// operations since the last commit (periodic commits)
     pub last_commit: u32,
     pub force_commit: bool,
+    /// nbop[]: successful gets, inserts, updates and removals (the
+    /// pipeline's statistics)
+    pub nbop: [u32; 4],
 }
+
+/// nbop indexes
+pub const OPIDX_GET: usize = 0;
+pub const OPIDX_INSERT: usize = 1;
+pub const OPIDX_UPDATE: usize = 2;
+pub const OPIDX_RM: usize = 3;
 
 /// db_is_retryable
 pub fn is_retryable(rc: i32) -> bool {
@@ -62,6 +71,7 @@ impl Lmgr {
             commit_behavior: cfg.commit_behavior,
             last_commit: 0,
             force_commit: false,
+            nbop: [0; 4],
         })
     }
 

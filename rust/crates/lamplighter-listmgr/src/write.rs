@@ -353,8 +353,12 @@ fn in_transaction(lmgr: &mut Lmgr, func: &'static str, lines: (u32, u32, u32, u3
 
 /// ListMgr_Insert
 pub fn insert(lmgr: &mut Lmgr, s: &Schema, id: &EntryId, a: &AttrSet, update: bool, numbers: bool) -> Result<(), i32> {
-    in_transaction(lmgr, "ListMgr_Insert", (270, 279, 289, 294), true,
-        |l| batch_insert_no_tx(l, s, std::slice::from_ref(id), std::slice::from_ref(a), update, numbers))
+    let r = in_transaction(lmgr, "ListMgr_Insert", (270, 279, 289, 294), true,
+        |l| batch_insert_no_tx(l, s, std::slice::from_ref(id), std::slice::from_ref(a), update, numbers));
+    if r.is_ok() {
+        lmgr.nbop[crate::lmgr::OPIDX_INSERT] += 1;
+    }
+    r
 }
 
 /// ListMgr_BatchInsert
@@ -369,8 +373,13 @@ pub fn batch_insert(lmgr: &mut Lmgr, s: &Schema, ids: &[EntryId], attrs: &[AttrS
             dmask(&AttrMask { std: ro, status: 0, sm_info: 0 })).as_bytes());
         return Err(DB_INVALID_ARG);
     }
-    in_transaction(lmgr, "ListMgr_BatchInsert", (336, 346, 356, 362), true,
-        |l| batch_insert_no_tx(l, s, ids, attrs, update, numbers))
+    let r = in_transaction(lmgr, "ListMgr_BatchInsert", (336, 346, 356, 362), true,
+        |l| batch_insert_no_tx(l, s, ids, attrs, update, numbers));
+    if r.is_ok() {
+        let k = if update { crate::lmgr::OPIDX_UPDATE } else { crate::lmgr::OPIDX_INSERT };
+        lmgr.nbop[k] += ids.len() as u32;
+    }
+    r
 }
 
 /// ListMgr_Update
@@ -445,7 +454,10 @@ pub fn update(lmgr: &mut Lmgr, s: &Schema, id: &EntryId, a: &AttrSet, numbers: b
         match lmgr.step(r, "ListMgr_Update", 143) {
             Err((_, true)) => continue,
             Err((rc, false)) => return Err(rc),
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                lmgr.nbop[crate::lmgr::OPIDX_UPDATE] += 1;
+                return Ok(());
+            }
         }
     }
 }
@@ -507,7 +519,11 @@ pub fn remove_no_tx(lmgr: &mut Lmgr, id: &EntryId, a: Option<&AttrSet>, last: bo
 
 /// ListMgr_Remove
 pub fn remove(lmgr: &mut Lmgr, id: &EntryId, a: Option<&AttrSet>, last: bool) -> Result<(), i32> {
-    in_transaction(lmgr, "ListMgr_Remove", (192, 201, 0, 211), false, |l| remove_no_tx(l, id, a, last))
+    let r = in_transaction(lmgr, "ListMgr_Remove", (192, 201, 0, 211), false, |l| remove_no_tx(l, id, a, last));
+    if r.is_ok() {
+        lmgr.nbop[crate::lmgr::OPIDX_RM] += 1;
+    }
+    r
 }
 
 /// The SOFT_RM columns of `m` (attrmask2fieldlist, T_SOFTRM)

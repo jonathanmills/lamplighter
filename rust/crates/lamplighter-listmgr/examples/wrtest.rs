@@ -318,6 +318,22 @@ fn main() {
         let s = &schema;
         let rc = |r: Result<(), i32>| r.err().unwrap_or(0);
         match f[0] {
+            b"exists" if n == 2 => {
+                let Some(id) = parse_id(f[1]) else { bad() };
+                let _ = writeln!(out, "exists {}", lamplighter_listmgr::get::exists(l, &id));
+            }
+            b"count" => {
+                let (r, c) = match lamplighter_listmgr::get::entry_count(l) {
+                    Ok(c) => (0, c),
+                    Err(e) => (e, 0),
+                };
+                let _ = writeln!(out, "count rc={r} {c}");
+            }
+            b"nbop" => {
+                use lamplighter_listmgr::lmgr::*;
+                let _ = writeln!(out, "nbop get={} ins={} upd={} rm={}", l.nbop[OPIDX_GET], l.nbop[OPIDX_INSERT],
+                    l.nbop[OPIDX_UPDATE], l.nbop[OPIDX_RM]);
+            }
             b"force" => {
                 l.force_commit = true;
                 let _ = writeln!(out, "force");

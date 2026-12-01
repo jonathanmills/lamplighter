@@ -315,7 +315,10 @@ fn mass_remove(lmgr: &mut Lmgr, s: &Schema, mut f: Option<&mut Filter>, soft_rm:
         match lmgr.step(r, func, 729) {
             Err((_, true)) => continue,
             Err((rc, false)) => return Err(rc),
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                lmgr.nbop[crate::lmgr::OPIDX_RM] += count;
+                return Ok(());
+            }
         }
     }
 }
@@ -387,7 +390,10 @@ pub fn soft_remove(lmgr: &mut Lmgr, s: &Schema, id: &EntryId, old: &AttrSet, num
         match lmgr.step(r, func, 828) {
             Err((_, true)) => continue,
             Err((rc, false)) => return Err(rc),
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                lmgr.nbop[crate::lmgr::OPIDX_RM] += 1;
+                return Ok(());
+            }
         }
     }
 }
