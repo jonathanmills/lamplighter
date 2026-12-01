@@ -29,6 +29,12 @@ pub struct Lmgr {
     last_err: (&'static str, u32),
     retry_min: i64,
     retry_max: i64,
+    /// lmgr_config.commit_behavior: 0 autocommit, 1 transactions, n > 1
+    /// a commit every n operations
+    pub commit_behavior: u32,
+    /// operations since the last commit (periodic commits)
+    pub last_commit: u32,
+    pub force_commit: bool,
 }
 
 /// db_is_retryable
@@ -53,6 +59,9 @@ impl Lmgr {
             last_err: ("", 0),
             retry_min: cfg.connect_retry_min,
             retry_max: cfg.connect_retry_max,
+            commit_behavior: cfg.commit_behavior,
+            last_commit: 0,
+            force_commit: false,
         })
     }
 

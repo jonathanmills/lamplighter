@@ -24,6 +24,7 @@ pub mod matching;
 pub mod mysql;
 pub mod report;
 pub mod schema;
+pub mod write;
 
 /// The list manager's result codes (DB_* in list_mgr.h).
 pub mod rc {
