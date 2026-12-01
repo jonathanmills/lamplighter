@@ -65,13 +65,33 @@ pub struct AttrSet {
     pub last_mdchange: u64,
     pub nlink: u64,
     pub mode: u32,
+    pub parent_id: EntryId,
+    pub depth: u32,
+    pub dircount: u32,
+    pub avgsize: u64,
+    pub projid: u32,
+    /// the fileclass list, without the separators of its database form
+    pub fileclass: Vec<u8>,
+    /// a symbolic link's target
+    pub link: Vec<u8>,
     /// status values, by status manager instance (None: not set)
     pub status: Vec<Option<Vec<u8>>>,
+    /// status manager attributes, by index in the registry's attribute
+    /// list, as the database returns them (None: not set)
+    pub sm_info: Vec<Option<Vec<u8>>>,
 }
 
 impl AttrSet {
     pub fn has(&self, index: u32) -> bool {
         crate::schema::mask_test(&self.mask, index)
+    }
+
+    /// A status manager attribute, if set.
+    pub fn sm_info_of(&self, index: u32) -> Option<&[u8]> {
+        if self.mask.sm_info & (1u64 << index) == 0 {
+            return None;
+        }
+        self.sm_info.get(index as usize).and_then(|s| s.as_deref())
     }
 
     /// The status of an instance, if set.

@@ -5,8 +5,9 @@
 
 //! Matching an entry's attributes against a boolean expression
 //! (entry_matches), for the conditions the read-only tools evaluate in
-//! memory: owner, group, type, status, name and size. The other criteria
-//! come with lux-find (stage 3).
+//! memory: those lux-du and lux-find build from their options (owner,
+//! group, type, status, name, size, links, times and fileclass), and
+//! depth and dircount.
 
 use std::ffi::CString;
 
@@ -147,7 +148,41 @@ fn eval(ctx: &MatchCtx, id: &EntryId, a: &AttrSet, t: &Triplet) -> Match {
             };
             b2m(if t.op == Comp::Equal { rc } else { !rc })
         }
-        // other criteria: with lux-find (stage 3)
+        Crit::Depth | Crit::Dircount | Crit::Nlink => {
+            let (idx, name, v) = match t.crit {
+                Crit::Depth => (ATTR_INDEX_DEPTH, "depth", a.depth as i32),
+                Crit::Dircount => (ATTR_INDEX_DIRCOUNT, "dircount", a.dircount as i32),
+                _ => (ATTR_INDEX_NLINK, "nlink", a.nlink as i32),
+            };
+            if !a.has(idx) {
+                return missing(ctx, id, name);
+            }
+            b2m(int_compare(ctx.log, v, t.op, int_of(&t.val) as i32))
+        }
+        Crit::LastAccess | Crit::LastMod | Crit::Creation | Crit::LastMdchange => {
+            let (idx, name, v) = match t.crit {
+                Crit::LastAccess => (ATTR_INDEX_LAST_ACCESS, "last_access", a.last_access),
+                Crit::LastMod => (ATTR_INDEX_LAST_MOD, "last_mod", a.last_mod),
+                Crit::Creation => (ATTR_INDEX_CREATION_TIME, "creation_time", a.creation_time),
+                _ => (ATTR_INDEX_LAST_MDCHANGE, "last_mdchange", a.last_mdchange),
+            };
+            if !a.has(idx) {
+                return missing(ctx, id, name);
+            }
+            // int_compare(time(NULL) - attr, op, duration), in C ints
+            // SAFETY: time(NULL)
+            let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+            b2m(int_compare(ctx.log, now.wrapping_sub(v as u32 as i64) as i32, t.op, int_of(&t.val) as i32))
+        }
+        Crit::Fileclass => {
+            // match_fileclass_list: any '+'-separated class matching the pattern
+            let list: &[u8] = if a.has(ATTR_INDEX_FILECLASS) { &a.fileclass } else { b"" };
+            let pat = str_of(&t.val);
+            let rc = list.split(|&c| c == b'+').filter(|c| !c.is_empty()).any(|c| test_regexp(pat, c, 0));
+            b2m(if eq_like { rc } else { !rc })
+        }
+        // rm_time, Lustre criteria, status manager attributes and xattrs
+        // are not evaluated by the read-only tools
         _ => Match::Err,
     }
 }

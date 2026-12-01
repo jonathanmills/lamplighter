@@ -503,6 +503,21 @@ pub enum FTable {
     Annex,
     Dnames,
     Acct,
+    /// T_NONE: every table, each field prefixed with its own
+    None,
+}
+
+/// field2table (the tables of a POSIX build)
+fn field2table(i: u32) -> FTable {
+    if is_main_field(i) {
+        FTable::Main
+    } else if is_names_field(i) {
+        FTable::Dnames
+    } else if is_annex_field(i) {
+        FTable::Annex
+    } else {
+        FTable::None
+    }
 }
 
 impl FTable {
@@ -512,14 +527,18 @@ impl FTable {
             FTable::Annex => ANNEX_TABLE,
             FTable::Dnames => DNAMES_TABLE,
             FTable::Acct => ACCT_TABLE,
+            FTable::None => "",
         }
     }
-    fn table(self) -> Table {
+
+    /// match_table, or any non-stripe field for T_NONE
+    fn matches(self, s: &Schema, i: u32) -> bool {
         match self {
-            FTable::Main => Table::Main,
-            FTable::Annex => Table::Annex,
-            FTable::Dnames => Table::Dnames,
-            FTable::Acct => Table::Acct,
+            FTable::Main => s.match_table(Table::Main, i),
+            FTable::Annex => s.match_table(Table::Annex, i),
+            FTable::Dnames => s.match_table(Table::Dnames, i),
+            FTable::Acct => s.match_table(Table::Acct, i),
+            FTable::None => !is_stripe_field(i),
         }
     }
 }
@@ -557,7 +576,8 @@ fn field_ref(s: &Schema, out: &mut Vec<u8>, table: FTable, index: u32, prefix: b
         panic!("filter on a function attribute");
     }
     if prefix {
-        out.extend_from_slice(table.name().as_bytes());
+        let t = if table == FTable::None { field2table(index) } else { table };
+        out.extend_from_slice(t.name().as_bytes());
         out.push(b'.');
     }
     out.extend_from_slice(s.field_name(index).as_bytes());
@@ -573,7 +593,7 @@ pub fn filter2str(s: &Schema, conn: &Conn, out: &mut Vec<u8>, f: &mut Filter, ta
     let l = &conn.log.clone();
     for i in 0..f.items.len() {
         let index = f.items.get(find_my_table_idx(f, i)).map_or(0, |x| x.index);
-        let m = s.match_table(table.table(), index);
+        let m = table.matches(s, index);
         if is_dirattr(index) {
             log(l, LVL_FULL, format!("Special filter on dir attribute '{}'", s.field_name(index)).as_bytes());
             continue;
@@ -631,7 +651,7 @@ pub fn filter2str(s: &Schema, conn: &Conn, out: &mut Vec<u8>, f: &mut Filter, ta
             }
             let mut comp = it.comp;
             if index < ATTR_COUNT && FIELD_INFOS[index as usize].flags & SEPD_LIST != 0 {
-                // fileclass lists: with lux-find (stage 3)
+                // always match '%+<item>+%': LIKE and UNLIKE
                 comp = match comp {
                     Cmp::Equal => Cmp::Like,
                     Cmp::NotEqual => Cmp::Unlike,
@@ -641,7 +661,16 @@ pub fn filter2str(s: &Schema, conn: &Conn, out: &mut Vec<u8>, f: &mut Filter, ta
             }
             out.extend_from_slice(compar2str(comp).as_bytes());
             if !matches!(comp, Cmp::IsNull | Cmp::NotNull) {
-                print_value(conn, out, field_type(s, index), &it.value, numbers);
+                match &it.value {
+                    // separated_list2match: an item is matched with '%+<item>+%'
+                    FValue::Str(Some(v)) if index < ATTR_COUNT && FIELD_INFOS[index as usize].flags & SEPD_LIST != 0 => {
+                        // (snprintf in a 1024-byte buffer)
+                        let mut m = cat!(b"%+", v, b"+%");
+                        m.truncate(1023);
+                        print_value(conn, out, field_type(s, index), &FValue::Str(Some(m)), numbers);
+                    }
+                    v => print_value(conn, out, field_type(s, index), v, numbers),
+                }
             }
             nbfields += 1;
             if it.flags & FILTER_FLAG_NOT != 0 {

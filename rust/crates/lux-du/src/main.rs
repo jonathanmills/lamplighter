@@ -15,10 +15,7 @@
 //! configuration loads leniently: an unknown user or group in a policy
 //! condition is reported, not fatal, since lux-du never acts on files.
 
-use std::ffi::{CStr, CString};
 use std::io::Write;
-use std::os::raw::{c_char, c_int};
-use std::os::unix::ffi::OsStrExt;
 
 use lamplighter_config::attrs::*;
 use lamplighter_config::boolexpr::{self, BoolOp, Comp, Crit, Node, Triplet, Value};
@@ -34,6 +31,7 @@ use lamplighter_listmgr::lmgr::{check_last_fs, Lmgr};
 use lamplighter_listmgr::matching::{entry_matches, Match, MatchCtx};
 use lamplighter_listmgr::report::{self, Field, ReportType, Sort};
 use lamplighter_listmgr::schema::Schema;
+use lamplighter_tools::{self as tools, lmgr_err2str, lstat, scan_sfid, strerror, Getopt, Out, NO_ARG, REQ_ARG};
 
 const DU_TAG: &str = "du";
 const TYPE_HELP: &str = "'f' (file), 'd' (dir), 'l' (symlink), 'b' (block), 'c' (char), 'p' (named pipe/FIFO), 's' (socket)";
@@ -83,17 +81,6 @@ const TYPE_COUNT: usize = 8;
 const STAT_NAMES: [&str; TYPE_COUNT] = ["?", "symlink", "dir", "file", "chr", "blk", "fifo", "sock"];
 
 /// The output (printf to stdout, buffered as stdio is)
-struct Out(std::io::BufWriter<std::io::Stdout>);
-
-impl Out {
-    fn write(&mut self, b: &[u8]) {
-        let _ = self.0.write_all(b);
-    }
-    fn flush(&mut self) {
-        let _ = self.0.flush();
-    }
-}
-
 fn c_fmt(format: &[u8], v: f64) -> String {
     String::from_utf8_lossy(&lamplighter_config::cvt::fmt_f64(format, v)).into_owned()
 }
@@ -184,108 +171,6 @@ fn opt2type(s: &[u8]) -> Option<&'static str> {
     })
 }
 
-fn access(p: &[u8]) -> bool {
-    let Ok(c) = CString::new(p) else { return false };
-    // SAFETY: a valid C string.
-    unsafe { libc::access(c.as_ptr(), libc::F_OK) == 0 }
-}
-
-fn fnmatch(pat: &str, s: &[u8]) -> bool {
-    let p = CString::new(pat).expect("no NUL");
-    let Ok(v) = CString::new(s) else { return false };
-    // SAFETY: two valid C strings.
-    unsafe { libc::fnmatch(p.as_ptr(), v.as_ptr(), 0) == 0 }
-}
-
-/// SearchConfig: the configuration file to use. Err(unmatched) when none
-/// (or several) match.
-fn search_config(cfg_in: &[u8]) -> Result<(Vec<u8>, bool), Vec<u8>> {
-    let dir = format!("{}/lamplighter.d", lamplighter_common::build::SYSCONFDIR);
-    let env = std::env::var_os("LAMPLIGHTER_CFG_DEFAULT").map(|v| v.as_bytes().to_vec());
-    let cfg: Option<Vec<u8>> = if cfg_in.is_empty() { env } else { Some(cfg_in.to_vec()) };
-    let unmatched = match &cfg {
-        Some(c) => lamplighter_config::cstr(c)[..c.len().min(1023)].to_vec(),
-        None => format!("{dir}/*.conf").into_bytes(),
-    };
-    match cfg.filter(|c| !c.is_empty()) {
-        None => {
-            let mut found = 0;
-            let mut out = Vec::new();
-            if let Ok(rd) = std::fs::read_dir(&dir) {
-                for e in rd.flatten() {
-                    let name = e.file_name();
-                    let n = name.as_bytes();
-                    if n.first() == Some(&b'.') || (!fnmatch("*.conf", n) && !fnmatch("*.cfg", n)) {
-                        continue;
-                    }
-                    out = cat!(dir, b"/", n);
-                    if access(&out) {
-                        found += 1;
-                        if found >= 2 {
-                            break;
-                        }
-                    }
-                }
-            }
-            if found == 1 { Ok((out, true)) } else { Err(unmatched) }
-        }
-        Some(c) => {
-            if access(&c) {
-                return Ok((c[..c.len().min(1023)].to_vec(), false));
-            }
-            if c.contains(&b'/') {
-                return Err(unmatched);
-            }
-            let has_ext = c.contains(&b'.');
-            let cp = &c[..c.len().min(1023)];
-            if has_ext {
-                let p = cat!(dir, b"/", cp);
-                if access(&p) {
-                    return Ok((p, true));
-                }
-            }
-            for ext in [".conf", ".cfg"] {
-                let p = cat!(dir, b"/", cp, ext);
-                if access(&p) {
-                    return Ok((p, true));
-                }
-            }
-            Err(unmatched)
-        }
-    }
-}
-
-fn strerror(e: i32) -> String {
-    // SAFETY: strerror returns a valid C string.
-    unsafe { CStr::from_ptr(libc::strerror(e)).to_string_lossy().into_owned() }
-}
-
-/// lmgr_err2str
-fn lmgr_err2str(rc: i32) -> &'static str {
-    match rc {
-        0 => "success",
-        2 => "entry doesn't exist",
-        3 => "entry already exists",
-        4 => "end of list",
-        5 => "obsolete info",
-        6 => "connection failure",
-        7 => "request error",
-        8 => "buffer is too small",
-        9 => "out of memory",
-        10 => "missing attribute",
-        11 => "operation not supported",
-        12 => "invalid argument",
-        13 => "read-only attribute",
-        14 => "operation not allowed",
-        15 => "trigger doesn't exist",
-        16 => "deadlock or timeout",
-        17 => "invalid DB schema",
-        18 => "schema needs to be altered",
-        19 => "robinhood signal shutdown",
-        _ => "unknown error",
-    }
-}
-
 /// The program's state, once the configuration and the database are set.
 struct Du<'r> {
     opts: Opts,
@@ -313,26 +198,6 @@ fn dir_info() -> [Field; 4] {
     ]
 }
 
-/// sscanf(s, SFID): "0X<hex>/<dec>"
-fn scan_sfid(s: &[u8]) -> Option<EntryId> {
-    let c = CString::new(lamplighter_config::cstr(s)).ok()?;
-    let (mut k, mut i): (u64, u64) = (0, 0);
-    // SAFETY: the format matches the two arguments.
-    let n = unsafe {
-        libc::sscanf(c.as_ptr(), b"0X%lX/%lu\0".as_ptr() as *const c_char, &mut k as *mut u64, &mut i as *mut u64)
-    };
-    if n == 2 { Some(EntryId { fs_key: k, inode: i }) } else { None }
-}
-
-fn lstat(p: &[u8]) -> Option<libc::stat> {
-    let c = CString::new(lamplighter_config::cstr(p)).ok()?;
-    // SAFETY: a valid path and buffer.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        (libc::lstat(c.as_ptr(), &mut st) == 0).then_some(st)
-    }
-}
-
 impl Du<'_> {
     fn display(&self, level: i32, msg: &[u8]) {
         logs::display(&self.log, level, DU_TAG, msg);
@@ -340,35 +205,7 @@ impl Du<'_> {
 
     /// Path2Id
     fn path2id(&self, path: &[u8]) -> Result<EntryId, i32> {
-        let c = CString::new(lamplighter_config::cstr(path)).map_err(|_| -libc::EINVAL)?;
-        // SAFETY: realpath(path, NULL) allocates the result, freed below.
-        let rpath = unsafe {
-            let r = libc::realpath(c.as_ptr(), std::ptr::null_mut());
-            if r.is_null() {
-                let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                logs::display(&self.log, LVL_CRIT, "Path2Id", &cat!(b"Error in realpath(", path, b"): ", strerror(e)));
-                return Err(-e);
-            }
-            let v = CStr::from_ptr(r).to_bytes().to_vec();
-            libc::free(r as *mut libc::c_void);
-            v
-        };
-        if rpath.len() >= 4096 {
-            logs::display(&self.log, LVL_CRIT, "Path2Id", b"Path length is too long!");
-            return Err(-libc::ENAMETOOLONG);
-        }
-        let mnt = &self.fs.mount_point;
-        if !rpath.starts_with(mnt) {
-            let mnts: &[u8] = if mnt.is_empty() { b"(null)" } else { mnt };
-            if rpath.as_slice() != lamplighter_config::cstr(path) {
-                logs::display(&self.log, LVL_CRIT, "Path2Id", &cat!(b"Error: ", path, b" (", rpath,
-                    b") is not under filesystem root ", mnts));
-            } else {
-                logs::display(&self.log, LVL_CRIT, "Path2Id", &cat!(b"Error: ", path, b" is not under filesystem root ", mnts));
-            }
-            return Err(-libc::EINVAL);
-        }
-        self.fs.path2id(&self.log, path)
+        tools::path2id(&self.log, &self.fs, path)
     }
 
     /// retrieve_root_id
@@ -432,7 +269,7 @@ impl Du<'_> {
     fn scrub(&mut self, roots: &[Wagon], st: &mut [Stat; TYPE_COUNT]) -> i32 {
         let Du { lmgr, schema, parent_filter, log, numbers, .. } = self;
         let (schema, log, numbers) = (&*schema, &*log, *numbers);
-        let mut cb = |lm: &mut Lmgr, ids: &[Wagon]| dircb(lm, schema, parent_filter, log, numbers, ids, st);
+        let mut cb = |lm: &mut Lmgr, ids: &[Wagon], _: &[AttrSet]| dircb(lm, schema, parent_filter, log, numbers, ids, st);
         get::scrub(lmgr, schema, roots, AttrMask::std(DISP_MASK), numbers, &mut cb)
     }
 
@@ -540,25 +377,9 @@ fn dircb(lmgr: &mut Lmgr, schema: &Schema, parent_filter: &mut Filter, log: &Log
     0
 }
 
-#[repr(C)]
-struct LongOpt {
-    name: *const c_char,
-    has_arg: c_int,
-    flag: *mut c_int,
-    val: c_int,
-}
-
-extern "C" {
-    fn getopt_long(argc: c_int, argv: *const *mut c_char, optstring: *const c_char, longopts: *const LongOpt,
-                   longindex: *mut c_int) -> c_int;
-    static mut optarg: *mut c_char;
-    static mut optind: c_int;
-}
-
 fn main() {
-    let argv0 = std::env::args_os().next().map(|a| a.as_bytes().to_vec()).unwrap_or_default();
-    let bin = String::from_utf8_lossy(argv0.rsplit(|&c| c == b'/').next().unwrap_or(b"")).into_owned();
-    let mut out = Out(std::io::BufWriter::new(std::io::stdout()));
+    let bin = tools::bin_name();
+    let mut out = Out::new();
     let code = run(&bin, &mut out);
     out.flush();
     std::process::exit(code);
@@ -566,33 +387,17 @@ fn main() {
 
 /// The C main(), returning its exit status.
 fn run(bin: &str, out: &mut Out) -> i32 {
-    // argv for getopt_long, which permutes it in place
-    let cargs: Vec<CString> = std::env::args_os().map(|a| CString::new(a.as_bytes()).unwrap_or_default()).collect();
-    let mut argv: Vec<*mut c_char> = cargs.iter().map(|c| c.as_ptr() as *mut c_char).collect();
-    argv.push(std::ptr::null_mut());
-    let names = ["user", "group", "type", "status", "sum", "count", "bytes", "kilo", "mega", "human-readable", "details",
-                 "config-file", "log-level", "help", "version"];
-    let cnames: Vec<CString> = names.iter().map(|n| CString::new(*n).expect("no NUL")).collect();
-    let spec: [(c_int, u8); 15] = [(1, b'u'), (1, b'g'), (1, b't'), (1, b'S'), (0, b's'), (0, b'c'), (0, b'b'), (0, b'k'),
-        (0, b'm'), (0, b'H'), (0, b'd'), (1, b'f'), (1, b'l'), (0, b'h'), (0, b'V')];
-    let mut longopts: Vec<LongOpt> = spec.iter().zip(&cnames)
-        .map(|(&(has_arg, val), n)| LongOpt { name: n.as_ptr(), has_arg, flag: std::ptr::null_mut(), val: val as c_int })
-        .collect();
-    longopts.push(LongOpt { name: std::ptr::null(), has_arg: 0, flag: std::ptr::null_mut(), val: 0 });
-    let short = CString::new("u:g:t:S:scbkmHdf:l:hV").expect("no NUL");
+    let long = [("user", REQ_ARG, b'u'), ("group", REQ_ARG, b'g'), ("type", REQ_ARG, b't'), ("status", REQ_ARG, b'S'),
+                ("sum", NO_ARG, b's'), ("count", NO_ARG, b'c'), ("bytes", NO_ARG, b'b'), ("kilo", NO_ARG, b'k'),
+                ("mega", NO_ARG, b'm'), ("human-readable", NO_ARG, b'H'), ("details", NO_ARG, b'd'),
+                ("config-file", REQ_ARG, b'f'), ("log-level", REQ_ARG, b'l'), ("help", NO_ARG, b'h'), ("version", NO_ARG, b'V')]
+        .map(|(n, a, v)| (n, a, v as i32));
+    let mut getopt = Getopt::new("u:g:t:S:scbkmHdf:l:hV", &long, false);
     let mut o = Opts { user: None, group: None, type_: None, status: None, what: What::Usage, how: How::Kilo, sum: false };
     let mut config: Vec<u8> = Vec::new();
     let mut forced: Option<i32> = None;
-    loop {
-        let mut idx: c_int = 0;
-        // SAFETY: argv is NULL-terminated and outlives the parsing; the
-        // option table ends with a zero entry.
-        let c = unsafe { getopt_long((argv.len() - 1) as c_int, argv.as_ptr(), short.as_ptr(), longopts.as_ptr(), &mut idx) };
-        if c == -1 {
-            break;
-        }
-        // SAFETY: getopt_long sets optarg for options with an argument.
-        let arg = || unsafe { if optarg.is_null() { Vec::new() } else { CStr::from_ptr(optarg).to_bytes().to_vec() } };
+    while let Some((c, optarg)) = getopt.next() {
+        let arg = || optarg.clone().unwrap_or_default();
         match c as u8 {
             b's' => o.sum = true,
             b'c' => o.what = What::Count,
@@ -626,24 +431,10 @@ fn run(bin: &str, out: &mut Out) -> i32 {
                     }
                 }
             }
-            b'S' => {
-                // parse_status_arg("-status", arg, mandatory value)
-                let a = arg();
-                let Some(colon) = a.iter().position(|&c| c == b':') else {
-                    eprintln!("Invalid argument for -status: <status_name>:<status_value> expected");
-                    return libc::EINVAL;
-                };
-                let mut name = a[..colon].to_vec();
-                let value = a[colon + 1..].to_vec();
-                if name.is_empty() {
-                    eprintln!("Invalid argument for -status: <status_name>:<status_value> expected");
-                    return libc::EINVAL;
-                }
-                if name.len() > 7 && name.ends_with(b"_status") {
-                    name.truncate(name.len() - 7);
-                }
-                o.status = Some((name, value));
-            }
+            b'S' => match tools::parse_status_arg("-status", optarg.as_deref(), true) {
+                Ok((name, value)) => o.status = Some((name, value.unwrap_or_default())),
+                Err(rc) => return rc,
+            },
             b'f' => {
                 let a = arg();
                 config = a[..a.len().min(1023)].to_vec();
@@ -672,13 +463,9 @@ fn run(bin: &str, out: &mut Out) -> i32 {
             }
         }
     }
-    // SAFETY: getopt_long is done; optind indexes the permuted argv.
-    let first = unsafe { optind } as usize;
-    let rest: Vec<Vec<u8>> = argv[first..argv.len() - 1].iter()
-        // SAFETY: entries of argv are the C strings above.
-        .map(|&p| unsafe { CStr::from_ptr(p) }.to_bytes().to_vec()).collect();
+    let rest = getopt.rest();
 
-    let (config, changed) = match search_config(&config) {
+    let (config, changed) = match tools::search_config(&config) {
         Ok(x) => x,
         Err(unmatched) => {
             let _ = std::io::stderr().write_all(&cat!(b"No config file (or too many) found matching ", unmatched, b"\n"));
@@ -734,40 +521,12 @@ fn run(bin: &str, out: &mut Out) -> i32 {
     let mut smi = None;
     let mut status_value = Vec::new();
     if let Some((name, value)) = &o.status {
-        let reg = &loaded.registry;
-        let found = match reg.by_name(name) {
-            Some(s) => Some(s.smi_index),
-            None => {
-                let pols = loaded.policies.as_ref().expect("the policies module");
-                match pols.policy_list.iter().find(|p| lamplighter_config::cvt::eq_nocase(&p.name, name)) {
-                    Some(p) => match p.status_mgr {
-                        Some(s) => Some(s),
-                        None => {
-                            let _ = std::io::stderr().write_all(&cat!(b"ERROR: policy '", name, b"' doesn't manage status\n"));
-                            return -libc::ENOENT;
-                        }
-                    },
-                    None => {
-                        let _ = std::io::stderr().write_all(&cat!(b"ERROR: status manager or policy '", name,
-                            b"' is not defined\n"));
-                        return -libc::EINVAL;
-                    }
-                }
+        match tools::check_status_args(&loaded.registry, loaded.policies.as_ref(), name, Some(value)) {
+            Ok((s, v)) => {
+                smi = Some(s);
+                status_value = v.unwrap_or_default();
             }
-        };
-        smi = found;
-        status_value = value.clone();
-        if !value.is_empty() {
-            let sm = reg.smi(smi.expect("found")).sm;
-            match sm.status(value) {
-                Some(v) => status_value = v.as_bytes().to_vec(),
-                None => {
-                    let allowed = sm.allowed();
-                    let _ = std::io::stderr().write_all(&cat!(b"ERROR: unexpected value for ", name, b"_status: '", value,
-                        b"'. Expected values are: ", &allowed[..allowed.len().min(1023)], b"\n"));
-                    return -libc::EINVAL;
-                }
-            }
+            Err(rc) => return rc,
         }
     }
 

@@ -10,12 +10,13 @@ publish = false
 
 [features]
 # Mirror configure's choices (see ../../Makefile.am); default: POSIX build.
-lustre = ["lamplighter-listmgr/lustre", "lamplighter-common/lustre"]
-fid = ["lamplighter-listmgr/fid", "lamplighter-common/fid"]
-changelogs = ["lamplighter-listmgr/changelogs", "lamplighter-common/changelogs"]
+lustre = ["lamplighter-listmgr/lustre", "lamplighter-common/lustre", "lamplighter-tools/lustre"]
+fid = ["lamplighter-listmgr/fid", "lamplighter-common/fid", "lamplighter-tools/fid"]
+changelogs = ["lamplighter-listmgr/changelogs", "lamplighter-common/changelogs", "lamplighter-tools/changelogs"]
 
 [dependencies]
 libc.workspace = true
 lamplighter-common = { path = "../lamplighter-common" }
 lamplighter-config = { path = "../lamplighter-config" }
 lamplighter-listmgr = { path = "../lamplighter-listmgr" }
+lamplighter-tools = { path = "../lamplighter-tools" }

@@ -1,0 +1,21 @@
+[package]
+name = "lamplighter-tools"
+description = "What Lamplighter's command-line tools share (Robinhood's cmd_helpers.c), in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Mirror configure's choices (see ../../Makefile.am); default: POSIX build.
+lustre = ["lamplighter-listmgr/lustre", "lamplighter-common/lustre"]
+fid = ["lamplighter-listmgr/fid", "lamplighter-common/fid"]
+changelogs = ["lamplighter-listmgr/changelogs", "lamplighter-common/changelogs"]
+
+[dependencies]
+libc.workspace = true
+lamplighter-common = { path = "../lamplighter-common" }
+lamplighter-config = { path = "../lamplighter-config" }
+lamplighter-listmgr = { path = "../lamplighter-listmgr" }

@@ -31,8 +31,8 @@ check-local:
 	+cd "$(srcdir)" && $(CARGO_ENV) "$(CARGO)" test $(CARGO_FLAGS) --workspace
 	cd "$(srcdir)" && python3 tools/check_licences.py Cargo.toml
 
-# The Rust tools that replace C ones (doc/RUST-PLAN.md): lux-du
-RUST_BIN = lux-du
+# The Rust tools that replace C ones (doc/RUST-PLAN.md): lux-du, lux-find
+RUST_BIN = lux-du lux-find
 
 install-exec-local:
 	$(MKDIR_P) "$(DESTDIR)$(bindir)"

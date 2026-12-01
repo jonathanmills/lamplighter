@@ -133,6 +133,10 @@ pub struct Schema<'a> {
     pub softrm_attr_set: AttrMask,
     /// the C code's lmgr_config.acct, once disable_acct() has run
     pub acct_disabled: bool,
+    /// global_config.fs_path and get_root_id(), which full paths are
+    /// built from (set by the tool once the filesystem is known)
+    pub fs_path: Vec<u8>,
+    pub root_id: crate::fsinfo::EntryId,
 }
 
 fn is_std(i: u32) -> bool {
@@ -222,6 +226,8 @@ impl<'a> Schema<'a> {
             acct_pk_attr_set: acct_pk,
             softrm_attr_set: softrm,
             acct_disabled: false,
+            fs_path: Vec::new(),
+            root_id: Default::default(),
         };
         let mut cookie = -1;
         while let Some(i) = s.attr_index_iter(0, &mut cookie) {
