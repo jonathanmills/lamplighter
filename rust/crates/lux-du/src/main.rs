@@ -223,7 +223,8 @@ impl Du<'_> {
     }
 
     fn add_stats(&self, st: &mut [Stat; TYPE_COUNT], id: &EntryId, a: &AttrSet) {
-        let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.smi };
+        let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.smi, no_warning: false,
+            fs_path: &self.g.fs_path, reg: None };
         let matches = match &self.expr {
             None => true,
             Some(e) => entry_matches(&ctx, id, a, e) == Match::Match,

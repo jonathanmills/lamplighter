@@ -148,7 +148,12 @@ Stage 5 is done in three steps:
   compared like stage 2a, on edge cases, the test suite and templates,
   and by fuzzing); 5b.3 a test-only Rust engine: the walk and the
   pipeline, one thread; 5b.4 the status managers' scan-time code; 5b.5
-  threads.
+  threads. 5b.3 so far: the list manager's counters, ListMgr_Exists and
+  ListMgr_EntryCount (compared with wrtest), and the pipeline's matching:
+  every kind of condition (paths and trees, extended attributes, status
+  manager attributes, the tolerant mode that lets a missing attribute
+  "could match"), match_classes and add_matching_scopes_mask, compared
+  with wrtest on attribute sets built to reach each condition.
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 

@@ -83,6 +83,12 @@ done
 # and with the debug messages
 sed -e "s|debug_level = MAJOR;|debug_level = DEBUG;|" "$env/write/transaction.conf" > "$env/write/debug.conf"
 
+# Stage 5b: files with and without an extended attribute, for the
+# fileclass matching cases
+mkdir -p "$env/xattr"
+: > "$env/xattr/blue" && : > "$env/xattr/plain"
+python3.12 -c 'import os, sys; os.setxattr(sys.argv[1], "user.color", b"blue")' "$env/xattr/blue"
+
 # lamplighter-report's activity, deferred removal and maintenance reports:
 # a copy of the test database in other states (a scan running, a policy
 # run in progress, usage checked, entries removed), which the maintenance

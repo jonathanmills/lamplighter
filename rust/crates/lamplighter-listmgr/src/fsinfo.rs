@@ -122,7 +122,7 @@ pub struct FsInfo {
     pub root_id: EntryId,
 }
 
-fn strerror(e: i32) -> String {
+pub(crate) fn strerror(e: i32) -> String {
     // SAFETY: strerror returns a valid C string.
     unsafe { CStr::from_ptr(libc::strerror(e)).to_string_lossy().into_owned() }
 }

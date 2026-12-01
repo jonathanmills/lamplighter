@@ -42,6 +42,8 @@
  *   exists|ID             ListMgr_Exists
  *   count                 ListMgr_EntryCount
  *   nbop                  the session's operation counters (lmgr_t nbop[])
+ *   classes|ID|ATTRS      match_classes: the fileclasses the entry matches
+ *   scopes|ID|ATTRS|T     add_matching_scopes_mask (T: 1 tolerant, 0 not)
  * ID is a database key (<fs_key>:<inode> in hexadecimal). ATTRS is a list
  * of column=value separated by '&', values with %XX escapes: the columns
  * of the standard attributes, of statuses (<policy>_status) and of status
@@ -58,6 +60,7 @@
 #include "database.h"
 #include "listmgr_common.h"
 #include "status_manager.h"
+#include "policy_rules.h"
 
 #include "rbh_misc.h"
 
@@ -380,6 +383,26 @@ int main(int argc, char **argv)
             printf("nbop get=%u ins=%u upd=%u rm=%u\n", lmgr.nbop[OPIDX_GET],
                    lmgr.nbop[OPIDX_INSERT], lmgr.nbop[OPIDX_UPDATE],
                    lmgr.nbop[OPIDX_RM]);
+        } else if (!strcmp(f[0], "classes") && n == 3) {
+            entry_id_t id;
+            attr_set_t a;
+
+            if (parse_id(f[1], &id) || parse_attrs(&a, f[2]))
+                goto bad;
+            match_classes(&id, &a, NULL);
+            printf("classes fileclass=%d class_update=%d ",
+                   ATTR_MASK_TEST(&a, fileclass), ATTR_MASK_TEST(&a, class_update));
+            esc(ATTR(&a, fileclass));
+            printf(" %u\n", ATTR(&a, class_update));
+        } else if (!strcmp(f[0], "scopes") && n == 4) {
+            entry_id_t id;
+            attr_set_t a;
+            uint32_t mask = 0;
+
+            if (parse_id(f[1], &id) || parse_attrs(&a, f[2]))
+                goto bad;
+            add_matching_scopes_mask(&id, &a, atoi(f[3]), &mask);
+            printf("scopes %x\n", mask);
         } else if (!strcmp(f[0], "force")) {
             ListMgr_ForceCommitFlag(&lmgr, true);
             printf("force\n");

@@ -218,7 +218,8 @@ impl State<'_> {
         match &self.expr {
             None => true,
             Some(e) => {
-                let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.filter_smi };
+                let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.filter_smi,
+                    no_warning: false, fs_path: &self.g.fs_path, reg: None };
                 entry_matches(&ctx, id, a, e) == Match::Match
             }
         }

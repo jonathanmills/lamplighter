@@ -306,6 +306,24 @@ fn main() {
                 let _ = writeln!(out, "sql");
                 continue;
             }
+            b"classes" if n == 3 => {
+                let (Some(id), Some(mut a)) = (parse_id(f[1]), parse_attrs(reg, numbers, f[2])) else { bad() };
+                let pols = loaded.policies.as_ref().expect("the policies");
+                lamplighter_listmgr::matching::match_classes(&log, &schema, pols, &g.fs_path, numbers, &id, &mut a, None);
+                let _ = out.write_all(&[format!("classes fileclass={} class_update={} ", a.has(ATTR_INDEX_FILECLASS) as i32,
+                    a.has(ATTR_INDEX_CLASS_UPDATE) as i32).as_bytes(), &esc(&a.fileclass),
+                    format!(" {}\n", a.class_update).as_bytes()].concat());
+                continue;
+            }
+            b"scopes" if n == 4 => {
+                let (Some(id), Some(a)) = (parse_id(f[1]), parse_attrs(reg, numbers, f[2])) else { bad() };
+                let pols = loaded.policies.as_ref().expect("the policies");
+                let mut mask = 0u32;
+                lamplighter_listmgr::matching::add_matching_scopes_mask(&log, &schema, pols, &g.fs_path, numbers, &id, &a,
+                    num(f[3]).unwrap_or(0) != 0, &mut mask);
+                let _ = writeln!(out, "scopes {mask:x}");
+                continue;
+            }
             b"dump" if n == 2 => {
                 let t = String::from_utf8_lossy(f[1]);
                 let _ = writeln!(out, "dump {t}");

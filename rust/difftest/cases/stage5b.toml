@@ -27,3 +27,51 @@ candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,entryproc,fsscan",
 stderr = true
 files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{here}/config-cases/modules/*.conf",
          "{src}/webui/devenv/engine/lamplighter.conf", "{here}/difftest.conf"]
+
+# Fileclass matching (match_classes) and policy scopes
+# (add_matching_scopes_mask, tolerant or not) as the pipeline uses them,
+# on attribute sets built to reach every kind of condition, with missing
+# attributes too. The clock is fixed for time conditions.
+[[case]]
+name = "matching: fileclasses and scopes"
+reference = ["{cwr}", "{here}/config-cases/match/match.conf"]
+candidate = ["{rust}/examples/wrtest", "{here}/config-cases/match/match.conf"]
+args = [
+        "classes|1:1|name=a.dat&fullpath=/data/home/alice/f1.dat&depth=3&type=file&size=2000000&uid=alice&gid=proj&nlink=2&last_access=1792544000&last_mod=1795999940&last_mdchange=1795827200&creation_time=1795136000",
+        "classes|1:2|name=README.TXT&fullpath=/data/scratch/x/README.TXT&depth=2&type=file&size=10&uid=bob&gid=nobody&nlink=1&last_access=1796000000&last_mod=1795992800&last_mdchange=1796000000&creation_time=1796000000",
+        "classes|1:3|name=core.1234&fullpath=/data/tmp/core.1234&type=fifo&size=0&depth=1",
+        "classes|1:4|name=deep&fullpath=/data/a/b/deep/c/d&type=dir&dircount=12&depth=5",
+        "classes|1:5|name=d&fullpath=/data/home&type=dir&dircount=3&depth=0",
+        "classes|1:6|name=l&fullpath=/data/home/l&type=symlink",
+        "classes|1:7|name=x",
+        "classes|1:8|",
+        "classes|1:9|fullpath=/data/home/bob/fx&type=file&uid=alfred&gid=g",
+        "classes|1:a|name=blue&fullpath=/build/difftest-env/xattr/blue&type=file&size=1",
+        "classes|1:b|name=plain&fullpath=/build/difftest-env/xattr/plain&type=file&size=1",
+        "classes|1:c|name=missing&fullpath=/build/difftest-env/xattr/nosuch&type=file&size=1",
+        "classes|1:d|type=file&size=1&checksum_lstchk=1795740800&checksum_status=ok&alert_lstalrt=5",
+        "classes|1:e|type=file&size=1&checksum_lstchk=0&checksum_status=failed&alert_lstalrt=0",
+        "classes|1:f|type=file&checksum_lstchk=1795996400",
+        "classes|1:10|fullpath=/data2/home/x&name=x&depth=0&type=dir",
+        "classes|1:11|fullpath=/data/HOME/A.txt&name=A.txt&type=file&size=11",
+        "scopes|1:1e|type=file&checksum_status=ok|1",
+        "scopes|1:1e|type=file&checksum_status=ok|0",
+        "scopes|1:1f|type=file&checksum_status=failed|1",
+        "scopes|1:1f|type=file&checksum_status=failed|0",
+        "scopes|1:20|type=file&checksum_status=ok&checksum_lstchk=1795740800|1",
+        "scopes|1:20|type=file&checksum_status=ok&checksum_lstchk=1795740800|0",
+        "scopes|1:21|type=file|1",
+        "scopes|1:21|type=file|0",
+        "scopes|1:22|type=dir|1",
+        "scopes|1:22|type=dir|0",
+        "scopes|1:23|type=dir&alert_lstalrt=0|1",
+        "scopes|1:23|type=dir&alert_lstalrt=0|0",
+        "scopes|1:24|type=dir&alert_lstalrt=12|1",
+        "scopes|1:24|type=dir&alert_lstalrt=12|0",
+        "scopes|1:25||1",
+        "scopes|1:25||0",
+        "scopes|1:26|size=3|1",
+        "scopes|1:26|size=3|0"]
+env = { LL_FAKE_TIME = "1796000000" }
+stderr = true
+sql = true
