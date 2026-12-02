@@ -291,3 +291,41 @@ exactly, and the web UI stays read-only against Robinhood's schema. Any
 change that alters what the engine stores or what a policy matches is a
 deliberate break with Robinhood behavior and needs the same treatment as a
 schema or compatibility change.
+
+---
+
+## 10. Name the read-only tools alike: `lux-report`
+
+**Idea:** rename `lamplighter-report` to `lux-report`, and change the
+naming rule so that it follows what a tool does rather than where it is
+installed (decided 2026-12-02):
+- **`lux-`:** the read-only query tools: `lux-find`, `lux-du` and
+  `lux-report`.
+- **`lamplighter`:** everything that runs or changes things: the daemon,
+  `lamplighter-diff`, `-undelete`, `-rebind`, `-config`, the helpers,
+  services, packages, users, paths and environment variables.
+
+**Why:** the three read-only tools are one family (all three are now
+Rust, built and tested together), and people expect a family to share a
+prefix. Under today's bin/sbin rule `lamplighter-report` is named
+correctly, because it is installed in `/usr/sbin`, but it reads as the
+odd one out next to `lux-find` and `lux-du`.
+
+**Questions:**
+- **Where it is installed:** `lux-report` can stay in `/usr/sbin` (man
+  section 8) as an admin tool, or move to `/usr/bin` for any user. Moving
+  it means deciding what a non-admin may see, as `lux-find` and `lux-du`
+  already do.
+- **How long the old name lives:** `lamplighter-report` shipped in 1.0,
+  so `doc/COMPATIBILITY.md` requires it to keep working: an alias in the
+  main package for at least one release, then only in
+  `lamplighter-compat`?
+- **The web UI scheduler `lamplighter-reports`:** item 8 suggests
+  renaming it too, since it is one letter from the command-line tool.
+
+**Fit:** a naming change only; no change to behavior, the database
+schema or the configuration syntax. To update together: the rule in
+`CLAUDE.md` and `doc/COMPATIBILITY.md`, `webui/devenv/tools/check_names.py`,
+`rust/Makefile.am`, the man page, `lamplighter.spec.in`, the
+`lamplighter-compat` links and every doc or script that names
+`lamplighter-report`. Until then, the current bin/sbin rule stands.
