@@ -479,7 +479,10 @@ Two cheap measures still apply (proposed):
   smartcard, that is one more PIN prompt.
 - **OIDC only for editing and approving.** The optional direct LDAP
   bind login has no second factor, so a user signed in that way may
-  view policies but not edit or approve them.
+  view policies but not edit or approve them. LDAP password login is
+  off by default, is disabled whenever OIDC is enabled, and can be
+  switched on only by a local admin, with a warning
+  (`doc/webui-design.md`, section 4.1).
 
 ## 12. Files, names and services (proposed)
 

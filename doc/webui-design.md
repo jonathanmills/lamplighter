@@ -87,9 +87,16 @@ Three concerns are kept separate:
 **Direct LDAP bind (optional).** For sites or situations without Keycloak:
 - The user submits a username and password over HTTPS. The back end finds the user's DN with the service account, then **binds as that DN** to verify the password. Passwords are never stored or logged.
 - Login rate limiting and lockout logging apply.
-- It is off by default when OIDC is configured.
+- It is off by default (`login.ldap_bind_enabled: false`). Many sites keep no passwords in LDAP at all (smartcard and Keycloak only).
 
-No local accounts, except an optional break-glass admin account that is off by default.
+**One login method at a time (decided 2026-12-02, not yet built).** Today the configuration accepts OIDC and LDAP password login together. The decided behaviour:
+- **Default:** OIDC on, LDAP password login off.
+- **Mutually exclusive:** when OIDC is enabled, LDAP password login is disabled. A configuration that enables both is rejected at startup with a clear error, rather than one silently winning.
+- **Only a local admin can switch.** Turning OIDC off and LDAP password login on is never possible through the web UI or its network API. It needs a local credential on the web UI host: proposed, root (or `sudo`) editing `/etc/lamplighter.d/webui/config.yaml`, helped by a small local command that checks the file and restarts the service. A localhost HTTP listener is avoided, because any local user can reach `127.0.0.1`. If a socket is used instead, it is a Unix domain socket that checks the caller's identity (`SO_PEERCRED`: root, or a named admin group).
+- **Switching warns, and keeps warning.** The command prints a warning and asks for confirmation. The switch is written to the audit log. While LDAP password login is on, every page shows admins a banner ("LDAP password login is enabled: sign-ins have no second factor"). The monitoring endpoint reports the login method, so Checkmk can raise its own warning (Checkmk holds the thresholds; Lamplighter raises no alerts).
+- Policy editing and approval need an OIDC sign-in (`doc/policy-editor.md`, section 11), so a site running on LDAP password login can view policies but not change them.
+
+No local accounts, except an optional break-glass admin account that is off by default. If one is built, it follows the same rule: it signs in only locally (from the host itself), never over the network.
 
 ### 4.2 LDAP directory
 
