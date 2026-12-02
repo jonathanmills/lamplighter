@@ -75,38 +75,160 @@ rule "leave the C engine alone" stands.
 
 ## 3. Policy editor
 
-**Idea:** create, edit and delete policies from the web UI.
+**Idea:** create, edit and delete policies from the web UI, without
+hand-editing configuration files.
 
 **Why:** editing policy files by hand on a server is error-prone, and
 mistakes in purge policies are costly. A form with validation, previews
 and an audit trail is safer.
 
-**Ideas to explore:**
-- **Protected policies.** Policies written in the configuration files
-  can't be deleted from the UI, and perhaps not edited there either.
-- **A second source of policy definitions:** a database table that the
-  editor can rewrite more easily and safely than a text file.
+### Design intent (decided 2026-12-02, not yet built)
 
-**Questions:**
-- **How does the engine learn about edited policies?** Robinhood reads
-  its policies from configuration files only. A database source would
-  probably mean generating an include file (Robinhood's `%include`) from
-  the table and having the engine reload it, without changing the C
-  engine. Which settings Robinhood can reload without a restart needs
-  checking.
-- **Validation and preview:** before saving, show what a policy would
-  match (counts from the collector, or a dry run).
-- **Who may edit:** a new ACL permission, recorded in the audit log, and
-  perhaps a second person's approval for purge policies.
-- **Version history and rollback** of edits.
+**Storage:**
+- UI-managed policies are configuration files, one file per policy, in
+  `/var/lib/lamplighter/policies.d/`. The hand-written configuration in
+  `/etc/lamplighter.d/` pulls them in with `%include`.
+- The editor never touches hand-written configuration. Policies written
+  there are protected: the UI can't edit or delete them.
+- Not under `/run`: it is tmpfs and does not survive a reboot.
+- This replaces the earlier idea of a database table as the source of
+  policy definitions.
 
-**Fit:**
-- Robinhood configuration files must keep working unchanged when copied
-  to `/etc/lamplighter.d/`. A database source would be an optional
-  Lamplighter addition, never a replacement.
-- The web UI reads Robinhood's database and doesn't write to it, so
-  policy definitions would live in Lamplighter's own schema
-  (`lamplighter_webui`).
+**Flow:**
+1. **Select a policy type.** A catalog of the supported types (purge,
+   archive, rmdir, checksum...), each with a one-line description.
+   Destructive types (purge, rmdir) look different (color and icon). The
+   user picks exactly one.
+2. **Configure the policy.** The UI switches modes: the title and
+   breadcrumb name the chosen policy, and the form shows only the
+   parameters, triggers and rule options valid for that type.
+   - Layers: fileclass (which files), rule condition (when a rule
+     applies), trigger (when the policy runs), run parameters (how
+     aggressively).
+   - The most common options first, the rest under "Advanced".
+   - A plain-language summary sentence that updates as the user edits.
+   - The generated configuration text beside the form, read-only.
+   - A preview of the impact: matching file count and total size.
+3. **Validate, in two tiers.**
+   - Tier 1, realtime: each field is checked against one shared schema
+     (allowed types, attributes, operators per attribute type, ranges,
+     duration formats). The same schema generates the form.
+   - Tier 2, authoritative: generate the configuration text from the
+     structured input, then run the real parser on it, in the context of
+     the full include set. Only Tier 2 may authorize a write.
+   - Anything that fails either tier is rejected, with the error shown
+     next to the field responsible.
+4. **Write, only after Tier 2 passes.**
+   - The filename is a validated slug (`[a-z0-9_-]+`), never raw user
+     text.
+   - Write a temporary file in the target directory, fsync, then rename
+     it into place atomically.
+   - Before an overwrite or delete, move the old file to a history
+     directory.
+   - Make the running daemon pick up the change (see below).
+
+**Who may see and edit (decided 2026-12-02):**
+- Two new permissions, enforced in the API like every other one:
+  `policies.view` (read-only: the list, each policy's form, summary and
+  generated text, and its history) and `policies.edit` (create, edit,
+  delete).
+- `admin` has both, as it has every permission.
+- `data-manager` possibly has `policies.edit` (to settle; see below).
+- A new built-in **`manager`** role: a viewer who can see data that
+  isn't theirs. Managers see all data and the policies that exist,
+  strictly read-only. The role has `dashboard.view`,
+  `usage.view_aggregates`, `usage.view_all_users`, `paths.view_own`,
+  `paths.view_all`, `cold.view`, `triage.view` and `policies.view`.
+  It has nothing that changes anything: not `policies.edit` or
+  `reports.manage`, no `admin.*`, and not `cold.export`. Sites map
+  their managers' LDAP group to it. The role doesn't depend on the
+  editor and could be added before it, if asked.
+- Unprivileged users (`user`, `viewer`) get neither. The policy pages
+  are absent from their navigation and the API refuses them.
+- Every create, edit and delete is recorded in the audit log.
+
+**Security rules:**
+- Never build configuration text by concatenating user strings: always
+  generate it from validated, structured data.
+- Allowlist every field. Anything not in the schema is rejected.
+- Free-text command actions (`cmd`) are out of scope for v1, or limited
+  to an allowlist the admin defines: they run with the engine's
+  privileges.
+- The validator runs unprivileged, with a timeout.
+- Every file operation is guarded against path traversal.
+
+### Answers from the source (checked 2026-12-02)
+
+- **`%include` takes one file per directive**, no directory or
+  wildcard (`src/cfg_parsing/conf_lex.l`). The value can be `$VAR`, and
+  relative paths resolve against the including file's directory.
+  Includes nest at most 10 deep. So the editor must keep an index file
+  (`policies.d/index.conf`, listing one `%include` per policy), and
+  replace it atomically too. Temporary and history files are never
+  read, because nothing globs.
+- **The parser:** the C parser reads a file by name. The Rust parser
+  (`rust/crates/lamplighter-config`, proven identical to C in Rust
+  stage 1) also has `parse_bytes`, which parses text held in memory.
+  The policy-loading layer (stage 2a) is also ported to Rust and proven
+  identical, so it can check meaning (fileclass and policy references,
+  status managers) as well as syntax, in-process and with no temporary
+  file. Includes inside the text are still read from disk.
+- **Syntax check:** `lamplighter --test-syntax -f <file>` parses every
+  block (parsing mask set to all) and exits 0 with "has been read
+  successfully".
+- **Reloading:** `SIGHUP` reloads some settings, but **not policies**.
+  `reload_policies()` in `src/policies/policy_loader.c` is a TODO stub,
+  and a change in the number of policies logs "program restart required".
+  Some run parameters (`nb_threads`, `queue_size`, `lru_sort_attr`)
+  also can't change without a restart. A running daemon picks up an
+  edited policy only on restart (`systemctl restart lamplighter@<fs>`),
+  unless the C engine changes. One-shot runs (`--run=<policy> --once`
+  from a timer) read the configuration afresh each time.
+
+### Conflicts with the standing rules (to settle before building)
+
+- **Preview cost.** "Matching file count and total size" for an
+  arbitrary rule is a full scan of `ENTRIES` (billions of rows, mostly
+  unindexed columns), and the web UI never does that on a request. The
+  options: estimates from the collector's existing aggregates; or a
+  preview run as a background job that reports when done (a dry run,
+  or a one-off collector query, ideally on a replica).
+- **Privilege boundary.** The daemon runs as root and acts on whatever
+  is in `policies.d/`. If the web UI's user (`lamplighter-webui`) can
+  write there, a compromised web UI can purge any file. The options: a
+  small privileged helper that accepts only structured requests and
+  regenerates the file itself, or a second person's approval before a
+  purge or rmdir policy is written.
+- **Reload needs the C engine or a restart.** A restart is privileged
+  (same helper), and it interrupts changelog reading and running
+  policies. Making SIGHUP reload policies would be a C change, which
+  must be raised first.
+
+### Other open questions
+
+- Which policy types, attributes and trigger kinds v1 supports. Policy
+  types map to the templates in `doc/templates/includes/*.inc`
+  (`tmpfs` cleanup, `lhsm`, `backup`, `rmdir`, `check`...). Alert
+  policies are classifiers only, never alerts (Checkmk does alerting).
+- **Ownership of a policy.** In Robinhood a policy is a
+  `define_policy` block plus `<name>_rules`, `<name>_trigger` and
+  `<name>_parameters` blocks. Does the editor own whole policies only,
+  or can it add rules to a hand-written policy? Fileclasses are global,
+  so UI-made fileclass names need a prefix to avoid colliding with
+  hand-written ones.
+- **One directory per filesystem?** Hosts that run several
+  `lamplighter@<fs>` instances need `policies.d/<fs>/`.
+- **Data managers:** does `data-manager` get `policies.edit` by
+  default, or only `policies.view`? (Suggested: `policies.edit`, since
+  data managers already choose purge and archive candidates. A site
+  that wants them read-only maps them to another role.)
+- **A second person's approval** for purge and rmdir policies.
+- **Version history and rollback**, built on the history directory.
+
+**Fit:** Robinhood configuration files keep working unchanged when
+copied to `/etc/lamplighter.d/`. The UI-managed directory is an
+optional Lamplighter addition, and the configuration syntax never
+changes.
 
 ---
 
