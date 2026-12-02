@@ -19,7 +19,7 @@
 %global __provides_exclude_from ^%{venv}/.*$
 
 Name:           lamplighter-webui
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Web UI and monitoring API for Lamplighter
 License:        GPL-2.0-or-later
@@ -116,6 +116,9 @@ exit 0
 %config(noreplace) %attr(0640,root,lamplighter-webui) %{_sysconfdir}/lamplighter.d/webui/config.yaml
 
 %changelog
+* Wed Dec 02 2026 Jonathan Mills - 1.1.0-1
+- Lamplighter 1.1.0: the Blue theme (see doc/RELEASE-NOTES.md).
+
 * Sat Nov 28 2026 Jonathan Mills - 1.0.0-1
 - Lamplighter 1.0.0: feature-complete with Robinhood's PHP GUI (see
   doc/RELEASE-NOTES.md).

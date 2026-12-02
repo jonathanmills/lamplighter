@@ -2,6 +2,23 @@
 
 ## 1.1.0 (in preparation)
 
+### A Blue theme for the web UI
+
+A third theme, a cool middle ground between Dark and Light. Choose it
+in the user menu (Dark · Light · Blue); the choice is remembered and
+applied before the page first draws.
+
+- The lightest blues are the surfaces, and Carolina Blue fills buttons
+  and selections. The sidebar runs from medium blue to deep navy, with
+  the lamp lit in amber.
+- Charts and bars, drawn in blue in the other themes, use purple and
+  orange here, so they stand out from the blue panels.
+- Text contrast is checked: 12.7:1 for text, 5.9:1 for links, and at
+  least 4.5:1 for the sidebar's labels.
+- Dark and Light look exactly as before.
+- **Known issue:** the sign-in page, which the server draws before a
+  theme is known, uses the dark styling in every theme.
+
 ### lux-find, lux-du and lamplighter-report are now written in Rust
 
 The first Lamplighter tools to move from Robinhood's C code to Rust
@@ -32,6 +49,13 @@ in both packages, in place of the C binaries.
   on them (the C code used whatever id was in memory).
 - **Database:** Lamplighter requires MySQL or MariaDB; the Rust tools use
   the same client library as the C ones (libmariadb).
+
+### Behind the scenes
+
+- **Work on a Rust engine has started** (`doc/RUST-PLAN.md`, stage 5):
+  the list manager's writes and the POSIX scanner and pipeline, proven
+  identical to C in side-by-side tests. It is built only as test
+  programs: nothing in 1.1 runs it, and the daemon is unchanged.
 
 ## 1.0.0
 

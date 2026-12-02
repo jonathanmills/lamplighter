@@ -393,6 +393,10 @@ rm -rf $RPM_BUILD_ROOT
 %endif
 
 %changelog
+* Wed Dec 02 2026 Jonathan Mills 1.1.0-1
+- Lamplighter 1.1.0: lux-du, lux-find and lamplighter-report are now
+  written in Rust (see doc/RELEASE-NOTES.md). Daemon unchanged.
+
 * Sat Nov 28 2026 Jonathan Mills 1.0.0-1
 - Lamplighter 1.0.0, based on Robinhood 3.2.0. Version numbering starts
   again at 1.0.0 under the new name; the packages still replace
