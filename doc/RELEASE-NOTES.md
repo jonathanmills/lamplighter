@@ -1,6 +1,6 @@
 # Lamplighter release notes
 
-## 1.1.0 (in preparation)
+## 1.1.0 (2026-12-02)
 
 ### A Blue theme for the web UI
 
@@ -56,6 +56,42 @@ in both packages, in place of the C binaries.
   the list manager's writes and the POSIX scanner and pipeline, proven
   identical to C in side-by-side tests. It is built only as test
   programs: nothing in 1.1 runs it, and the daemon is unchanged.
+
+- **The README** shows the Blue theme next to the Dark and Light
+  screenshots.
+- **Dev environment:** `webui/devenv/devenv.sh all` and `docshots` work
+  again when the script is started by a relative path (they ran
+  themselves by a path that no longer resolved). `devenv.sh rust-test`
+  needs a normal clone: from a git worktree, its side-by-side step
+  cannot find the repository inside the container.
+
+### Packages
+
+- `lamplighter-1.1.0-1.el9.src.rpm`: the engine with the Rust
+  `lux-find`, `lux-du` and `lamplighter-report`, and its subpackages
+  (among them `lamplighter-compat`).
+- `lamplighter-webui-1.1.0-1.el9.src.rpm`: the web UI.
+- **New in 1.1:** the Checkmk plug-in as an MKP
+  (`lamplighter-1.1.0.mkp`, for Checkmk Pro 2.5.0 or later), attached to the
+  release, so sites no longer build it themselves.
+- `SHA256SUMS` for all three.
+
+The source RPMs are architecture neutral: `rpmbuild --rebuild` them on
+an x86-64 or ARM RHEL 9 build host.
+
+### How 1.1 was tested, and what is not tested yet
+
+- **Tested:** in the development environment (Rocky 9.7, MariaDB 10.5,
+  OpenLDAP, Keycloak 26) on a sample tree of 24,513 entries: the smoke
+  test, the web UI back-end tests, the Checkmk plug-in tests against
+  Checkmk's real APIs, and the Rust tools side by side with the C tools
+  of 1.0.0 (POSIX and Lustre builds, every case identical). The
+  packages are built and installed in clean Rocky 9.7 containers.
+- **Not tested yet:** a real Lustre filesystem, and a database at the
+  sizes Lamplighter is designed for (billions of entries). Scale
+  figures so far come from synthetic databases in the development
+  environment. Testing on a real, large Lustre filesystem is planned;
+  bugs it finds will be fixed in 1.1.x patch releases.
 
 ## 1.0.0
 

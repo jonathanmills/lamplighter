@@ -174,7 +174,7 @@ The design for everything web-related is in [doc/webui-design.md](doc/webui-desi
 
 ## Building and installing
 
-You build RPMs from a git clone (for 1.0.0, check out the tag `v1.0.0`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
+You build RPMs from a git clone (for 1.1.0, check out the tag `v1.1.0`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
 
 ### The engine
 
