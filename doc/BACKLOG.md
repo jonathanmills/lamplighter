@@ -108,7 +108,14 @@ and an audit trail is safer.
    - The most common options first, the rest under "Advanced".
    - A plain-language summary sentence that updates as the user edits.
    - The generated configuration text beside the form, read-only.
-   - A preview of the impact: matching file count and total size.
+   - A preview: a short list of example files the policy would match
+     (path, owner, size, age), not a count or a total. It reads
+     `ENTRIES` with `LIMIT` (for example 100 matches), stops after a
+     fixed number of rows examined and a statement time limit
+     (`max_statement_time`), and so never scans the whole table. If
+     the cap is reached first, the preview says "no examples found in
+     the first N entries", never "matches nothing". Showing paths
+     follows the usual `paths.view_*` rules.
 3. **Validate, in two tiers.**
    - Tier 1, realtime: each field is checked against one shared schema
      (allowed types, attributes, operators per attribute type, ranges,
@@ -203,12 +210,10 @@ and an audit trail is safer.
 
 ### Conflicts with the standing rules (to settle before building)
 
-- **Preview cost.** "Matching file count and total size" for an
-  arbitrary rule is a full scan of `ENTRIES` (billions of rows, mostly
-  unindexed columns), and the web UI never does that on a request. The
-  options: estimates from the collector's existing aggregates; or a
-  preview run as a background job that reports when done (a dry run,
-  or a one-off collector query, ideally on a replica).
+- **Preview cost (settled 2026-12-02).** A preview is examples, not
+  a count (see the flow above), so it is a bounded query and fits the
+  rule against full scans on a request. A rule that matches rarely may
+  show no examples within the cap; that is acceptable.
 - **Privilege boundary.** The daemon runs as root and acts on whatever
   is in `policies.d/`. If the web UI's user (`lamplighter-webui`) can
   write there, a compromised web UI can purge any file. The options: a
