@@ -1,0 +1,21 @@
+[package]
+name = "lamplighter-engine"
+description = "Lamplighter's scanner and entry pipeline in Rust (stage 5b: proven against C, not shipped)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Mirror configure's choices (see ../../Makefile.am); default: POSIX build.
+lustre = ["lamplighter-listmgr/lustre", "lamplighter-config/lustre", "lamplighter-tools/lustre"]
+fid = ["lamplighter-listmgr/fid", "lamplighter-config/fid", "lamplighter-tools/fid"]
+changelogs = ["lamplighter-listmgr/changelogs", "lamplighter-config/changelogs", "lamplighter-tools/changelogs"]
+
+[dependencies]
+libc.workspace = true
+lamplighter-config = { path = "../lamplighter-config" }
+lamplighter-listmgr = { path = "../lamplighter-listmgr" }
+lamplighter-tools = { path = "../lamplighter-tools" }

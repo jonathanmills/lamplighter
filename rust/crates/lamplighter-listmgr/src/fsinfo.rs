@@ -16,7 +16,7 @@ use lamplighter_config::modules::{GlobalConfig, FSKEY_DEVID, FSKEY_FSID, FSKEY_F
 
 /// entry_id_t (POSIX builds: the filesystem key and the inode number)
 #[cfg(not(feature = "fid"))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct EntryId {
     pub fs_key: u64,
     pub inode: u64,
@@ -25,7 +25,7 @@ pub struct EntryId {
 /// entry_id_t (builds that address entries by FID: struct lu_fid)
 #[cfg(feature = "fid")]
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct EntryId {
     pub seq: u64,
     pub oid: u32,
@@ -122,7 +122,7 @@ pub struct FsInfo {
     pub root_id: EntryId,
 }
 
-fn strerror(e: i32) -> String {
+pub(crate) fn strerror(e: i32) -> String {
     // SAFETY: strerror returns a valid C string.
     unsafe { CStr::from_ptr(libc::strerror(e)).to_string_lossy().into_owned() }
 }

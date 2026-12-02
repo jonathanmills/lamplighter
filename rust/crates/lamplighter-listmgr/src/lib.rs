@@ -23,7 +23,10 @@ pub mod lustre;
 pub mod matching;
 pub mod mysql;
 pub mod report;
+pub mod remove;
 pub mod schema;
+pub mod tags;
+pub mod write;
 
 /// The list manager's result codes (DB_* in list_mgr.h).
 pub mod rc {

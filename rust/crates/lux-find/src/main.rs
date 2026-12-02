@@ -218,7 +218,8 @@ impl State<'_> {
         match &self.expr {
             None => true,
             Some(e) => {
-                let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.filter_smi };
+                let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.filter_smi,
+                    no_warning: false, fs_path: &self.g.fs_path, reg: None };
                 entry_matches(&ctx, id, a, e) == Match::Match
             }
         }
@@ -392,7 +393,7 @@ impl State<'_> {
         }
         if let Some(cmd) = &self.o.exec_cmd {
             let addl: [(&[u8], Option<&[u8]>); 1] = [(b"", fullname)];
-            let ctx = SubstCtx { log: &self.log, reg: self.reg, id, attrs: a, addl: &addl, fsname: &self.fs.fsname,
+            let ctx = SubstCtx { log: &self.log, reg: self.reg, id: Some(id), attrs: Some(a), addl: &addl, fsname: &self.fs.fsname,
                                  fs_path: &self.g.fs_path, cfg_path: &self.config };
             if let Ok(c) = subst_shell_params(&ctx, cmd, "exec option") {
                 execute_shell_command(&self.log, &c, out);

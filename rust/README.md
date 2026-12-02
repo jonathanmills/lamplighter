@@ -75,6 +75,33 @@ reference's `rbh_cfg_load()`, connects with its `db_connect()` and runs
 the queries given on the command line; the Rust example `dbtest` does the
 same. A case with `sql = true` also compares the SQL each side sends:
 `c/sqllog.c` is preloaded on libmariadb and logs every `mysql_real_query`.
+For the list manager's writes (stage 5a), `c/wrtest.c` runs a sequence
+of inserts, updates, batches, removals and commits given on the command
+line with the reference list manager, and the Rust example `wrtest` runs
+it with the Rust one, on the write test database `setup.sh` makes
+(`robinhood_difftest_write`, one configuration per `commit_behavior`,
+and one with debug messages). Removals by filter and soft removals take
+their conditions in a small syntax described in `c/wrtest.c`; the names
+of the temporary tables they create are normalized.
+Each prints its return codes and dumps the tables it leaves; the cases
+share their operations through `args`.
+
+Scans (stage 5b) are compared by their result, since threads make the
+order of SQL statements vary: `scantest.py` runs the cases in
+`scan-cases/`, where the reference and the candidate scan the same tree in
+lockstep, each into its own database (`robinhood_scan_ref`,
+`robinhood_scan_cand`), and compares every table (rows sorted) and the
+logs (sorted) after each step, with the clock fixed. Only timing (and
+where an overlong log line is cut) is normalized. A case can build a tree
+of its own in `/build/scantree`, change it between scans, and change the
+configuration (`replace`); `--cand ref` runs the reference against itself.
+A step can send a signal during the scan (`signal`, `after`): it then runs
+on the real clock, and only the exit code, the log lines `keep` selects
+and the variables `vars` names are compared. The reference's exit code
+must be the expected one (`rc`), so that both sides failing alike on a
+broken setup is not a pass.
+The candidate is the Rust engine (`crates/lamplighter-engine`), driven by
+its test-only example `lamplighter`, which nothing installs.
 
 `schema_cases.sh` (run by `setup.sh`) builds throwaway databases for the
 schema checks: copies of the difftest schema (tables, functions, `VARS`)

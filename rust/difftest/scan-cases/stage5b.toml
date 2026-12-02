@@ -1,0 +1,374 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5b (doc/RUST-PLAN.md): scans, compared by their result
+# (scantest.py): the databases left by the reference engine and the
+# candidate after the same scans of the same tree, and their logs.
+
+[[case]]
+name = "full scan of /data"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "rescans of a changing tree"
+tree = "changes"
+prepare = """
+mkdir -p d1/d2/d3 d4 empty
+for i in 1 2 3 4 5; do head -c $((i * 1000)) /dev/zero > d1/f$i; done
+echo data > d1/d2/g && echo more > d1/d2/d3/h
+ln -s ../d1/f1 d4/link && ln -s /nowhere d4/dangling
+ln d1/f2 d4/hard && mkfifo d4/fifo
+touch "d4/it's" "d4/sp ace" "$(printf 'd4/new\\nline')" d4/été
+chmod 600 d1/f3 && chmod 4755 d1/f4 && chown testuser:testuser d1/f5
+truncate -s 10G d4/sparse
+touch -d @1700000000 d1/f1 && touch -a -d @1600000000 d1/f1
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+rm d1/f1 && mv d1/f2 d1/f2b && mv d1/d2/g d4/g && chmod 644 d1/f3
+ln d1/f3 d1/d2/f3hard && rm d4/hard
+rm -r d1/d2/d3 && mkdir d1/f5.dir && rm d1/f5 && mv d1/f5.dir d1/f5
+echo appended >> d1/f4 && rmdir empty && mkdir newdir && touch newdir/x
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm -r d4 && mkdir -p d1/sub && touch d1/sub/y"
+args = ["--scan=/build/scantree/changes/d1", "--once"]
+[[case.step]]
+run = "rm d1/sub/y && touch newdir/z"
+args = ["--scan", "--once", "--no-gc"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "ignore rules, fake mtimes, a path too long, no batches"
+tree = "options"
+prepare = """
+mkdir -p keep/sub skip/inner d1/x
+touch keep/a.tmp keep/b.dat keep/sub/c.tmp skip/c skip/inner/d d1/x/f
+touch -d @1000 keep/old
+touch -d @3000000000 keep/future
+long=$(printf 'n%.0s' $(seq 1 250))
+(mkdir deep && cd deep && for i in $(seq 1 17); do mkdir "$long" && cd "$long"; done && touch leaf)
+"""
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; Ignore { name == \"*.tmp\" } Ignore { tree == \"/build/scantree/options/skip\" }"],
+           ["nb_threads = 4;", "nb_threads = 4; detect_fake_mtime = yes; max_batch_size = 1;"]]
+# (no level above MAJOR: there, the C engine logs its threads, with counts
+# that vary between runs; threads are stage 5b.5)
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm keep/b.dat && touch keep/new.tmp keep/new.dat && mv d1/x d1/y"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "scan_only directories"
+tree = "scanonly"
+prepare = """
+mkdir -p d1/a d2/sub/b d2/other d3
+touch d1/a/f d2/sub/b/g d2/other/h d3/i top
+"""
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; scan_only = /build/scantree/scanonly/d1; scan_only = /build/scantree/scanonly/d2/sub;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm d1/a/f && touch d1/a/f2 d3/j"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "numeric owners, atime only, periodic fileclass updates"
+tree = "numbers"
+prepare = """
+mkdir -p a/b
+for i in 1 2 3; do head -c $((i * 700)) /dev/zero > a/f$i; done
+chown 12345:54321 a/f2 && touch -a -d @1500000000 a/f3
+ln -s f1 a/l
+"""
+replace = [["fs_type = tmpfs;", "fs_type = tmpfs; uid_gid_as_numbers = yes; last_access_only_atime = yes;"],
+           ["FS_Scan {", "db_update_params { fileclass_update = periodic(1h); md_update = always; }\nFS_Scan {"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "head -c 100000 /dev/zero > a/f1 && rm a/l && ln -s f2 a/l"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "no fileclass matching"
+tree = "noclass"
+prepare = "mkdir -p a && touch a/x a/y && head -c 5000 /dev/zero > a/z"
+replace = [["nb_threads = 4;", "nb_threads = 4; match_classes = no;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "touch a/w"
+args = ["--scan", "--once"]
+
+# stage 5b.4: the status managers' scan-time code (get_status)
+[[case]]
+name = "modeguard: set and clear masks"
+tree = "modeguard"
+prepare = """
+mkdir -p ok bad open open/inner plain/sub
+chmod 2755 ok; chmod 0755 bad; chmod 2777 open; chmod 2775 open/inner
+touch ok/f bad/g; chmod 2755 ok/f
+ln -s ok link
+"""
+replace = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+            "%include \"/src/doc/templates/includes/alerts.inc\"\n%include \"/src/doc/templates/includes/modeguard.inc\"\nmodeguard_config { set_mask = \"2000\"; clear_mask = \"0002\"; }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 2755 bad && chmod 0755 ok && chmod 2770 open && mkdir new && chmod 2700 new"
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 0700 plain/sub && rmdir new"
+args = ["--scan=/build/scantree/modeguard/plain", "--once"]
+
+[[case]]
+name = "modeguard: default masks, a scope on files, an invalid mask"
+tree = "modeguard2"
+prepare = """
+mkdir -p d1 d2
+chmod 2755 d1; chmod 0755 d2
+touch f1 f2 f3; chmod 2644 f1; chmod 0644 f2; chmod 4755 f3
+"""
+replace = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+            "%include \"/src/doc/templates/includes/alerts.inc\"\ndefine_policy modeguard { status_manager = modeguard; scope { type == file or type == directory } default_action = modeguard.enforce_mode; default_lru_sort_attr = none; }\nmodeguard_config { clear_mask = \"1z\"; }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 0644 f1 && chmod 2640 f2 && chmod 2754 d2"
+args = ["--scan", "--once"]
+
+# the scan completion command: run after a complete scan (also partial),
+# with the global placeholders only; its error lines are logged at EVENT
+[[case]]
+name = "completion command"
+tree = "completion"
+prepare = "mkdir -p d && touch d/f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"/bin/sh -c 'echo done {cfg} {fspath} {fsroot} {fsname} >&2; echo out; printf last >&2'\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan=/build/scantree/completion/d", "--once"]
+
+[[case]]
+name = "completion command: an entry path"
+tree = "completion2"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {path}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an entry name"
+tree = "completion3"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {name}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an entry fid"
+tree = "completion4"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {fid}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: a parent fid"
+tree = "completion5"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {parent_fid}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an unknown placeholder"
+tree = "completion6"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {bogus}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: an unknown status manager"
+tree = "completion7"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"echo {nosuch.status}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: a command that fails"
+tree = "completion8"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"/bin/sh -c 'echo failing >&2; exit 3'\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "completion command: a command not found"
+tree = "completion9"
+prepare = "touch f"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \"/nonexistent/cmd {fspath}\";"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+# stage 5b.5: the pipeline's threads, on a tree with many hard links (the
+# id constraints order the operations on one inode) and parent/name
+# reuse between scans
+[[case]]
+name = "pipeline: one pending operation, 16 workers, sequential DB_APPLY"
+tree = "pipe1"
+prepare = """
+for d in $(seq 1 20); do mkdir d$d; for f in $(seq 1 40); do echo $f > d$d/f$f; done; done
+for d in $(seq 2 20); do for f in $(seq 1 10); do ln d1/f$f d$d/h$f; done; done
+"""
+replace = [["nb_threads = 4;", "nb_threads = 16; max_pending_operations = 1; STAGE_DB_APPLY_threads_max = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "for d in $(seq 1 10); do mv d$d/f20 d$d/g20; rm d$d/f21; ln d1/f30 d$d/f21; done; mv d3 d3b"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "pipeline: one worker"
+tree = "pipe2"
+prepare = """
+for d in $(seq 1 10); do mkdir d$d; for f in $(seq 1 30); do echo $f > d$d/f$f; done; ln d1/f1 d$d/h; done
+"""
+replace = [["nb_threads = 4;", "nb_threads = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm -r d2 && mv d3/f1 d4/f1x && rm d6/f5 && ln d5/f5 d6/f5"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "pipeline: many pending operations, big batches, 32 workers"
+tree = "pipe3"
+prepare = """
+for d in $(seq 1 30); do mkdir d$d; for f in $(seq 1 60); do echo $f > d$d/f$f; done; done
+for d in $(seq 2 30); do for f in $(seq 1 5); do ln d1/f$f d$d/h$f; done; done
+mkdir links; echo x > links/a; echo y > links/b
+for i in $(seq 1 300); do ln links/a links/a$i; ln links/b links/b$i; done
+"""
+replace = [["nb_threads = 4;", "nb_threads = 32; max_pending_operations = 100000; max_batch_size = 1000;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "for d in $(seq 1 15); do mv d$d/f40 d$d/f41b; rm d$d/f41; mv d$d/f41b d$d/f41; done"
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan=/build/scantree/pipe3/d7", "--once"]
+
+# the scan's threads: tasks end when their subdirectories' tasks have,
+# and the root's end ends the scan (C's task tree)
+[[case]]
+name = "scan threads: 32 threads, a wide and deep tree"
+tree = "scanthr1"
+prepare = """
+for a in $(seq 1 12); do for b in $(seq 1 6); do mkdir -p w$a/x$b/y/z; touch w$a/x$b/f w$a/x$b/y/z/g; done; done
+p=deep; for i in $(seq 1 60); do p=$p/d$i; done; mkdir -p $p; touch $p/leaf
+for i in $(seq 1 50); do mkdir -p empty$i; done
+"""
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 32;"], ["nb_threads = 4;", "nb_threads = 8;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm -r w3 && mv w4/x1 w5/x9 && mkdir -p w6/x2/new/deeper && touch w6/x2/new/deeper/h && rmdir empty7"
+args = ["--scan", "--once"]
+[[case.step]]
+run = "touch w5/x9/y/z/i"
+args = ["--scan=/build/scantree/scanthr1/w5", "--once"]
+
+[[case]]
+name = "scan threads: one thread, scan_only directories"
+tree = "scanthr2"
+prepare = """
+for a in $(seq 1 6); do for b in $(seq 1 4); do mkdir -p w$a/x$b/y; touch w$a/x$b/f w$a/x$b/y/g; done; done
+"""
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1; scan_only = \"/build/scantree/scanthr2/w2\"; scan_only = \"/build/scantree/scanthr2/w5/x3\";"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm -r w2/x1 && touch w5/x3/new"
+args = ["--scan", "--once"]
+
+# the daemon's threads (signal handler, statistics), at levels that show
+# them: C and Rust log the same, but for what the threads' timing decides
+# (scantest leaves the pipeline flush's waiting lines out)
+[[case]]
+name = "debug level"
+tree = "dbglevel"
+prepare = "mkdir -p a/b c && touch a/f a/b/g c/h && ln a/f c/hard && ln -s a l"
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm a/b/g && mv c d && touch new"
+args = ["--scan", "--once"]
+
+[[case]]
+name = "verbose level"
+tree = "verblevel"
+prepare = "mkdir -p a/b c && touch a/f a/b/g c/h"
+replace = [["debug_level = MAJOR;", "debug_level = VERB;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+# signals, on the real clock (the daemons look for them every second of
+# time()), during a scan of /data made slow (one thread of each kind, no
+# batches): the scan stops, the pipeline drops what waits, and the scan
+# is recorded as aborted
+[[case]]
+name = "signals: SIGTERM during a scan"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "TERM"
+after = 3.0
+keep = ["^SigHdlr", "Stop request has been sent", "^EntryProc \\| (Pipeline successfully flushed|EntryProcessor shutdown mode)"]
+vars = ["LastScanStatus"]
+
+[[case]]
+name = "signals: SIGINT during a scan"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "INT"
+after = 3.0
+keep = ["^SigHdlr", "Stop request has been sent", "^EntryProc \\| Pipeline successfully flushed"]
+vars = ["LastScanStatus"]
+
+[[case]]
+name = "signals: SIGUSR1 during a scan"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "USR1"
+after = 3.0
+rc = 0
+keep = ["^SigHdlr", "^STATS \\| (=+ (General|FS scan) statistics|Started modules|scan is running)",
+        "^STATS \\| ==== EntryProcessor Pipeline Stats"]
+vars = ["LastScanStatus"]

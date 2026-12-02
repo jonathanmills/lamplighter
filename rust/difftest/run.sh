@@ -31,7 +31,7 @@ gcc -O1 -Wall -I"$ref/src/include" -I"$ref/src/cfg_parsing" $(pkg-config --cflag
 # (jemalloc too: the engine modules it dlopens need it loaded at start)
 r=$ref/src
 gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/include" -I"$r/list_mgr" \
-    -I"$r/cfg_parsing" -DPOLICY_LOADER_C="\"$r/policies/policy_loader.c\"" $(pkg-config --cflags glib-2.0) \
+    -I"$r/cfg_parsing" -I"$r/entry_processor" -DPOLICY_LOADER_C="\"$r/policies/policy_loader.c\"" $(pkg-config --cflags glib-2.0) \
     -o /build/difftest-c/cfgload "$here/c/cfgload.c" \
     -Wl,--start-group "$r/cfg_parsing/.libs/librbhcfg.a" "$r/fs_scan/.libs/libfsscan.a" \
     "$r/entry_processor/.libs/libentryproc.a" "$r/policies/.libs/libpolicies.a" \
@@ -48,6 +48,14 @@ gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/incl
     "$r/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
     $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -lmariadb -lz -lpthread -ldl -lm -ljemalloc
 gcc -O1 -Wall -shared -fPIC -o /build/difftest-c/sqllog.so "$here/c/sqllog.c" -ldl
+# Stage 5a: wrtest, the reference list manager's writes
+gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/include" -I"$r/list_mgr" \
+    -I"$r/cfg_parsing" $(pkg-config --cflags glib-2.0) -o /build/difftest-c/wrtest "$here/c/wrtest.c" \
+    -Wl,--start-group "$r/cfg_parsing/.libs/librbhcfg.a" "$r/fs_scan/.libs/libfsscan.a" \
+    "$r/entry_processor/.libs/libentryproc.a" "$r/policies/.libs/libpolicies.a" \
+    "$r/robinhood/.libs/librbhhelpers.a" "$r/list_mgr/.libs/liblistmgr.a" "$r/common/.libs/libcommontools.a" \
+    "$r/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+    $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -lmariadb -lz -lpthread -ldl -lm -ljemalloc
 
 # Environment variables some configuration cases refer to ($VAR values and
 # %include "$VAR"); both sides see the same environment.
@@ -73,6 +81,12 @@ python3.12 "$src/rust/tools/gen_parser_tables.py" --check \
 
 python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release" "$here"/cases/*.toml "$@"
 
+# Stage 5b: scans compared by their result: the Rust engine (a test-only
+# example) against the reference. SCAN_CANDIDATE=ref runs the reference
+# against itself, which checks that the comparison is deterministic.
+python3.12 "$here/scantest.py" --ref "$ref" --cand "${SCAN_CANDIDATE:-$target/release/examples/lamplighter}" \
+    "$here"/scan-cases/*.toml
+
 # Stage 1: differential fuzzing of the configuration parser (mutants run
 # next to the include files, so relative %include statements resolve)
 (cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
@@ -85,6 +99,12 @@ python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release
     --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr \
     --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
     "$here/config-cases/modules/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
+
+# Stage 5b: the daemon's EntryProcessor and FS_Scan modules
+(cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
+    --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr,entryproc,fsscan \
+    --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
+    "$here/config-cases/scan/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
 
 # Stages 2a.3 and 2a.4: the policies and status managers modules, on the
 # test suite's configurations too (with the test suite's tmpfs policies)
@@ -121,7 +141,7 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
 
     # the features configure gives a Lustre build (with Lustre/HSM)
     features=""
-    for crate in lamplighter-common lamplighter-config lamplighter-listmgr lamplighter-tools; do
+    for crate in lamplighter-common lamplighter-config lamplighter-listmgr lamplighter-tools lamplighter-engine; do
         features="$features $crate/lustre $crate/fid $crate/changelogs"
     done
     features="$features lamplighter-config/lhsm"

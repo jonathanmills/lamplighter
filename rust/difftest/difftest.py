@@ -19,15 +19,18 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
                         # (logged by c/sqllog.so, preloaded on libmariadb)
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
                         # matching file, with {file} in the commands
+    args = ["..."]      # optional: arguments appended to both commands
 
 Placeholders: {ref} the C reference build, {cur} the current C build,
 {rust} cargo's release directory, {conf} the harness's engine config,
 {cdump} the C cfgdump (c/cfgdump.c, linked with the reference parser),
 {cload} the C cfgload (c/cfgload.c, the reference configuration modules),
 {cdb} the C dbtest (c/dbtest.c, the reference list manager),
+{cwr} the C wrtest (c/wrtest.c, the reference list manager's writes),
 {src} the repository, {here} this directory.
-Log line prefixes (date, time, [pid/thread]) are normalized, since they
-differ between any two runs. Each side gets LD_LIBRARY_PATH for the
+Log line prefixes (date, time, [pid/thread]) and the names of temporary
+tables (TMP_TABLE_<pid>_<thread>) are normalized, since they differ
+between any two runs. Each side gets LD_LIBRARY_PATH for the
 engine modules of the build its command comes from: the current build's
 for its own tools, the reference's for everything else (the C harnesses,
 which load the reference's modules, and the Rust candidates, which look
@@ -45,6 +48,8 @@ import tomllib
 from pathlib import Path
 
 LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] ", re.M)
+# the list manager's temporary tables are named after the process and thread
+TMP_TABLE = re.compile(r"TMP_TABLE_\d+_\d+")
 
 
 SQL_SHIM = "/build/difftest-c/sqllog.so"
@@ -78,7 +83,7 @@ def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: boo
 
 
 def normalize(text: str, sort: bool) -> list[str]:
-    lines = LOG_PREFIX.sub("<log> ", text).splitlines()
+    lines = TMP_TABLE.sub("TMP_TABLE_<pid>", LOG_PREFIX.sub("<log> ", text)).splitlines()
     return sorted(lines) if sort else lines
 
 
@@ -91,12 +96,13 @@ def main() -> int:
     ap.add_argument("--cdump", default="/build/difftest-c/cfgdump")
     ap.add_argument("--cload", default="/build/difftest-c/cfgload")
     ap.add_argument("--cdb", default="/build/difftest-c/dbtest")
+    ap.add_argument("--cwr", default="/build/difftest-c/wrtest")
     ap.add_argument("--src", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--only")
     ap.add_argument("--quiet", action="store_true", help="print failures and the summary only")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
-    subst = {"ref": a.ref, "cur": a.cur, "rust": a.rust, "conf": a.conf, "cdump": a.cdump, "cload": a.cload, "cdb": a.cdb,
+    subst = {"ref": a.ref, "cur": a.cur, "rust": a.rust, "conf": a.conf, "cdump": a.cdump, "cload": a.cload, "cdb": a.cdb, "cwr": a.cwr,
              "src": a.src, "here": str(Path(__file__).resolve().parent)}
 
     def expand(cmd, file=None):
@@ -127,6 +133,8 @@ def main() -> int:
                 continue
             total += 1
             ref, cand = expand(case["reference"], file), expand(case["candidate"], file)
+            ref += expand(case.get("args", []), file)
+            cand += expand(case.get("args", []), file)
             env = {k: v.format(**subst, file=file or "") for k, v in case.get("env", {}).items()}
             sql = case.get("sql", False)
             argv0 = case.get("argv0")
@@ -137,7 +145,7 @@ def main() -> int:
             if with_err:
                 parts.append(("stderr", normalize(r[2], sort), normalize(c[2], sort)))
             if sql:
-                parts.append(("SQL", r[3].splitlines(), c[3].splitlines()))
+                parts.append(("SQL", normalize(r[3], False), normalize(c[3], False)))
             bad = [(what, x, y) for what, x, y in parts if x != y]
             if not bad:
                 if not a.quiet:

@@ -248,3 +248,46 @@ the exception to decide on. Related: the web UI's scheduler is named
 `lamplighter-reports`, one letter from the command-line
 `lamplighter-report`; renaming it (e.g. `lamplighter-webui-reports`)
 could be done at the same time.
+
+---
+
+## 9. Reconcile the engine's and the web UI's views of users and groups
+
+**Idea:** the two halves of Lamplighter resolve UIDs and GIDs from
+different authorities. The engine (the C daemon, the scanner and policy
+matching, and the Rust `lux-find`/`lux-du`/`lamplighter-report`) resolves
+names through the host's NSS — in practice SSSD's cache on the Lamplighter
+host — via `getpwuid_r`/`getgrgid_r`/`getpwnam_r`/`getgrnam_r`
+(`src/common/uidgidcache.c`, `rust/crates/lamplighter-common/src/names.rs`),
+exactly as Robinhood's C code does. The web UI talks to LDAP directly over
+TLS (`webui/backend/src/lamplighter_webui/ldapdir.py`) and treats that as
+authoritative for identities, group memberships, `uidNumber`/`gidNumber`,
+and the names shown for the numeric owners in Robinhood's tables. A stale
+SSSD cache or a client error on the engine host can therefore make the
+names stored in the database (and matched by policies) disagree with what
+the web UI shows for the same numeric id, and nothing reconciles the two.
+
+**Why:** the web UI's directory view is fresher, but the engine's is what
+policies act on. Once the Rust conversion (`doc/RUST-PLAN.md`) is complete
+— and only then — it may be worth exploring ways to close that gap: for
+example, having the engine resolve through the directory, detecting and
+reporting disagreements (a collector pass comparing NSS-resolved names with
+LDAP for the ids in `ACCT_STAT`), or documenting `uid_gid_as_numbers = yes`
+as the supported way to keep policy matching independent of name resolution.
+
+**Questions:**
+- What should the engine's authoritative source be at that point, and what
+  does that do to `doc/COMPATIBILITY.md`'s promise of unchanged behavior?
+- Which component would do any reconciliation: the engine itself, the
+  collector (read-only, its own schema), or an external check?
+- How are disagreements surfaced without alerting (Checkmk remains the only
+  alerting tool)?
+- What does this mean for the Rust tools' side-by-side identity with the C
+  reference built from `v1.0.0`?
+
+**Fit:** gated on `doc/RUST-PLAN.md` being complete. Until then the rules
+stand: the engine and the Rust tools keep Robinhood's NSS-based behavior
+exactly, and the web UI stays read-only against Robinhood's schema. Any
+change that alters what the engine stores or what a policy matches is a
+deliberate break with Robinhood behavior and needs the same treatment as a
+schema or compatibility change.

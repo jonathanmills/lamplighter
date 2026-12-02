@@ -1136,25 +1136,5 @@ fn atof(s: &[u8]) -> f64 {
     unsafe { libc::atof(c.as_ptr()) }
 }
 
-/// FormatDuration
-pub(crate) fn format_duration(d: i64) -> Vec<u8> {
-    let d = d.unsigned_abs() as u32;
-    let (days, hours, minutes, secs) = (d / 86400, (d % 86400) / 3600, (d % 3600) / 60, d % 60);
-    let mut s = String::new();
-    if days > 0 {
-        s += &format!("{days}d ");
-    }
-    if hours > 0 {
-        s += &format!("{hours}h ");
-    }
-    if minutes > 0 {
-        s += &format!("{minutes:02}min ");
-    }
-    if secs > 0 || d == 0 {
-        s += &format!("{secs:02}s ");
-    }
-    if s.ends_with(' ') {
-        s.pop();
-    }
-    s.into_bytes()
-}
+/// FormatDuration (in lamplighter-config, which the engine shares)
+pub(crate) use lamplighter_config::cvt::format_duration;

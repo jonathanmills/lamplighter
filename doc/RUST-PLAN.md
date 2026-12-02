@@ -53,7 +53,7 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5+ | | The changelog reader, then the scanner and the pipeline | writes the database | |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1:** stages 0 to 2. Stage 3 is a stretch goal.
@@ -104,6 +104,122 @@ site), and a review by the maintainer of anything that deletes data.
   queries, entry reads, the directory walk), 2b.2 `lux-du` itself. The
   side-by-side tests also compare the SQL each side sends, logged by a
   preload shim on libmariadb's query function.
+
+**Decided 2026-12-01 for stage 5 (maintainer): prove now, ship later.**
+The scanner, the entry pipeline and the changelog reader are not tools of
+their own: they run inside the `lamplighter` daemon, next to the policy
+runs, which stay in C until the last stage. They are built in Rust as a
+test-only binary and proven identical to C, but nothing changes for users
+until the whole daemon is Rust. No second way to scan, and no mix of the
+two engines inside one daemon.
+
+Stage 5 is done in three steps:
+- **5a, the list manager's writes:** inserting and updating entries and
+  their names (one by one and in batches), removing entries (and moving
+  them to `SOFT_RM`), the variables a scan records, transactions and
+  retries. Compared like stage 2b: the same calls in the same order send
+  the same SQL. The harness (`c/wrtest.c` and the Rust `wrtest`) runs a
+  list of writes on both sides and compares return codes, logs, SQL and
+  the tables left, under each `commit_behavior` (`cases/stage5a.toml`).
+  Done: single and batched inserts and upserts, updates, removal of one
+  entry (and of one hard link), commits, removals by filter, soft removal
+  to `SOFT_RM` (one entry, or by filter), attribute merging, the
+  variables (`VARS`) and tags (`TAG_<name>` tables, which
+  `lamplighter-diff` uses). The retries after a lost connection or a
+  deadlock are translated but not compared: the cases cannot provoke
+  them. Next: 5b.
+- **5b, the scanner and the pipeline, POSIX:** the directory walk, the
+  pipeline stages (ids, database and filesystem attributes, fileclass and
+  status, database update, removal of entries no longer seen), and the
+  status managers' scan-time code (built-in, as in stage 2a). Threads
+  make the order of SQL statements vary, so a scan is compared by its
+  result: the database after a scan of the same tree, table by table,
+  with the clock fixed (`LL_FAKE_TIME`), plus the logs, sorted.
+  The harness (`scantest.py`, `scan-cases/`) is done: scans of `/data`
+  and of a tree changed between rescans (removals, renames, moves, hard
+  links, type and mode changes, odd names, a partial scan, `--no-gc`)
+  compare equal when the reference runs against itself, run after run.
+  Two things had to be normalized or fixed for that: timing (durations,
+  ms per entry, the statistics' timing columns), and the access times of
+  directories and symlinks, which the first scan's reads update under
+  `relatime` (the harness sets them a day ahead).
+  Steps: 5b.1 the harness (done); 5b.2 the configuration of the scanner
+  and the pipeline, the `FS_Scan` and `EntryProcessor` modules (done:
+  compared like stage 2a, on edge cases, the test suite and templates,
+  and by fuzzing); 5b.3 a test-only Rust engine: the walk and the
+  pipeline, one thread; 5b.4 the status managers' scan-time code; 5b.5
+  threads. 5b.3 so far: the list manager's counters, ListMgr_Exists and
+  ListMgr_EntryCount (compared with wrtest), and the pipeline's matching:
+  every kind of condition (paths and trees, extended attributes, status
+  manager attributes, the tolerant mode that lets a missing attribute
+  "could match"), match_classes and add_matching_scopes_mask, compared
+  with wrtest on attribute sets built to reach each condition. Then the
+  engine (crate lamplighter-engine, run by a test-only example): the walk
+  and the pipeline stages on one thread, DB_APPLY batching consecutive
+  compatible operations (and, as C's id constraints do, applying a batch
+  before an operation on an id it holds: a hard link's second name is
+  then an update), the scan variables and the statistics. Identical to C
+  on the first scan of /data, a rescan, and six scans of a changing tree;
+  then on scans with other settings (a case can change the
+  configuration: `replace`): ignore rules, fake mtimes, a path longer
+  than PATH_MAX, batches of one, scan_only directories, numeric owners,
+  atime-only access times, periodic fileclass updates, and no fileclass
+  matching. Logs are compared at the default level: above it, the C
+  engine logs its threads (signal handler, statistics thread, how many
+  pipeline threads were still running at the flush), with counts that
+  vary between runs; they come with the threads (5b.5). A line longer
+  than C's 2048 bytes is cut where its prefix (process and thread ids)
+  makes it end, so cut lines are compared at a fixed length.
+  5b.4 (done, POSIX): modeguard's get_status (set and clear masks, the
+  default masks, an invalid mask, which C reads up to the bad digit, a
+  scope on files), identical to C over scans, rescans and a partial
+  scan; and the scan completion command (after a complete scan, partial
+  ones included: the global placeholders, the entry ones refused with
+  C's messages, error lines logged at EVENT, a command that fails or
+  does not exist). The other status managers with scan-time code,
+  backup and lhsm, exist only in builds that address entries by FID
+  (configure builds backup, HSM_LITE, only with FIDs; its non-FID branch
+  does not even compile), so they wait for the Lustre stage with GET_FID;
+  the engine and its example are POSIX-only until then (a FID build
+  leaves the modules out, and the example exits 95). How much DB_APPLY
+  batches is normalized like the other statistics: C applies an
+  operation as soon as it reaches DB_APPLY, unless others are already
+  waiting there, so its batches depend on its threads' timing (the one
+  engine thread batches whatever comes in a row).
+  5b.5 so far: the entry processor's threads (entry_proc_impl.c): the
+  operations go through the stages in order, worked on by `nb_threads`
+  workers with a connection each, under C's rules (sequential and
+  parallel stages and their thread limits, the id and parent/name
+  constraints at GET_INFO_DB, DB_APPLY's batches of the consecutive
+  compatible operations waiting there, `max_pending_operations`); one
+  mutex holds the stages, where C locks each. Compared on trees with
+  many hard links and names reused between scans, with one pending
+  operation and 16 workers, one worker, and 32 workers with big
+  batches: identical to C, run after run, and a mutant that ignores the
+  id constraints is caught. Then the scan's threads (fs_scan.c):
+  `nb_threads_scan` threads take directories (tasks) deepest first; a
+  directory is opened from its parent's descriptor, which stays open
+  until its subdirectories are done; a task ends once its subdirectories'
+  tasks have, and the root's end ends the scan (C's task tree). Compared
+  with 32 scan threads on a wide tree 60 levels deep (rescan, partial
+  scan) and one thread with scan_only directories: identical, run after
+  run; a mutant that ends tasks before their subdirectories is caught.
+  A first scan of /data (24,513 entries, 4 + 4 threads) takes as long
+  as C's (1.8 to 1.9 s, against 1.9 to 2.1 s). Then the daemon's own
+  threads (rbh_daemon.c), detached as in C: the signal handler (SIGTERM
+  and SIGINT stop the scan threads, record the scan as aborted, drop the
+  pipeline's waiting operations and exit with 128 + the signal; SIGUSR1
+  dumps the statistics) and the statistics thread (a dump every
+  stats_interval); a termination signal also stops the list manager's
+  retries. Compared at the DEBUG and VERB levels, and with signals sent
+  during a scan of /data: identical (49 of 49 steps).
+  Not translated yet: the configuration reload on SIGHUP (rbh_cfg_reload,
+  each module's reload rules); the Rust daemon logs C's two messages,
+  then that the configuration is unchanged. 5b is otherwise done on
+  POSIX: what remains of stage 5 needs Lustre (the backup and lhsm
+  status managers, GET_FID, the changelog reader).
+- **5c, the changelog reader:** needs a real Lustre filesystem (decided
+  2026-12-01, stage 3L). Until then, only what the stand-in can drive.
 
 ## Stage 1: how the parser was made identical
 
@@ -226,6 +342,74 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   the same count, whichever MariaDB returns first: C is not stable from
   one run to the next. The comparison cases use a database copy where the
   top counts are unique.
+
+## Stage 5a: C behaviour kept on purpose
+
+- **A soft removal without a filter fails.** ListMgr_MassSoftRemove with
+  no filter builds `INSERT IGNORE INTO SOFT_RM(id,fullpath,...` and sends
+  it unfinished; MariaDB rejects it and the transaction is rolled back, so
+  nothing is removed. The Rust code sends the same query.
+- **A soft removal by path with another condition fails.** With a
+  condition on `fullpath` and one on `ENTRIES`, the temporary table's
+  query ends with `HAVING rmcnt=tot OR fullpath is NULL`, but its path
+  column is `this_path(...)` with no `AS fullpath`: MariaDB answers
+  "Unknown column 'fullpath'". A condition on names only (the path and
+  `path_update`, as a partial scan has) just deletes the names.
+- **ListMgr_SoftRemove_Discard removes nothing in a POSIX build.** It
+  names the entry `<fs_key>/<inode>` (DFID_NOBRACE: hexadecimal and
+  decimal), while POSIX keys are `<fs_key>:<inode>` in hexadecimal.
+- **Soft removals take the clock from `time()`** when no removal time is
+  given; the cases fix it (`LL_FAKE_TIME`).
+- **ListMgr_TagEntry leaves its transaction open when it fails** (no
+  rollback, unlike the other writes): with transactions, later writes of
+  the session join it.
+- **ListMgr_CreateTag ignores `reset`** (a TODO in C): an existing tag
+  table is an error, and the transaction is rolled back.
+- **ListMgr_GetNext reuses the caller's attribute set** when it skips an
+  entry that disappeared: the next entry is read with the mask the failed
+  read left (often none). The Rust iterator did not until stage 5a; the
+  read-only tools' cases never skip an entry, and stay identical.
+- **A variable is at most 511 bytes** (twice its length plus one must fit
+  the 1024-byte escape buffer), and a stored value of 1024 bytes or more
+  cannot be read back (`DB_BUFFER_TOO_SMALL`).
+
+## Stage 5b: C behaviour kept on purpose
+
+- **The daemon's sleeps count seconds of `time()`** (rh_sleep): under
+  the side-by-side tests' fixed clock, C's signal and statistics threads
+  never wake, and the Rust ones do the same; the signal cases run on the
+  real clock and compare what does not depend on timing (exit code,
+  chosen log lines, the scan status).
+- **What the threads' timing decides** is left out of the comparison:
+  how many "Waiting for entry processor pipeline flush" lines the flush
+  logs, and whether a worker's "Pipeline worker thread #n terminated"
+  line comes out before the process exits (it logs after telling the
+  flush it is done, in C and in Rust).
+
+- **A command's error lines lose their last byte** (cb_stderr_to_log):
+  the newline, or, for a last line with none, its last character
+  ("last" is logged as "las").
+
+## Stage 5b: undefined behaviour in the C code
+
+- **Commands in the configuration** (`completion_command`, and the
+  policies' `pre_run_command`, `post_run_command`, `rebind_cmd`):
+  GetCommandParam passes an uninitialised `GError *` to
+  `g_shell_parse_argv`, which requires NULL. When the stack holds
+  garbage there, GLib refuses to parse (a GLib-CRITICAL assertion), and
+  C reports "Cannot parse '...': (null)" for a valid command; otherwise it
+  works. The Rust code parses the command. The configuration cases keep
+  only an empty command, which C never parses; in the daemon, the stack
+  happens to let C parse it, run after run, and the scan cases run
+  completion commands.
+- **A termination signal during a retried database operation**: C's
+  callers then return `DB_RBH_SIG_SHUTDOWN`. In Rust the transaction
+  steps (the pipeline's writes) do; the other callers return the
+  operation's own error. Like the retries themselves, not tested: the
+  cases cannot provoke a retryable error.
+- **Status manager placeholders with no entry** (`{<policy>.status}`
+  and the like in `completion_command`): C looks the value up in a NULL
+  attribute set and crashes. Rust substitutes an empty value. Not tested.
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 

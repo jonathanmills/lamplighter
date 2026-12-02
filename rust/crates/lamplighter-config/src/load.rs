@@ -23,6 +23,9 @@ pub struct Loaded {
     pub log: Option<LogConfig>,
     pub updt: Option<UpdtParams>,
     pub lmgr: Option<LmgrConfig>,
+    /// the EntryProcessor and FS_Scan modules (the daemon's, stage 5b)
+    pub entryproc: Option<crate::scancfg::EntryProcConfig>,
+    pub fsscan: Option<crate::scancfg::FsScanConfig>,
     /// the policy definitions only (stage 2a.3: "defs")
     pub defs: Option<Policies>,
     /// the whole policies module (stage 2a.4)
@@ -37,7 +40,7 @@ pub struct Loaded {
 
 /// The modules, in rbh_cfg.c's order, with the C module names.
 pub const MODULES: &[(&str, &str)] = &[("global", "global"), ("log", "logs"), ("updt", "updt params"), ("lmgr", "list manager"),
-                                       ("defs", "policies"), ("policies", "policies"), ("smi", "status managers")];
+                                       ("entryproc", "entry processor"), ("fsscan", "FS scan"), ("defs", "policies"), ("policies", "policies"), ("smi", "status managers")];
 
 /// Why loading failed: rbh_cfg_load's message.
 pub struct LoadError(pub Vec<u8>);
@@ -100,6 +103,15 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
             }),
             "updt" => modules::read_updt(&cfg, &state).map(|c| out.updt = Some(c)),
             "lmgr" => modules::read_lmgr(&cfg, &state).map(|c| out.lmgr = Some(c)),
+            "entryproc" => {
+                // lmgr_parallel_batches(): batches in parallel without accounting
+                let parallel = !out.lmgr.as_ref().map_or(true, |l| l.acct);
+                crate::scancfg::read_entry_proc(&cfg, &state, parallel).map(|c| out.entryproc = Some(c))
+            }
+            "fsscan" => {
+                let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
+                crate::scancfg::read_fs_scan(&cfg, &out.registry, &state, numbers).map(|c| out.fsscan = Some(c))
+            }
             "defs" => {
                 // global_config as the General module set it (its default otherwise)
                 let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);

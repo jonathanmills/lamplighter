@@ -8,7 +8,7 @@
  * print the settings they produced, for the side-by-side tests of stage
  * 2a (doc/RUST-PLAN.md). The Rust example `cfgload` prints the same.
  *
- * Usage: cfgload MODULES FILE    (MODULES: e.g. global,log,updt,lmgr,policies,smi;
+ * Usage: cfgload MODULES FILE    (MODULES: e.g. global,log,updt,lmgr,entryproc,fsscan,policies,smi;
  *                                  defs: policies up to their definitions)
  * Output: "OK" and one line per module, or the error rbh_cfg_load would
  * return ("ERROR <message>", exit 1). Warnings go to stderr, through the
@@ -33,6 +33,13 @@
  * policy_loader.o's symbols, so the archive's copy is not linked. */
 #include POLICY_LOADER_C
 #include "status_manager.h"
+#include "fs_scan_main.h"
+#include "entry_proc_tools.h"
+
+/* the standard pipeline, as the EntryProcessor module configures it */
+extern pipeline_stage_t std_pipeline[];
+extern const pipeline_descr_t std_pipeline_descr;
+extern fs_scan_config_t fs_scan_config;
 
 extern lmgr_config_t lmgr_config;
 
@@ -456,6 +463,51 @@ static void dump_module(const char *m)
         I("connect_retry_min", lmgr_config.connect_retry_min);
         I("connect_retry_max", lmgr_config.connect_retry_max);
         I("acct", lmgr_config.acct);
+    } else if (!strcmp(m, "entryproc")) {
+        int i;
+
+        printf(" nb_threads=%u max_pending_operations=%u max_batch_size=%u"
+               " match_classes=%d detect_fake_mtime=%d", entry_proc_conf.nb_thread,
+               entry_proc_conf.max_pending_operations,
+               entry_proc_conf.max_batch_size, entry_proc_conf.match_classes,
+               entry_proc_conf.detect_fake_mtime);
+        for (i = 0; i < std_pipeline_descr.stage_count; i++)
+            printf(" %s=%x/%u", std_pipeline[i].stage_name,
+                   std_pipeline[i].stage_flags, std_pipeline[i].max_thread_count);
+    } else if (!strcmp(m, "fsscan")) {
+        unsigned int i;
+
+        printf(" nb_threads_scan=%u min_scan_interval=%lld max_scan_interval=%lld"
+               " scan_retry_delay=%lld scan_op_timeout=%lld exit_on_timeout=%d"
+               " spooler_check_interval=%lld nb_prealloc_tasks=%u",
+               fs_scan_config.nb_threads_scan,
+               (long long)fs_scan_config.min_scan_interval,
+               (long long)fs_scan_config.max_scan_interval,
+               (long long)fs_scan_config.scan_retry_delay,
+               (long long)fs_scan_config.scan_op_timeout,
+               fs_scan_config.exit_on_timeout,
+               (long long)fs_scan_config.spooler_check_interval,
+               fs_scan_config.nb_prealloc_tasks);
+        printf(" completion_command=");
+        if (fs_scan_config.completion_command == NULL)
+            printf("NULL");
+        else
+            for (i = 0; fs_scan_config.completion_command[i]; i++) {
+                if (i > 0)
+                    putchar(',');
+                esc(fs_scan_config.completion_command[i]);
+            }
+        printf(" scan_only=%u", fs_scan_config.dir_count);
+        for (i = 0; i < fs_scan_config.dir_count; i++) {
+            putchar(' ');
+            esc(fs_scan_config.dir_list[i]);
+        }
+        printf(" ignore=%u", fs_scan_config.ignore_count);
+        for (i = 0; i < fs_scan_config.ignore_count; i++) {
+            dump_mask("mask", fs_scan_config.ignore_list[i].attr_mask);
+            putchar(' ');
+            dump_node(&fs_scan_config.ignore_list[i].bool_expr, NULL);
+        }
     } else if (!strcmp(m, "defs")) {
         dump_defs(false);
         return;
@@ -509,6 +561,10 @@ static mod_cfg_funcs_t *handler(const char *m)
         return &updt_params_hdlr;
     if (!strcmp(m, "lmgr"))
         return &lmgr_cfg_hdlr;
+    if (!strcmp(m, "entryproc"))
+        return &entry_proc_cfg_hdlr;
+    if (!strcmp(m, "fsscan"))
+        return &fs_scan_cfg_hdlr;
     return NULL;
 }
 

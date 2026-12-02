@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: CECILL-C
+// Copyright (C) 2026 Jonathan Mills
+// Translated from Robinhood's src/robinhood/rbh_daemon.c (the signal
+// handler and statistics threads, dump_stats) and src/common/rbh_misc.c
+// (rh_sleep) (Copyright (C) CEA/DAM, CeCILL-C).
+
+//! The daemon's own threads, as in C: the signal handler thread (SIGTERM
+//! and SIGINT stop the scan and the pipeline cleanly, SIGUSR1 dumps the
+//! statistics, SIGHUP asks for a configuration reload) and, in one-shot
+//! mode, the statistics thread (a dump every `stats_interval`). Both are
+//! detached, as C's are: the process ends without them.
+
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_EVENT, LVL_MAJOR, LVL_VERB};
+use lamplighter_config::modules::LmgrConfig;
+use lamplighter_engine::entryproc::EntryProcessor;
+use lamplighter_engine::scan::Scanner;
+use lamplighter_listmgr::lmgr::{Lmgr, CANCEL_RETRY};
+
+const MAIN_TAG: &str = "Main";
+const SIGHDL_TAG: &str = "SigHdlr";
+const RELOAD_TAG: &str = "ReloadConfig";
+
+pub const MODULE_MASK_FS_SCAN: i32 = 0x01;
+pub const MODULE_MASK_ENTRY_PROCESSOR: i32 = 0x02;
+
+/// terminate_sig, reload_sig, dump_sig (set by the signal handlers)
+static TERMINATE_SIG: AtomicI32 = AtomicI32::new(0);
+static RELOAD_SIG: AtomicBool = AtomicBool::new(false);
+static DUMP_SIG: AtomicBool = AtomicBool::new(false);
+
+/// shutdown_mtx: held while stats are dumped, and by the shutdown
+static SHUTDOWN: Mutex<()> = Mutex::new(());
+
+/// What the daemon's threads work on
+pub struct Daemon {
+    pub log: LogState,
+    pub lmgr_cfg: &'static LmgrConfig,
+    pub config_path: Vec<u8>,
+    pub stats_interval: i64,
+    /// boot_time_str
+    pub boot_time: String,
+    /// running_mask
+    pub running_mask: AtomicI32,
+    pub scanner: OnceLock<&'static Scanner<'static>>,
+    pub entryproc: OnceLock<&'static EntryProcessor<'static>>,
+}
+
+extern "C" fn terminate_handler(sig: libc::c_int) {
+    TERMINATE_SIG.store(sig, Ordering::SeqCst);
+    CANCEL_RETRY.store(true, Ordering::SeqCst);
+}
+
+extern "C" fn reload_handler(_: libc::c_int) {
+    RELOAD_SIG.store(true, Ordering::SeqCst);
+}
+
+extern "C" fn usr_handler(_: libc::c_int) {
+    DUMP_SIG.store(true, Ordering::SeqCst);
+}
+
+/// The signal a termination was asked by (terminate_sig), or 0
+pub fn terminate_sig() -> i32 {
+    TERMINATE_SIG.load(Ordering::SeqCst)
+}
+
+/// pthread_mutex_lock(&shutdown_mtx): the main thread waits there for a
+/// shutdown in progress (which ends the process)
+pub fn wait_shutdown() {
+    let _g = SHUTDOWN.lock();
+    loop {
+        std::thread::park();
+    }
+}
+
+/// rh_sleep: sleep that many seconds of time() (so it never returns when
+/// time() is frozen, as under the side-by-side tests' fixed clock)
+pub fn rh_sleep(seconds: u32) {
+    let start = lamplighter_engine::now();
+    let mut remain = seconds as i64;
+    while remain > 0 {
+        // SAFETY: sleep(3)
+        remain = unsafe { libc::sleep(remain as u32) } as i64;
+        if remain <= 0 {
+            let spent = lamplighter_engine::now() - start;
+            if spent < seconds as i64 {
+                remain = seconds as i64 - spent;
+            }
+        }
+    }
+}
+
+impl Daemon {
+    fn display(&self, level: i32, tag: &str, msg: &[u8]) {
+        logs::display(&self.log, level, tag, msg);
+    }
+
+    /// running_mask2str
+    fn running_mask2str(&self) -> String {
+        let mask = self.running_mask.load(Ordering::SeqCst);
+        if mask & MODULE_MASK_FS_SCAN != 0 { "scan".into() } else { String::new() }
+    }
+
+    /// dump_stats
+    fn dump_stats(&self, lmgr: &mut Lmgr) {
+        // the daemon is shutting down: no dump
+        let Ok(_g) = SHUTDOWN.try_lock() else { return };
+        let s = |msg: String| logs::display(&self.log, LVL_MAJOR, "STATS", msg.as_bytes());
+        let now = String::from_utf8_lossy(&strftime(lamplighter_engine::now())).into_owned();
+        s(format!("==================== Dumping stats at {now} ====================="));
+        s("======== General statistics =========".into());
+        s(format!("Daemon start time: {}", self.boot_time));
+        s(format!("Started modules: {}", self.running_mask2str()));
+        let mask = self.running_mask.load(Ordering::SeqCst);
+        if mask & MODULE_MASK_FS_SCAN != 0 {
+            if let Some(sc) = self.scanner.get() {
+                sc.dump_stats();
+                sc.store_stats(lmgr);
+            }
+        }
+        if mask & MODULE_MASK_ENTRY_PROCESSOR != 0 {
+            if let Some(ep) = self.entryproc.get() {
+                ep.dump_current_stages();
+            }
+        }
+    }
+
+    /// stats_thr (one-shot mode)
+    pub fn start_stats_thread(&'static self) {
+        std::thread::spawn(move || {
+            let Ok(mut lmgr) = Lmgr::init_access(self.lmgr_cfg, &self.log) else { return };
+            self.display(LVL_VERB, MAIN_TAG, b"Statistics thread started");
+            let wait = || rh_sleep(if self.stats_interval > 0 { self.stats_interval as u32 } else { 1 });
+            wait();
+            while terminate_sig() == 0 {
+                self.dump_stats(&mut lmgr);
+                wait();
+            }
+        });
+    }
+
+    /// signal_handler_thr
+    pub fn start_signal_thread(&'static self) {
+        std::thread::spawn(move || self.signal_handler_thr());
+        self.display(LVL_VERB, MAIN_TAG, b"Signal handler thread started successfully");
+    }
+
+    fn signal_handler_thr(&'static self) {
+        let set = |sigs: &[i32], handler: extern "C" fn(libc::c_int), what: &str, ok: &str| {
+            for &sig in sigs {
+                // SAFETY: a handler that only stores to atomics
+                let rc = unsafe {
+                    let mut act: libc::sigaction = std::mem::zeroed();
+                    act.sa_sigaction = handler as usize;
+                    act.sa_flags = 0;
+                    libc::sigaction(sig, &act, std::ptr::null_mut())
+                };
+                if rc == -1 {
+                    self.display(LVL_CRIT, SIGHDL_TAG, format!("Error while setting signal handlers for {what}: {}",
+                        std::io::Error::last_os_error()).as_bytes());
+                    std::process::exit(1);
+                }
+            }
+            self.display(LVL_VERB, SIGHDL_TAG, ok.as_bytes());
+        };
+        set(&[libc::SIGTERM, libc::SIGINT], terminate_handler, "SIGTERM and SIGINT",
+            "Signals SIGTERM and SIGINT (daemon shutdown) are ready to be used");
+        set(&[libc::SIGHUP], reload_handler, "SIGHUP", "Signal SIGHUP (config reloading) is ready to be used");
+        set(&[libc::SIGUSR1], usr_handler, "SIGUSR1", "Signal SIGUSR1 (stats dump) is ready to be used");
+
+        let mut lmgr: Option<Lmgr> = None;
+        loop {
+            // check for signals every second
+            rh_sleep(1);
+            let sig = terminate_sig();
+            if sig != 0 {
+                if sig == libc::SIGTERM {
+                    self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGTERM received: performing clean daemon shutdown");
+                } else if sig == libc::SIGINT {
+                    self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGINT received: performing clean daemon shutdown");
+                }
+                // wait up to 1s for the termination mutex (no stats dump
+                // while terminating)
+                let start = std::time::Instant::now();
+                let guard = loop {
+                    if let Ok(g) = SHUTDOWN.try_lock() {
+                        break Some(g);
+                    }
+                    if start.elapsed() >= std::time::Duration::from_secs(1) {
+                        break None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                };
+                if guard.is_none() {
+                    self.display(LVL_MAJOR, SIGHDL_TAG, format!("WARNING: Failed to get termination mutex: {}",
+                        std::io::Error::from_raw_os_error(libc::ETIMEDOUT)).as_bytes());
+                }
+                // stop feeding from the scan
+                if self.running_mask.fetch_and(!MODULE_MASK_FS_SCAN, Ordering::SeqCst) & MODULE_MASK_FS_SCAN != 0 {
+                    if let Some(sc) = self.scanner.get() {
+                        sc.stop();
+                    }
+                }
+                // the entry processor can be stopped: drop the waiting
+                // operations
+                if self.running_mask.fetch_and(!MODULE_MASK_ENTRY_PROCESSOR, Ordering::SeqCst)
+                    & MODULE_MASK_ENTRY_PROCESSOR != 0 {
+                    if let Some(ep) = self.entryproc.get() {
+                        ep.terminate(false);
+                    }
+                }
+                drop(lmgr.take());
+                self.display(LVL_MAJOR, SIGHDL_TAG, b"Exiting.");
+                // the process terminated because of a signal
+                std::process::exit(128 + sig);
+            } else if RELOAD_SIG.load(Ordering::SeqCst) {
+                self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGHUP received: reloading configuration");
+                self.display(LVL_EVENT, RELOAD_TAG, &lamplighter_config::cat!(b"Reloading configuration from '",
+                    self.config_path, b"'"));
+                // (rbh_cfg_reload: each module's reload rules)
+                self.display(LVL_CRIT, RELOAD_TAG, b"lamplighter (Rust, test-only): configuration reload is not \
+                    translated yet: the configuration is unchanged");
+                RELOAD_SIG.store(false, Ordering::SeqCst);
+            } else if DUMP_SIG.load(Ordering::SeqCst) {
+                self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGUSR1 received: dumping stats");
+                if lmgr.is_none() {
+                    match Lmgr::init_access(self.lmgr_cfg, &self.log) {
+                        Ok(l) => lmgr = Some(l),
+                        Err(_) => return,
+                    }
+                }
+                if let Some(l) = lmgr.as_mut() {
+                    self.dump_stats(l);
+                }
+                DUMP_SIG.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// strftime("%Y/%m/%d %T", localtime_r(t))
+pub fn strftime(t: i64) -> Vec<u8> {
+    let t = t as libc::time_t;
+    // SAFETY: localtime_r and strftime with valid buffers
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        let mut buf = [0u8; 256];
+        let n = libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(),
+            b"%Y/%m/%d %T\0".as_ptr() as *const libc::c_char, &tm);
+        buf[..n].to_vec()
+    }
+}

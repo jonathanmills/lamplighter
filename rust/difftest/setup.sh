@@ -65,6 +65,30 @@ sed -e "s/shook_archive/migration/" -e "s/shook_release/purge/" -e "s/shook_remo
 # Stage 2b: throwaway databases with schema defects, for the schema checks
 bash "$here/schema_cases.sh"
 
+# Stage 5a: the list manager's writes (wrtest) go to their own database,
+# with the difftest schema and variables and no entries (each case clears
+# the entry tables first). One configuration per commit_behavior, and
+# one with debug messages.
+wdb=robinhood_difftest_write
+mysql -h mariadb -u root -pdevroot -e \
+    "DROP DATABASE IF EXISTS $wdb; CREATE DATABASE $wdb; GRANT ALL PRIVILEGES ON $wdb.* TO 'robinhood'@'%';" 2>/dev/null
+mysqldump -h mariadb -u root -pdevroot --no-data --routines --triggers "$db" 2>/dev/null | mysql -h mariadb -u root -pdevroot "$wdb" 2>/dev/null
+mysqldump -h mariadb -u root -pdevroot --no-create-info "$db" VARS 2>/dev/null | mysql -h mariadb -u root -pdevroot "$wdb" 2>/dev/null
+mkdir -p "$env/write"
+for cb in transaction autocommit "periodic(3)"; do
+    name=${cb%%(*}
+    sed -e "s|db = $db;|db = $wdb;|" -e "s|^ListManager {|ListManager {\n    commit_behavior = $cb;|" \
+        "$here/difftest.conf" > "$env/write/$name.conf"
+done
+# and with the debug messages
+sed -e "s|debug_level = MAJOR;|debug_level = DEBUG;|" "$env/write/transaction.conf" > "$env/write/debug.conf"
+
+# Stage 5b: files with and without an extended attribute, for the
+# fileclass matching cases
+mkdir -p "$env/xattr"
+: > "$env/xattr/blue" && : > "$env/xattr/plain"
+python3.12 -c 'import os, sys; os.setxattr(sys.argv[1], "user.color", b"blue")' "$env/xattr/blue"
+
 # lamplighter-report's activity, deferred removal and maintenance reports:
 # a copy of the test database in other states (a scan running, a policy
 # run in progress, usage checked, entries removed), which the maintenance

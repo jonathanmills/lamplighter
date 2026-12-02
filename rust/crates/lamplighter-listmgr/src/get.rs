@@ -41,7 +41,7 @@ fn table_has(s: &Schema, t: Table, m: &AttrMask) -> bool {
 }
 
 /// attrmask2fieldlist: the fields of `mask` in table `t`; their number
-fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &str, leading: bool) -> usize {
+pub(crate) fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &str, leading: bool) -> usize {
     if !table_has(s, t, mask) {
         return 0;
     }
@@ -52,7 +52,7 @@ fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &
             if leading || n > 0 {
                 out.push(b',');
             }
-            if is_funcattr(i) && t != Table::Softrm {
+            if is_funcattr(i) && t != Table::Softrm && t != Table::TmpSoftrm {
                 // print_func_call: fullpath is this_path(parent_id, name)
                 out.extend_from_slice(format!("{THIS_PATH_FUNC}({prefix}parent_id,{prefix}name)").as_bytes());
             } else {
@@ -65,7 +65,7 @@ fn fieldlist(s: &Schema, out: &mut Vec<u8>, mask: &AttrMask, t: Table, prefix: &
 }
 
 /// result2attrset: set the attributes of table `t` from a result row.
-fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a: &mut AttrSet, numbers: bool)
+pub(crate) fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a: &mut AttrSet, numbers: bool)
     -> Result<(), i32> {
     let mut n = 0;
     let mut cookie = -1;
@@ -97,7 +97,7 @@ fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<Vec<u8>>], a
     Ok(())
 }
 
-fn unset(m: &mut AttrMask, i: u32) {
+pub(crate) fn unset(m: &mut AttrMask, i: u32) {
     if i & ATTR_INDEX_FLG_STATUS != 0 {
         m.status &= !(1 << (i & !ATTR_INDEX_FLG_STATUS));
     } else if i & ATTR_INDEX_FLG_SMINFO != 0 {
@@ -308,7 +308,54 @@ fn get_by_pk(lmgr: &mut Lmgr, s: &Schema, pk: &str, a: &mut AttrSet, numbers: bo
     }
     a.mask.std |= gen;
     generate_fields(s, &log, a);
+    lmgr.nbop[crate::lmgr::OPIDX_GET] += 1;
     Ok(())
+}
+
+/// ListMgr_Exists: 1 if the entry is in ENTRIES, 0 if not, a negative
+/// error code
+pub fn exists(lmgr: &mut Lmgr, id: &EntryId) -> i32 {
+    let q = format!("SELECT id FROM ENTRIES WHERE id='{}'", id2pk(id));
+    let log = lmgr.conn.log.clone();
+    loop {
+        let mut res = match lmgr.conn.exec(q.as_bytes(), true, false) {
+            Ok(r) => r.expect("a result"),
+            Err(rc) => {
+                if lmgr.delayed_retry(rc, "ListMgr_Exists", 50) {
+                    continue;
+                }
+                return -rc;
+            }
+        };
+        match res.next_record(&log, 1) {
+            Ok(Some(_)) => return 1,
+            Ok(None) => return 0,
+            Err(rc) => {
+                if lmgr.delayed_retry(rc, "ListMgr_Exists", 64) {
+                    continue;
+                }
+                return -rc;
+            }
+        }
+    }
+}
+
+/// ListMgr_EntryCount (lmgr_table_count on ENTRIES)
+pub fn entry_count(lmgr: &mut Lmgr) -> Result<u64, i32> {
+    let log = lmgr.conn.log.clone();
+    loop {
+        let r = (|| -> Result<u64, i32> {
+            let mut res = lmgr.conn.exec(b"SELECT COUNT(*) FROM ENTRIES", true, false)?.expect("a result");
+            let row = res.next_record(&log, 1)?.ok_or(DB_END_OF_LIST)?;
+            let v = row.into_iter().next().flatten().unwrap_or_default();
+            std::str::from_utf8(&v).ok().and_then(|s| s.trim().parse().ok()).ok_or(DB_REQUEST_FAILED)
+        })();
+        match r {
+            Ok(n) => return Ok(n),
+            Err(rc) if lmgr.delayed_retry(rc, "ListMgr_EntryCount", 738) => continue,
+            Err(rc) => return Err(rc),
+        }
+    }
 }
 
 /// get_stripe_info: a file's stripe information, and its stripe items when
@@ -668,9 +715,18 @@ impl Iter {
         Ok(Iter { res, mask, allow_no_attr: opt.map_or(false, |o| o.allow_no_attr) })
     }
 
+    /// An iterator over the ids a query returns (ListMgr_ListUntagged)
+    pub(crate) fn from_result(res: crate::mysql::ResultSet, mask: AttrMask, opt: Option<IterOpt>) -> Iter {
+        Iter { res, mask, allow_no_attr: opt.is_some_and(|o| o.allow_no_attr) }
+    }
+
     /// ListMgr_GetNext: the next entry and its attributes (None at the end)
     pub fn next(&mut self, lmgr: &mut Lmgr, s: &Schema, numbers: bool) -> Result<Option<(EntryId, AttrSet)>, i32> {
         let log = lmgr.conn.log.clone();
+        // one attribute set for the whole call, as C's caller passes one: an
+        // entry that disappeared leaves its mask as the failed read left it,
+        // and the next entry is read with that mask
+        let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
         loop {
             let Some(row) = self.res.next_record(&log, 3)? else { return Ok(None) };
             let Some(pk) = row.first().cloned().flatten() else { return Err(DB_REQUEST_FAILED) };
@@ -680,7 +736,6 @@ impl Iter {
                 return Err(DB_INVALID_ARG);
             };
             let pk = String::from_utf8_lossy(lamplighter_config::cstr(&pk)).into_owned();
-            let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
             match get_by_pk(lmgr, s, &pk, &mut a, numbers) {
                 Ok(()) => return Ok(Some((id, a))),
                 Err(DB_NOT_EXISTS) if self.allow_no_attr => {

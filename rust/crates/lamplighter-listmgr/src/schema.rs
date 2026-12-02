@@ -108,6 +108,8 @@ pub enum Table {
     AcctPk,
     AcctVal,
     Softrm,
+    /// T_TMP_SOFTRM: the temporary table of a mass soft removal
+    TmpSoftrm,
 }
 
 impl Table {
@@ -119,6 +121,7 @@ impl Table {
             Table::Annex => ANNEX_TABLE,
             Table::Acct | Table::AcctPk | Table::AcctVal => ACCT_TABLE,
             Table::Softrm => SOFT_RM_TABLE,
+            Table::TmpSoftrm => "",
         }
     }
 }
@@ -263,7 +266,7 @@ impl<'a> Schema<'a> {
             Table::Main => is_main_field(i),
             Table::Dnames => is_names_field(i),
             Table::Annex => is_annex_field(i),
-            Table::Softrm => self.is_softrm_field(i),
+            Table::Softrm | Table::TmpSoftrm => self.is_softrm_field(i),
             Table::Acct => self.is_acct_field(i) || self.is_acct_pk(i),
             Table::AcctPk => self.is_acct_pk(i),
             Table::AcctVal => self.is_acct_field(i),

@@ -29,7 +29,29 @@ pub struct Lmgr {
     last_err: (&'static str, u32),
     retry_min: i64,
     retry_max: i64,
+    /// lmgr_config.commit_behavior: 0 autocommit, 1 transactions, n > 1
+    /// a commit every n operations
+    pub commit_behavior: u32,
+    /// operations since the last commit (periodic commits)
+    pub last_commit: u32,
+    pub force_commit: bool,
+    /// nbop[]: successful gets, inserts, updates and removals (the
+    /// pipeline's statistics)
+    pub nbop: [u32; 4],
+    /// the last delayed_retry gave up because of CANCEL_RETRY (C's
+    /// retry_status 2)
+    pub cancelled: bool,
 }
+
+/// lmgr_cancel_retry: set by a termination signal, so that operations
+/// stop retrying after a retryable error
+pub static CANCEL_RETRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// nbop indexes
+pub const OPIDX_GET: usize = 0;
+pub const OPIDX_INSERT: usize = 1;
+pub const OPIDX_UPDATE: usize = 2;
+pub const OPIDX_RM: usize = 3;
 
 /// db_is_retryable
 pub fn is_retryable(rc: i32) -> bool {
@@ -53,6 +75,11 @@ impl Lmgr {
             last_err: ("", 0),
             retry_min: cfg.connect_retry_min,
             retry_max: cfg.connect_retry_max,
+            commit_behavior: cfg.commit_behavior,
+            last_commit: 0,
+            force_commit: false,
+            nbop: [0; 4],
+            cancelled: false,
         })
     }
 
@@ -71,6 +98,11 @@ impl Lmgr {
                 self.retry_count = 0;
                 self.first_error = None;
             }
+            return false;
+        }
+        // got a termination signal: stop transactions and exit
+        if CANCEL_RETRY.load(std::sync::atomic::Ordering::Relaxed) {
+            self.cancelled = true;
             return false;
         }
         if self.retry_delay == 0 {
@@ -125,6 +157,31 @@ impl Lmgr {
             }
         }
     }
+}
+
+/// The variables a scan records in VARS (list_mgr.h)
+pub mod vars {
+    pub const USAGE_MAX: &str = "MaxUsage";
+    pub const SCAN_INTERVAL: &str = "ScanInterval";
+    pub const LAST_SCAN_START_TIME: &str = "LastScanStartTime";
+    pub const LAST_SCAN_END_TIME: &str = "LastScanEndTime";
+    pub const LAST_SCAN_PROCESSING_END_TIME: &str = "LastScanProcessingEndTime";
+    pub const LAST_SCAN_STATUS: &str = "LastScanStatus";
+    pub const LAST_SCAN_LAST_ACTION_TIME: &str = "LastScanLastActionTime";
+    pub const LAST_SCAN_ENTRIES_SCANNED: &str = "LastScanEntriesScanned";
+    pub const LAST_SCAN_ERRORS: &str = "LastScanErrors";
+    pub const LAST_SCAN_TIMEOUTS: &str = "LastScanTimeouts";
+    pub const LAST_SCAN_AVGMSPE: &str = "LastScanAvgMsPerEntry";
+    pub const LAST_SCAN_CURMSPE: &str = "LastScanCurMsPerEntry";
+    pub const LAST_SCAN_NB_THREADS: &str = "LastScanNbThreads";
+    pub const PREV_SCAN_START_TIME: &str = "PrevScanStartTime";
+    pub const PREV_SCAN_END_TIME: &str = "PrevScanEndTime";
+    /// LastScanStatus values
+    pub const SCAN_STATUS_DONE: &str = "done";
+    pub const SCAN_STATUS_RUNNING: &str = "running";
+    pub const SCAN_STATUS_ABORTED: &str = "aborted";
+    pub const SCAN_STATUS_INCOMPLETE: &str = "incomplete";
+    pub const SCAN_STATUS_PARTIAL: &str = "partial";
 }
 
 /// lmgr_set_var(NULL): delete a variable

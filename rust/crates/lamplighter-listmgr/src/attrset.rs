@@ -238,3 +238,137 @@ pub fn stat2attrs(st: &libc::stat, a: &mut AttrSet, uid_gid_as_numbers: bool, la
     a.mask.set_index(ATTR_INDEX_MODE);
     a.mode = st.st_mode & 0o7777;
 }
+
+/// Copy one attribute's value (not its mask bit) from `src` to `dst`.
+fn copy_value(dst: &mut AttrSet, src: &AttrSet, i: u32) {
+    if i & ATTR_INDEX_FLG_STATUS != 0 {
+        let k = (i & !ATTR_INDEX_FLG_STATUS) as usize;
+        if dst.status.len() <= k {
+            dst.status.resize(k + 1, None);
+        }
+        dst.status[k] = src.status.get(k).cloned().flatten();
+        return;
+    }
+    if i & ATTR_INDEX_FLG_SMINFO != 0 {
+        let k = (i & !ATTR_INDEX_FLG_SMINFO) as usize;
+        if dst.sm_info.len() <= k {
+            dst.sm_info.resize(k + 1, None);
+        }
+        dst.sm_info[k] = src.sm_info.get(k).cloned().flatten();
+        return;
+    }
+    match i {
+        ATTR_INDEX_PARENT_ID => dst.parent_id = src.parent_id,
+        ATTR_INDEX_NAME => dst.name = src.name.clone(),
+        ATTR_INDEX_PATH_UPDATE => dst.path_update = src.path_update,
+        ATTR_INDEX_FULLPATH => dst.fullpath = src.fullpath.clone(),
+        ATTR_INDEX_DEPTH => dst.depth = src.depth,
+        ATTR_INDEX_DIRCOUNT => dst.dircount = src.dircount,
+        ATTR_INDEX_AVGSIZE => dst.avgsize = src.avgsize,
+        ATTR_INDEX_UID => dst.uid = src.uid.clone(),
+        ATTR_INDEX_GID => dst.gid = src.gid.clone(),
+        ATTR_INDEX_PROJID => dst.projid = src.projid,
+        ATTR_INDEX_SIZE => dst.size = src.size,
+        ATTR_INDEX_BLOCKS => dst.blocks = src.blocks,
+        ATTR_INDEX_CREATION_TIME => dst.creation_time = src.creation_time,
+        ATTR_INDEX_LAST_ACCESS => dst.last_access = src.last_access,
+        ATTR_INDEX_LAST_MOD => dst.last_mod = src.last_mod,
+        ATTR_INDEX_LAST_MDCHANGE => dst.last_mdchange = src.last_mdchange,
+        ATTR_INDEX_TYPE => dst.type_ = src.type_.clone(),
+        ATTR_INDEX_MODE => dst.mode = src.mode,
+        ATTR_INDEX_NLINK => dst.nlink = src.nlink,
+        ATTR_INDEX_MD_UPDATE => dst.md_update = src.md_update,
+        ATTR_INDEX_INVALID => dst.invalid = src.invalid,
+        ATTR_INDEX_FILECLASS => dst.fileclass = src.fileclass.clone(),
+        ATTR_INDEX_CLASS_UPDATE => dst.class_update = src.class_update,
+        ATTR_INDEX_STRIPE_INFO => dst.stripe_info = src.stripe_info.clone(),
+        ATTR_INDEX_STRIPE_ITEMS => dst.stripe_items = src.stripe_items.clone(),
+        ATTR_INDEX_LINK => dst.link = src.link.clone(),
+        ATTR_INDEX_RM_TIME => dst.rm_time = src.rm_time,
+        _ => {}
+    }
+}
+
+/// ListMgr_MergeAttrSets: the attributes of `src` that `dst` does not
+/// have (all of them with `update`) are copied to `dst`.
+pub fn merge(s: &crate::schema::Schema, dst: &mut AttrSet, src: &AttrSet, update: bool) {
+    let mut cookie = -1;
+    while let Some(i) = s.attr_index_iter(0, &mut cookie) {
+        if (update || !dst.has(i)) && src.has(i) {
+            copy_value(dst, src, i);
+            dst.mask.set_index(i);
+        }
+    }
+}
+
+/// Whether one attribute differs between two sets (diff_union, and the
+/// status pointers C compares: its status strings are interned).
+fn value_differs(s: &crate::schema::Schema, a: &AttrSet, b: &AttrSet, i: u32, numbers: bool) -> bool {
+    let c = lamplighter_config::cstr;
+    if i & ATTR_INDEX_FLG_STATUS != 0 {
+        let k = (i & !ATTR_INDEX_FLG_STATUS) as usize;
+        return a.status.get(k).cloned().flatten() != b.status.get(k).cloned().flatten();
+    }
+    if i & ATTR_INDEX_FLG_SMINFO != 0 {
+        use lamplighter_config::smi::DbType;
+        let k = (i & !ATTR_INDEX_FLG_SMINFO) as usize;
+        let (x, y) = (a.sm_info.get(k).cloned().flatten().unwrap_or_default(),
+                      b.sm_info.get(k).cloned().flatten().unwrap_or_default());
+        return match s.reg.attrs[k].def.db_type {
+            DbType::Text | DbType::EnumFtype => c(&x) != c(&y),
+            _ => {
+                let n = |v: &[u8]| String::from_utf8_lossy(c(v)).trim().parse::<i64>().unwrap_or(0);
+                n(&x) != n(&y)
+            }
+        };
+    }
+    match i {
+        ATTR_INDEX_PARENT_ID => a.parent_id != b.parent_id,
+        ATTR_INDEX_NAME => c(&a.name) != c(&b.name),
+        ATTR_INDEX_PATH_UPDATE => a.path_update != b.path_update,
+        ATTR_INDEX_FULLPATH => c(&a.fullpath) != c(&b.fullpath),
+        ATTR_INDEX_DEPTH => a.depth != b.depth,
+        ATTR_INDEX_DIRCOUNT => a.dircount != b.dircount,
+        ATTR_INDEX_AVGSIZE => a.avgsize != b.avgsize,
+        ATTR_INDEX_UID | ATTR_INDEX_GID => {
+            let (x, y) = if i == ATTR_INDEX_UID { (&a.uid, &b.uid) } else { (&a.gid, &b.gid) };
+            if numbers { x.num != y.num } else { c(&x.txt) != c(&y.txt) }
+        }
+        ATTR_INDEX_PROJID => a.projid != b.projid,
+        ATTR_INDEX_SIZE => a.size != b.size,
+        ATTR_INDEX_BLOCKS => a.blocks != b.blocks,
+        // unsigned int fields in C
+        ATTR_INDEX_CREATION_TIME => a.creation_time as u32 != b.creation_time as u32,
+        ATTR_INDEX_LAST_ACCESS => a.last_access as u32 != b.last_access as u32,
+        ATTR_INDEX_LAST_MOD => a.last_mod as u32 != b.last_mod as u32,
+        ATTR_INDEX_LAST_MDCHANGE => a.last_mdchange as u32 != b.last_mdchange as u32,
+        ATTR_INDEX_TYPE => c(&a.type_) != c(&b.type_),
+        ATTR_INDEX_MODE => a.mode as u16 != b.mode as u16,
+        ATTR_INDEX_NLINK => a.nlink as u32 != b.nlink as u32,
+        ATTR_INDEX_MD_UPDATE => a.md_update != b.md_update,
+        ATTR_INDEX_INVALID => a.invalid != b.invalid,
+        ATTR_INDEX_FILECLASS => c(&a.fileclass) != c(&b.fileclass),
+        ATTR_INDEX_CLASS_UPDATE => a.class_update != b.class_update,
+        ATTR_INDEX_STRIPE_INFO => {
+            let (x, y) = (&a.stripe_info, &b.stripe_info);
+            x.stripe_size != y.stripe_size || x.stripe_count != y.stripe_count || x.validator != y.validator
+                || c(&x.pool_name) != c(&y.pool_name)
+        }
+        ATTR_INDEX_STRIPE_ITEMS => a.stripe_items != b.stripe_items,
+        ATTR_INDEX_LINK => c(&a.link) != c(&b.link),
+        ATTR_INDEX_RM_TIME => a.rm_time != b.rm_time,
+        _ => false,
+    }
+}
+
+/// ListMgr_WhatDiff: the attributes both sets have, with other values
+pub fn what_diff(s: &crate::schema::Schema, tgt: &AttrSet, src: &AttrSet, numbers: bool) -> AttrMask {
+    let mut out = AttrMask::NULL;
+    let mut cookie = -1;
+    while let Some(i) = s.attr_index_iter(0, &mut cookie) {
+        if tgt.has(i) && src.has(i) && value_differs(s, tgt, src, i, numbers) {
+            out.set_index(i);
+        }
+    }
+    out
+}

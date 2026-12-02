@@ -18,7 +18,7 @@ use crate::tree::Item;
 const RBH_PATH_MAX: usize = 4096;
 const FILENAME_MAX: usize = 4096;
 
-fn esc(out: &mut Vec<u8>, s: &[u8]) {
+pub(crate) fn esc(out: &mut Vec<u8>, s: &[u8]) {
     out.push(b'"');
     for &c in crate::lexer::cstr(s) {
         if c < 0x20 || c >= 0x7f || c == b'"' || c == b'\\' {
