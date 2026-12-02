@@ -133,7 +133,6 @@ and an audit trail is safer.
   generated text, and its history) and `policies.edit` (create, edit,
   delete).
 - `admin` has both, as it has every permission.
-- `data-manager` possibly has `policies.edit` (to settle; see below).
 - A new built-in **`manager`** role: a viewer who can see data that
   isn't theirs. Managers see all data and the policies that exist,
   strictly read-only. The role has `dashboard.view`,
@@ -143,6 +142,14 @@ and an audit trail is safer.
   `reports.manage`, no `admin.*`, and not `cold.export`. Sites map
   their managers' LDAP group to it. The role doesn't depend on the
   editor and could be added before it, if asked.
+- **`data-manager`** is a manager trusted to create purge policies,
+  and little more. Data managers see all data, as managers do, and
+  can also create, edit and delete policies (`policies.edit`). They
+  keep the permissions the role already has (`cold.export`,
+  `reports.manage`, `collector.status.view`) and gain `triage.view`
+  and `policies.view`, so the role covers everything `manager` has.
+  They are far below `admin`: no `admin.*`, so no LDAP, ACL or audit
+  log administration.
 - Unprivileged users (`user`, `viewer`) get neither. The policy pages
   are absent from their navigation and the API refuses them.
 - Every create, edit and delete is recorded in the audit log.
@@ -218,10 +225,9 @@ and an audit trail is safer.
   hand-written ones.
 - **One directory per filesystem?** Hosts that run several
   `lamplighter@<fs>` instances need `policies.d/<fs>/`.
-- **Data managers:** does `data-manager` get `policies.edit` by
-  default, or only `policies.view`? (Suggested: `policies.edit`, since
-  data managers already choose purge and archive candidates. A site
-  that wants them read-only maps them to another role.)
+- **Which policy types data managers may edit:** all of them, or only
+  purge (with archive, rmdir, checksum and the others left to
+  `admin`)? If only some, `policies.edit` would be split by type.
 - **A second person's approval** for purge and rmdir policies.
 - **Version history and rollback**, built on the history directory.
 
