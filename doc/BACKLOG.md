@@ -329,3 +329,41 @@ schema or the configuration syntax. To update together: the rule in
 `rust/Makefile.am`, the man page, `lamplighter.spec.in`, the
 `lamplighter-compat` links and every doc or script that names
 `lamplighter-report`. Until then, the current bin/sbin rule stands.
+
+---
+
+## 11. Binary packages for four platforms
+
+**Idea:** ship binary packages with each release, for exactly these
+platforms (decided 2026-12-02), nothing more and nothing less:
+- Enterprise Linux 9.x (RHEL, Rocky, Alma)
+- Enterprise Linux 10.x
+- the latest Debian stable (Debian 13 as of 2026-12)
+- the latest Ubuntu LTS (Ubuntu 26.04 as of 2026-12)
+
+Each on x86-64 and ARM. "Latest" moves with upstream: when a new Debian
+or Ubuntu LTS ships, it replaces the previous one.
+
+**Why:** sites should be able to install Lamplighter without setting up
+a build host. Today the releases carry only source RPMs (and, from 1.1,
+the Checkmk MKP).
+
+**Questions:**
+- **Debian and Ubuntu packaging:** none exists yet. The engine, the
+  Rust tools, the web UI (venv in `/opt/lamplighter-webui`, systemd
+  units, sysusers) and `lamplighter-compat` all need `.deb` equivalents,
+  with the same names and paths (`doc/COMPATIBILITY.md`).
+- **EL10:** check the build dependencies (MariaDB client, jemalloc,
+  `rust-toolset`, Node.js for the web UI build) and run the test suite
+  there.
+- **Build hosts:** native x86-64 and ARM builders (for example CI
+  runners of both architectures), never x86-64 emulation. The source
+  packages stay the contract; binaries are built from them.
+- **Lustre builds:** Lustre client packages exist for some of these
+  platforms only, and are tied to the Lustre version: which Lustre
+  binaries to publish, if any, or whether Lustre sites keep rebuilding
+  from source.
+- **Signing and a package repository:** signed packages, and whether to
+  publish dnf/apt repositories or only release attachments.
+
+**Fit:** packaging only; no change to behavior, names or paths.

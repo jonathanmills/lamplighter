@@ -79,6 +79,12 @@ in both packages, in place of the C binaries.
 The source RPMs are architecture neutral: `rpmbuild --rebuild` them on
 an x86-64 or ARM RHEL 9 build host.
 
+**Binary packages are planned** for a later release, for exactly four
+platforms: Enterprise Linux 9 and 10 (RHEL, Rocky, Alma), the latest
+Debian, and the latest Ubuntu LTS, on x86-64 and ARM
+(`doc/BACKLOG.md`, item 11). Until then, build the RPMs from the
+source RPMs as above.
+
 ### How 1.1 was tested, and what is not tested yet
 
 - **Tested:** in the development environment (Rocky 9.7, MariaDB 10.5,
