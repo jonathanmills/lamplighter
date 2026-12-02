@@ -555,7 +555,7 @@ fn run(bin: &str, out: &mut Out) -> i32 {
     };
     let mut log = loaded.log_state.clone();
     if forced.is_none() {
-        log.debug_level = LVL_MAJOR;
+        log.set_debug_level(LVL_MAJOR);
     }
     log.initialize(bin.as_bytes());
     let g = loaded.global.clone().expect("the General module");

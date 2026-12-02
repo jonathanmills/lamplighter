@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_EVENT, LVL_MAJOR, LVL_VERB};
 use lamplighter_config::modules::LmgrConfig;
+use lamplighter_config::reload::{self, Current};
 use lamplighter_engine::entryproc::EntryProcessor;
 use lamplighter_engine::scan::Scanner;
 use lamplighter_listmgr::lmgr::{Lmgr, CANCEL_RETRY};
@@ -46,6 +47,10 @@ pub struct Daemon {
     pub running_mask: AtomicI32,
     pub scanner: OnceLock<&'static Scanner<'static>>,
     pub entryproc: OnceLock<&'static EntryProcessor<'static>>,
+    /// the module globals a configuration reload updates
+    pub cur: Mutex<Current>,
+    /// the modules loaded (parsing_mask)
+    pub wanted: &'static [&'static str],
 }
 
 extern "C" fn terminate_handler(sig: libc::c_int) {
@@ -219,9 +224,14 @@ impl Daemon {
                 self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGHUP received: reloading configuration");
                 self.display(LVL_EVENT, RELOAD_TAG, &lamplighter_config::cat!(b"Reloading configuration from '",
                     self.config_path, b"'"));
-                // (rbh_cfg_reload: each module's reload rules)
-                self.display(LVL_CRIT, RELOAD_TAG, b"lamplighter (Rust, test-only): configuration reload is not \
-                    translated yet: the configuration is unchanged");
+                let rc = {
+                    let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
+                    reload::reload(&self.config_path, self.wanted, &mut cur, &self.log)
+                };
+                if rc != 0 {
+                    self.display(LVL_MAJOR, RELOAD_TAG, &lamplighter_config::cat!(
+                        b"Failure reloading configuration from '", self.config_path, b"'"));
+                }
                 RELOAD_SIG.store(false, Ordering::SeqCst);
             } else if DUMP_SIG.load(Ordering::SeqCst) {
                 self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGUSR1 received: dumping stats");

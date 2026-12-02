@@ -754,7 +754,7 @@ impl<'a> EntryProcessor<'a> {
         let s = |level: i32, msg: String| logs::display(log, level, "STATS", msg.as_bytes());
         let mut st = self.lock();
         let mut pending = false;
-        if log.debug_level >= LVL_MAJOR {
+        if log.debug_level() >= LVL_MAJOR {
             s(LVL_MAJOR, "==== EntryProcessor Pipeline Stats ===".into());
             s(LVL_MAJOR, format!("Idle threads: {}", st.nb_waiting_threads));
             s(LVL_MAJOR, st.id_hash.stats("Id constraints count"));
@@ -798,7 +798,7 @@ impl<'a> EntryProcessor<'a> {
             s(LVL_MAJOR, format!("DB ops: get={}/ins={}/upd={}/rm={}", n[OPIDX_GET], n[OPIDX_INSERT], n[OPIDX_UPDATE],
                 n[OPIDX_RM]));
         }
-        if log.debug_level >= LVL_EVENT && pending {
+        if log.debug_level() >= LVL_EVENT && pending {
             s(LVL_EVENT, "--- Pipeline stage details ---".into());
             for i in 0..st.stages.len() {
                 let (Some(&first), Some(&last)) = (st.stages[i].entries.front(), st.stages[i].entries.back()) else {

@@ -276,7 +276,7 @@ pub fn execute_shell_command(log: &LogState, cmd: &[Vec<u8>], out: &mut Out) -> 
 /// `level` (its standard output is dropped). As in C, the last byte of a
 /// line is cut: its newline, or its last character when it has none.
 pub fn cb_stderr_to_log(log: &LogState, level: i32, stream: i32, line: &[u8]) {
-    if stream != libc::STDERR_FILENO || log.debug_level < level {
+    if stream != libc::STDERR_FILENO || log.debug_level() < level {
         return;
     }
     let len = line.iter().position(|&c| c == 0).unwrap_or(line.len());

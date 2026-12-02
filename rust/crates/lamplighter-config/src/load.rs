@@ -82,7 +82,7 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
     let cfg = Config::new(items);
     let mut out = Loaded::default();
     if let Some(l) = opts.forced_level {
-        out.log_state.debug_level = l;
+        out.log_state.set_debug_level(l);
     }
     for (key, cname) in MODULES {
         if !wanted.contains(key) {
@@ -93,12 +93,7 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
         let r: Result<(), CfgError> = match *key {
             "global" => modules::read_global(&cfg, &state).map(|c| out.global = Some(c)),
             "log" => modules::read_log(&cfg, &state).map(|c| {
-                out.log_state = LogState {
-                    debug_level: opts.forced_level.unwrap_or(c.debug_level),
-                    log_process: c.log_process,
-                    log_host: c.log_host,
-                    ..LogState::default()
-                };
+                out.log_state = LogState::new(opts.forced_level.unwrap_or(c.debug_level), c.log_process, c.log_host);
                 out.log = Some(c);
             }),
             "updt" => modules::read_updt(&cfg, &state).map(|c| out.updt = Some(c)),

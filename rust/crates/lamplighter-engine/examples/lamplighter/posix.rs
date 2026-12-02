@@ -8,7 +8,7 @@
 //! the scanner) is 'static, for the daemon's detached threads.
 
 use std::sync::atomic::Ordering;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -16,6 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use lamplighter_config::cat;
 use lamplighter_config::load::load;
 use lamplighter_config::logs::{self, LVL_CRIT, LVL_MAJOR, LVL_VERB};
+use lamplighter_config::reload::Current;
 use lamplighter_engine::entryproc::EntryProcessor;
 use lamplighter_engine::pipeline::Ctx;
 use lamplighter_engine::scan::Scanner;
@@ -76,8 +77,9 @@ pub fn main() {
     let boot_time = lamplighter_engine::now();
 
     // the modules a scan loads (action2parsing_mask)
-    let wanted = ["global", "log", "updt", "lmgr", "entryproc", "fsscan", "policies", "smi"];
-    let loaded: &'static _ = match load(&config, &wanted) {
+    const WANTED: &[&str] = &["global", "log", "updt", "lmgr", "entryproc", "fsscan", "policies", "smi"];
+    let wanted = WANTED;
+    let loaded: &'static _ = match load(&config, wanted) {
         Ok(l) => Box::leak(Box::new(l)),
         Err(e) => {
             let _ = std::io::stderr().write_all(&cat!(b"Error reading configuration file '", config, b"': ", e.0, b"\n"));
@@ -111,6 +113,13 @@ pub fn main() {
         stats_interval: loaded.log.as_ref().map(|l| l.stats_interval).unwrap_or(900),
         boot_time: String::from_utf8_lossy(&daemon::strftime(boot_time)).into_owned(),
         running_mask: Default::default(), scanner: OnceLock::new(), entryproc: OnceLock::new(),
+        cur: Mutex::new(Current {
+            global: g.clone(), log: loaded.log.clone().expect("Log"), updt: updt.clone(), lmgr: lmgr_cfg.clone(),
+            entryproc: Some(ep.clone()), fsscan: Some(fsscan.clone()), policies: pols.clone(),
+            smi: loaded.smi.clone().unwrap_or_default(), registry: loaded.registry.clone(),
+            forced_level: false, forced_log_file: false,
+        }),
+        wanted: WANTED,
     }));
     // (smi_init_all: no status manager here has an init function)
     d.start_signal_thread();

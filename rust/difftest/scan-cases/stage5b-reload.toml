@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5b (doc/RUST-PLAN.md): the configuration reload on SIGHUP
+# (rbh_cfg_reload). During a scan of /data made slow (one thread of each
+# kind, no batches), the configuration file is changed (`reload`), then
+# SIGHUP is sent; the scan goes on to its end. Compared: the exit code and
+# the log lines of the reload (each module's messages), on the real clock.
+
+# the tags of the reload's messages: the signal handler, the loader, and
+# each module's reload rule
+# (keep lists repeat it: TOML has no variables)
+
+[[case]]
+name = "reload: nothing changed, at DEBUG level"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = []
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+[[case]]
+name = "reload: what cannot change is reported and kept"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = VERB;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["fs_type = tmpfs;", "fs_type = ext4; uid_gid_as_numbers = yes;"],
+          ["alert_file = stderr;", "alert_file = stderr; alert_mail = \"root@localhost\";"],
+          ["ListManager {", "ListManager { commit_behavior = autocommit; accounting = no;"],
+          ["server = mariadb;", "server = mariadb.test;"],
+          ["user = robinhood;", "user = nobody;"],
+          ["nb_threads = 1; max_batch_size = 1;", "nb_threads = 3; max_batch_size = 1; max_pending_operations = 7;"],
+          ["nb_threads_scan = 1;", "nb_threads_scan = 2; nb_prealloc_tasks = 10; completion_command = \"echo {fspath}\"; Ignore { name == \"*.tmp\" }"]]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+[[case]]
+name = "reload: what can change is updated"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["fs_type = tmpfs;", "fs_type = tmpfs; stay_in_fs = no; check_mounted = no; last_access_only_atime = yes;"],
+          ["log_file = stderr;", "log_file = /tmp/reload-test.log; stats_interval = 42s; batch_alert_max = 5; log_procname = yes; log_hostname = yes;"],
+          ["report_file = stderr;", "report_file = /tmp/reload-report.log;"],
+          ["alert_file = stderr;", "alert_file = /tmp/reload-alerts.log;"],
+          ["ListManager {", "ListManager { connect_retry_interval_min = 3; connect_retry_interval_max = 40;"],
+          ["nb_threads = 1; max_batch_size = 1;", "nb_threads = 1; max_batch_size = 5; match_classes = no; detect_fake_mtime = yes;"],
+          ["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h; max_scan_interval = 3d; scan_retry_delay = 10min; scan_op_timeout = 1h; exit_on_timeout = yes; spooler_check_interval = 5min;"],
+          ["%include \"/src/doc/templates/includes/alerts.inc\"",
+           "%include \"/src/doc/templates/includes/alerts.inc\"\ndb_update_params { md_update = on_event_periodic(1min,2h); fileclass_update = periodic(1h); }"]]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+# a lower level applies at once: the messages of the modules read after
+# Log (EVENT) no longer print, those before it do
+[[case]]
+name = "reload: a new debug level applies to the rest of the reload"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["fs_type = tmpfs;", "fs_type = tmpfs; stay_in_fs = no;"],
+          ["debug_level = EVENT;", "debug_level = MAJOR;"],
+          ["ListManager {", "ListManager { connect_retry_interval_min = 3;"],
+          ["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h;"]]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+# and a higher one: the rest of the reload prints at DEBUG
+[[case]]
+name = "reload: a higher debug level applies to the rest of the reload"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+# a file that no longer parses: nothing changes
+[[case]]
+name = "reload: a syntax error"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h; {{{"]]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+# a module that fails to read is reported and skipped; the others are
+# reloaded
+[[case]]
+name = "reload: a module that does not read"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["ListManager {", "ListManager { commit_behavior = sometimes;"],
+          ["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h;"]]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+# a parameter a module refuses (fileclass_update cannot be on_event_periodic):
+# that module keeps its values, with the message on two lines
+[[case]]
+name = "reload: a parameter a module refuses"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+           "%include \"/src/doc/templates/includes/alerts.inc\"\ndb_update_params { md_update = periodic(1h); fileclass_update = on_event_periodic(1min,2h); }"],
+          ["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h;"]]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]

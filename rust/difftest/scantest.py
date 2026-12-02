@@ -156,10 +156,12 @@ def freeze_atimes(tree: Path) -> None:
 
 
 def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
-        signal: tuple[int, float] | None = None) -> tuple[int, str, str]:
+        signal: tuple[int, float] | None = None, edits: list[list[str]] | None = None) -> tuple[int, str, str]:
     """Run an engine. With `signal` (number, delay), on the real clock: the
     signal is sent after the delay (the daemons poll for signals every
-    second of time(), which the fixed clock stops)."""
+    second of time(), which the fixed clock stops). With `edits`, the
+    configuration file is changed just before the signal (for SIGHUP),
+    and restored once the engine has ended."""
     env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
     env.pop("LL_SQL_LOG", None)
     if signal is None:
@@ -172,8 +174,20 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
     p = subprocess.Popen(cmd + args + ["-f", str(conf)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          errors="replace", env=env, cwd="/tmp")
     time.sleep(signal[1])
+    original = conf.read_text()
+    if edits:
+        text = original
+        for old, new in edits:
+            if old not in text:
+                p.kill()
+                raise SystemExit(f"reload: {old!r} is not in the configuration")
+            text = text.replace(old, new)
+        conf.write_text(text)
     p.send_signal(signal[0])
-    out, err = p.communicate(timeout=600)
+    try:
+        out, err = p.communicate(timeout=600)
+    finally:
+        conf.write_text(original)
     return p.returncode, out, err
 
 
@@ -216,8 +230,9 @@ def main() -> int:
                 if "signal" in step:
                     import signal as signals
                     sig = (getattr(signals, "SIG" + step["signal"]), step.get("after", 1.0))
-                r = run(ref_cmd, confs["ref"], step["args"], a.ref, now, sig)
-                c = run(cand_cmd, confs["cand"], step["args"], a.ref, now, sig)
+                edits = step.get("reload")
+                r = run(ref_cmd, confs["ref"], step["args"], a.ref, now, sig, edits)
+                c = run(cand_cmd, confs["cand"], step["args"], a.ref, now, sig, edits)
                 if sig is None:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("stdout", normalize_log(r[1]), normalize_log(c[1])),
@@ -233,14 +248,23 @@ def main() -> int:
                              ("log", sel(r[2]), sel(c[2])),
                              ("variables", [f"{v}={var('ref', v)}" for v in step.get("vars", [])],
                               [f"{v}={var('cand', v)}" for v in step.get("vars", [])])]
+                if os.environ.get("SCANTEST_SHOW") and sig is not None:
+                    # the reference's selected lines (to check what a case provokes)
+                    for line in parts[1][1]:
+                        print(f"        | {line}")
                 bad = [(what, x, y) for what, x, y in parts if x != y]
                 # the reference must do what the step expects (both sides
                 # failing alike, on a broken setup, is not a pass)
-                want = step.get("rc", 128 + sig[0] if sig else 0)
+                # (SIGHUP and SIGUSR1 do not end the program)
+                ends = sig is not None and step["signal"] not in ("HUP", "USR1")
+                want = step.get("rc", 128 + sig[0] if ends else 0)
                 if r[0] != want:
                     bad.append(("reference exit code (expected)", [str(want)], [str(r[0])]))
                 if not bad:
-                    print(f"  PASS  {name}  ({len(parts[-1][1])} {'rows' if sig is None else 'values'})")
+                    if sig is None:
+                        print(f"  PASS  {name}  ({len(parts[-1][1])} rows)")
+                    else:
+                        print(f"  PASS  {name}  ({len(parts[1][1])} log lines, {len(parts[-1][1])} values)")
                     continue
                 failed.append(name)
                 print(f"  FAIL  {name}")
