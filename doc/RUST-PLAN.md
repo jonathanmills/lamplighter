@@ -53,7 +53,7 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress; merged to `master` unfinished for 1.1 (see below) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1:** stages 0 to 2. Stage 3 is a stretch goal.
@@ -104,6 +104,16 @@ site), and a review by the maintainer of anything that deletes data.
   queries, entry reads, the directory walk), 2b.2 `lux-du` itself. The
   side-by-side tests also compare the SQL each side sends, logged by a
   preload shim on libmariadb's query function.
+
+**Decided 2026-12-02 (maintainer): stage 5 merged to `master` before it
+is complete,** as a deliberate exception to the rule that a stage merges
+once its side-by-side tests pass. It is safe because stage 5 installs
+nothing: the Rust engine is built only as test programs (crate examples),
+and no package or `Makefile.am` changed. The merge did touch code the
+shipped tools share (the configuration loader's module list, the
+duration formatter's home, command substitution without an entry), so
+the side-by-side tests of stages 1 to 4 are rerun before 1.1.0 is
+tagged. Work on stage 5 continues on `rust/5-scan`.
 
 **Decided 2026-12-01 for stage 5 (maintainer): prove now, ship later.**
 The scanner, the entry pipeline and the changelog reader are not tools of
