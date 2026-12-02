@@ -148,8 +148,10 @@ and an audit trail is safer.
   keep the permissions the role already has (`cold.export`,
   `reports.manage`, `collector.status.view`) and gain `triage.view`
   and `policies.view`, so the role covers everything `manager` has.
-  They are far below `admin`: no `admin.*`, so no LDAP, ACL or audit
-  log administration.
+  They are far below `admin`: no `admin.*` permission, so no access to
+  administrative settings. That means none of the LDAP directory
+  connections, OpenID Connect (Keycloak) login settings, role mappings
+  or the audit log (`admin.ldap`, `admin.acl`, `admin.audit.view`).
 - Unprivileged users (`user`, `viewer`) get neither. The policy pages
   are absent from their navigation and the API refuses them.
 - Every create, edit and delete is recorded in the audit log.
