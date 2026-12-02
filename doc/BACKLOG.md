@@ -148,6 +148,13 @@ and an audit trail is safer.
   keep the permissions the role already has (`cold.export`,
   `reports.manage`, `collector.status.view`) and gain `triage.view`
   and `policies.view`, so the role covers everything `manager` has.
+  **Policy types (decided 2026-12-02):** data managers may not create,
+  edit or delete rmdir policies (`rmdir.inc`, `rmdir_old.inc`) or
+  checksum policies (`check.inc`); those stay with `admin`. For now
+  they may handle every other type, purge included. So editing is
+  checked per type: rmdir and checksum need a second permission,
+  `policies.edit_restricted`, which only `admin` holds. Data managers
+  still see those policies read-only.
   They are far below `admin`: no `admin.*` permission, so no access to
   administrative settings. That means none of the LDAP directory
   connections, OpenID Connect (Keycloak) login settings, role mappings
@@ -227,9 +234,6 @@ and an audit trail is safer.
   hand-written ones.
 - **One directory per filesystem?** Hosts that run several
   `lamplighter@<fs>` instances need `policies.d/<fs>/`.
-- **Which policy types data managers may edit:** all of them, or only
-  purge (with archive, rmdir, checksum and the others left to
-  `admin`)? If only some, `policies.edit` would be split by type.
 - **A second person's approval** for purge and rmdir policies.
 - **Version history and rollback**, built on the history directory.
 
