@@ -89,14 +89,18 @@ Three concerns are kept separate:
 - Login rate limiting and lockout logging apply.
 - It is off by default (`login.ldap_bind_enabled: false`). Many sites keep no passwords in LDAP at all (smartcard and Keycloak only).
 
-**One login method at a time (decided 2026-12-02, not yet built).** Today the configuration accepts OIDC and LDAP password login together. The decided behaviour:
-- **Default:** OIDC on, LDAP password login off.
-- **Mutually exclusive:** when OIDC is enabled, LDAP password login is disabled. A configuration that enables both is rejected at startup with a clear error, rather than one silently winning.
-- **Only a local admin can switch.** Turning OIDC off and LDAP password login on is never possible through the web UI or its network API. It needs a local credential on the web UI host: proposed, root (or `sudo`) editing `/etc/lamplighter.d/webui/config.yaml`, helped by a small local command that checks the file and restarts the service. A localhost HTTP listener is avoided, because any local user can reach `127.0.0.1`. If a socket is used instead, it is a Unix domain socket that checks the caller's identity (`SO_PEERCRED`: root, or a named admin group).
-- **Switching warns, and keeps warning.** The command prints a warning and asks for confirmation. The switch is written to the audit log. While LDAP password login is on, every page shows admins a banner ("LDAP password login is enabled: sign-ins have no second factor"). The monitoring endpoint reports the login method, so Checkmk can raise its own warning (Checkmk holds the thresholds; Lamplighter raises no alerts).
-- Policy editing and approval need an OIDC sign-in (`doc/policy-editor.md`, section 11), so a site running on LDAP password login can view policies but not change them.
+**Login methods (decided 2026-12-02, not yet built).**
+- **A new install allows local admin sign-in only.** OIDC and LDAP password login are both off. The only way in is the local admin account (below), from the web UI host itself. The admin then enables **either** OIDC **or** LDAP password login.
+- **Never both.** A configuration that enables OIDC and LDAP password login together is rejected at startup with a clear error, rather than one silently winning. (Today the configuration accepts both, and refuses to start with neither; both change.)
+- **Only a local admin can change the login method.** Nothing in the web UI's network-facing API can enable, disable or switch login methods. Proposed: the setting stays in `/etc/lamplighter.d/webui/config.yaml` (root-owned), changed by root or `sudo`, helped by a small local command that checks the file, warns where needed, and restarts the service.
+- **Switching to LDAP password login warns, and keeps warning.** It has no second factor. The command prints a warning and asks for confirmation, and the change is written to the audit log. While it is on, every page shows admins a banner ("LDAP password login is enabled: sign-ins have no second factor"). The monitoring endpoint reports the active login method, so Checkmk can raise its own warning (Checkmk holds the thresholds; Lamplighter raises no alerts).
+- Policy editing and approval need an OIDC sign-in (`doc/policy-editor.md`, section 11), so a site on LDAP password login can view policies but not change them.
 
-No local accounts, except an optional break-glass admin account that is off by default. If one is built, it follows the same rule: it signs in only locally (from the host itself), never over the network.
+**The local admin account (decided 2026-12-02, not yet built).** One account, role `admin`, that works without LDAP or Keycloak: for first setup, and afterwards as the break-glass way in when the directory or Keycloak is down.
+- **Local only, judged by where the connection really comes from.** nginx forwards every request to the back end at `127.0.0.1:8000`, so "the connection comes from 127.0.0.1" proves nothing: every network user looks local. Proposed: the back end serves local admin sign-in only on a **separate listener that nginx never forwards to**, preferably a Unix domain socket (or a second loopback port), and refuses it on the normal listener whatever the headers say. An admin elsewhere reaches it through SSH (`ssh -L`), which means SSH access to the host is the first check.
+- **Its credential** is a password set at install with a local command, stored only as a strong hash (argon2 or bcrypt) in a root-owned file under `/etc/lamplighter.d/webui/`, never in `config.yaml` and never in LDAP. Proposed: no default password; until one is set, the account does not exist.
+- **After setup** it stays available locally as break-glass. A site may turn it off once OIDC or LDAP login works. Every local admin sign-in is audited and shown on the monitoring endpoint.
+- It has no LDAP identity, so it has no "own data". It sees what `admin` sees.
 
 ### 4.2 LDAP directory
 
