@@ -6,7 +6,9 @@
 # Docker) or Linux. See README.md.
 
 set -euo pipefail
-cd "$(dirname "$0")"
+# Absolute path, so the script can rerun itself after the cd below.
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$SELF")"
 
 # Use a private, empty Docker client config so leftovers in
 # ~/.docker/config.json (such as a Docker Desktop credential helper)
@@ -166,7 +168,7 @@ PY
     docshots)
         # The README gallery: fresh sample data, then a fixed-size render of
         # a few pages into doc/screenshots (committed).
-        "$0" collect >/dev/null && "$0" jobstats >/dev/null || exit 1
+        "$SELF" collect >/dev/null && "$SELF" jobstats >/dev/null || exit 1
         compose exec -T webui python /devenv/tools/seed_reports.py >/dev/null || exit 1
         rm -rf .shots/docs
         # one retry: headless Chromium can stall at start-up
@@ -194,7 +196,7 @@ PY
         done
         ;;
     all)
-        "$0" up && "$0" build && "$0" data && "$0" scan && "$0" classify && "$0" collect && "$0" jobstats && "$0" test && "$0" webui-test
+        "$SELF" up && "$SELF" build && "$SELF" data && "$SELF" scan && "$SELF" classify && "$SELF" collect && "$SELF" jobstats && "$SELF" test && "$SELF" webui-test
         ;;
     sql)
         compose exec workbench mysql -h mariadb -u robinhood -probinhood robinhood_dev
