@@ -81,6 +81,11 @@ DOC_SHOTS = [
     ("carol", "/reports/{report}", "dark", 1440, "reports"),
     ("erin", "/browse", "light", 1440, "browse-own"),
     (None, "/auth/login", "dark", 1440, "sign-in"),
+    # the Blue theme (1.1)
+    ("dave", "/", "blue", 1440, "overview-blue"),
+    ("dave", "/triage", "blue", 1440, "triage-blue"),
+    ("carol", "/cold", "blue", 1440, "cold-data-blue"),
+    ("carol", "/reports/{report}", "blue", 1440, "reports-blue"),
 ]
 DOCS = "--docs" in sys.argv
 if DOCS:

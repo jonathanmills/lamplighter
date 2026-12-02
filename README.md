@@ -101,7 +101,21 @@ There is a French connection too: the lamplighter (*l'allumeur de réverbères*)
 </table>
 
 <p align="center"><img src="doc/screenshots/sign-in.webp" alt="Sign-in page: single sign-on or directory password" width="60%"><br>
-<em>Sign in with single sign-on (Keycloak) or your directory password. Dark and light themes; every page also works on a phone.</em></p>
+<em>Sign in with single sign-on (Keycloak) or your directory password. Dark, Light and Blue themes; every page also works on a phone.</em></p>
+
+#### The Blue theme
+
+A cool middle ground between Dark and Light, new in 1.1: blue surfaces, a deep blue sidebar with the lamp lit in amber, and charts in purple and orange. Choose it in the user menu.
+
+<p align="center"><img src="doc/screenshots/overview-blue.webp" alt="Overview in the Blue theme: light blue panels, a deep blue sidebar, and charts in purple and orange" width="100%"></p>
+
+<table>
+  <tr>
+    <td width="33%"><img src="doc/screenshots/triage-blue.webp" alt="Triage in the Blue theme"><br><b>Triage</b></td>
+    <td width="33%"><img src="doc/screenshots/cold-data-blue.webp" alt="Cold data in the Blue theme"><br><b>Cold data</b></td>
+    <td width="33%"><img src="doc/screenshots/reports-blue.webp" alt="A report in the Blue theme, with its stacked history graph"><br><b>Reports</b></td>
+  </tr>
+</table>
 
 <sub>Screenshots from the development environment's sample data; regenerate them with <code>webui/devenv/devenv.sh docshots</code>.</sub>
 
