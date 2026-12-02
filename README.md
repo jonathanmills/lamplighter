@@ -183,7 +183,7 @@ You build RPMs from a git clone (for 1.1.0, check out the tag `v1.1.0`). Any Roc
 sudo dnf install -y git dnf-plugins-core epel-release
 sudo dnf config-manager --set-enabled crb
 sudo dnf install -y gcc make autoconf automake libtool bison flex glib2-devel libattr-devel \
-    mariadb-connector-c-devel jemalloc-devel rpm-build systemd-rpm-macros
+    mariadb-connector-c-devel jemalloc-devel rust-toolset rpm-build systemd-rpm-macros
 
 git clone https://github.com/jonathanmills/lamplighter.git
 cd lamplighter
