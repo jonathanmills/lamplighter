@@ -461,10 +461,25 @@ still cannot:
 
 So the worst a compromised web UI can do is install a policy of an
 allowed type, within the ceiling, using a forged approval. The ceiling
-bounds the damage. **Open:** whether approvals should also be
-verifiable by the helper (for example, the approver's signed Keycloak
-token bound to the content hash), so that a forged approval is
-refused.
+bounds the damage.
+
+**Accounts (Decided 2026-12-02):** sites sign in through Keycloak with
+multi-factor authentication, for example a PIV smartcard and its PIN,
+and Lamplighter trusts the OIDC result. An attacker who controls the
+web UI host itself would be a site-wide incident far beyond
+Lamplighter, so approvals are **not** made verifiable by the helper
+(no signed tokens): the helper's own checks and the ceiling are the
+last line. They stay, because they also catch bugs in the web UI.
+
+Two cheap measures still apply (proposed):
+- **Fresh sign-in to approve.** The approve action asks Keycloak to
+  authenticate the admin again (OIDC `max_age=0`, or a required
+  authentication level), so a stolen session cookie or an unattended,
+  signed-in browser cannot approve a destructive change. With a
+  smartcard, that is one more PIN prompt.
+- **OIDC only for editing and approving.** The optional direct LDAP
+  bind login has no second factor, so a user signed in that way may
+  view policies but not edit or approve them.
 
 ## 12. Files, names and services (proposed)
 
@@ -527,7 +542,8 @@ refused.
   (for example `--check-fileclasses`, or a rescan).
 - Whether a UI-managed policy may add rules to a hand-written policy.
   Proposed: no, the editor owns whole policies only.
-- Verifiable approvals (section 11).
+- Whether the fresh sign-in for approval (section 11) is per approval
+  or valid for a few minutes.
 - The helper's package and language (section 12).
 - Whether making `SIGHUP` reload policies, a C change, is ever worth
   raising, to avoid restarts.
