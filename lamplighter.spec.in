@@ -263,6 +263,11 @@ mkdir -p  $RPM_BUILD_ROOT/%{_unitdir}
 install -m 444 scripts/lamplighter.service $RPM_BUILD_ROOT/%{_unitdir}/lamplighter.service
 install -m 444 scripts/lamplighter@.service $RPM_BUILD_ROOT/%{_unitdir}/lamplighter@.service
 
+# the daemon's logs: the templates' directory, and their rotation
+mkdir -p $RPM_BUILD_ROOT/%{_localstatedir}/log/lamplighter
+mkdir -p $RPM_BUILD_ROOT/%{_sysconfdir}/logrotate.d
+install -m 644 scripts/lamplighter.logrotate $RPM_BUILD_ROOT/%{_sysconfdir}/logrotate.d/lamplighter
+
 # lamplighter-compat: Robinhood's command names as links
 ln -s lamplighter $RPM_BUILD_ROOT/%{_sbindir}/robinhood
 for c in report diff undelete rebind; do
@@ -383,6 +388,10 @@ rm -rf $RPM_BUILD_ROOT
 
 %{_unitdir}/lamplighter.service
 %{_unitdir}/lamplighter@.service
+
+# (the daemon runs as root; its logs name users and paths)
+%dir %attr(0750,root,root) %{_localstatedir}/log/lamplighter
+%config(noreplace) %{_sysconfdir}/logrotate.d/lamplighter
 
 %if %{with lhsm} || %{with shook}
 %files tools

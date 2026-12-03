@@ -63,6 +63,12 @@
   SIGTERM`), have an `[Install]` section (`systemctl enable
   lamplighter@<fs>` starts it at boot), and start after the network and
   a local MariaDB.
+- **The daemon's logs are rotated, and their directory exists.** The
+  packages now install `/etc/logrotate.d/lamplighter` (weekly, or at 500
+  MB, eight kept, compressed) for the templates' log paths, and own
+  `/var/log/lamplighter` (mode 0750), which a site had to create by hand
+  before the daemon would log anything. A site that logs elsewhere must
+  adjust the snippet's paths.
 
 ## 1.1.0 (2026-12-02)
 

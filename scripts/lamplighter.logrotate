@@ -1,0 +1,32 @@
+# logrotate configuration for the lamplighter daemon's logs
+# (installed as /etc/logrotate.d/lamplighter)
+#
+# The paths are those of the shipped templates: Log { log_file; report_file;
+# alert_file; } in /var/log/lamplighter/ (and, for basic.conf, the three
+# files below directly in /var/log). A site that logs elsewhere must adjust
+# them.
+#
+# Files are rotated by renaming them, not with copytruncate: the daemon
+# reopens a log file whose path was renamed or removed by itself (every
+# 5 minutes at most, before writing its next line; rbh_logs.c), so for a
+# few minutes after a rotation it may still write to the renamed file.
+# delaycompress keeps that file (*.1) uncompressed and in place until the
+# next rotation, so those lines are never written to a deleted file.
+# (copytruncate would lose the lines written between its copy and its
+# truncation; SIGHUP only re-reads the configuration, it does not reopen
+# the logs.)
+
+/var/log/lamplighter/*.log
+/var/log/lamplighter.log
+/var/log/lamplighter_actions.log
+/var/log/lamplighter_alerts.log
+{
+    weekly
+    # a flood of messages is rotated at the next daily run of logrotate
+    maxsize 500M
+    rotate 8
+    missingok
+    notifempty
+    compress
+    delaycompress
+}

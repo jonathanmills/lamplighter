@@ -1,6 +1,7 @@
 
 EXTRA_DIST= lamplighter.service		\
 	lamplighter@.service			\
+	lamplighter.logrotate			\
 	sysconfig_lamplighter			\
 	sysconfig_lamplighter.in		\
 	type_gen.pl				\
