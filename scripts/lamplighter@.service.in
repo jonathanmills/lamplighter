@@ -1,6 +1,10 @@
 [Unit]
 Description=Lamplighter policy engine for %I
 Documentation=man:lamplighter(1)
+# the database (local or not) must be reachable: the daemon tries its first
+# connection only three times (After= on a unit not installed is ignored)
+Wants=network-online.target
+After=network-online.target mariadb.service mysqld.service
 
 [Service]
 Type=simple
@@ -10,3 +14,8 @@ EnvironmentFile=-@CONFDIR@/sysconfig/lamplighter.%I
 LimitNOFILE=8096
 ExecStart=@SBINDIR@/lamplighter $LAMPLIGHTER_OPT -f @CONFDIR@/lamplighter.d/%I.conf
 ExecReload=/bin/kill -HUP $MAINPID
+# on SIGTERM the daemon exits with 128 + 15, as Robinhood's does: a clean stop
+SuccessExitStatus=143 SIGTERM
+
+[Install]
+WantedBy=multi-user.target

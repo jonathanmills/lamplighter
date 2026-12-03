@@ -102,6 +102,11 @@ typedef struct reader_thr_info_t {
     /** number of suppressed/merged records */
     unsigned long long suppressed_records;
 
+    /** clears the MDT refused as already behind its reader's pointer
+     * (-EINVAL), and when that was last reported */
+    unsigned long long clears_behind;
+    time_t clears_behind_reported;
+
     /** last record read from the changelog */
     struct rec_stats last_read;
     /** last record pushed to the pipeline */
@@ -210,6 +215,11 @@ static int clear_changelog_records(reader_thr_info_t *p_info)
         return 0;
     }
 
+    /* the MDT only accepts a clear that advances the reader's pointer:
+     * nothing to do if this one would not */
+    if (p_info->last_commit.rec_id <= p_info->last_clear.rec_id)
+        return 0;
+
     reader_id = cl_reader_config.mdt_def[p_info->thr_index].reader_id;
 
     DisplayLog(LVL_DEBUG, CHGLOG_TAG,
@@ -222,6 +232,28 @@ static int clear_changelog_records(reader_thr_info_t *p_info)
 
     rc = llapi_changelog_clear(p_info->mdtdevice, reader_id,
                                p_info->last_commit.rec_id);
+
+    if (rc == -EINVAL) {
+        /* The MDT refuses a clear below the reader's pointer: it was
+         * already cleared further (by another process using the same
+         * reader id). An expected condition, not a pipeline error: counted,
+         * and reported at most once a minute. */
+        time_t now = time(NULL);
+
+        p_info->clears_behind++;
+        if (now - p_info->clears_behind_reported >= 60) {
+            DisplayLog(LVL_VERB, CHGLOG_TAG,
+                       "%s: changelog already cleared beyond #%" PRIu64
+                       " for reader '%s' (%llu such clears so far)",
+                       p_info->mdtdevice, p_info->last_commit.rec_id,
+                       reader_id, p_info->clears_behind);
+            p_info->clears_behind_reported = now;
+        }
+        p_info->last_clear.rec_id = p_info->last_commit.rec_id;
+        p_info->last_clear.rec_time = p_info->last_commit.rec_time;
+        gettimeofday(&p_info->last_clear.step_time, NULL);
+        return 0;
+    }
 
     if (rc) {
         DisplayLog(LVL_CRIT, CHGLOG_TAG,
@@ -438,8 +470,10 @@ static int log_record_callback(lmgr_t *lmgr, struct entry_proc_op_t *pop,
         return EINVAL;
     }
 
-    /* update info about the last committed record */
-    update_rec_stats(&info->last_commit, logrec);
+    /* update info about the last committed record (it only moves forward:
+     * the MDT rejects a clear below one it accepted) */
+    if (logrec->cr_index > info->last_commit.rec_id)
+        update_rec_stats(&info->last_commit, logrec);
 
     /* Save the last committed record so robinhood doesn't get old records
      * when restarting (especially if there are multiple changelog readers). */
