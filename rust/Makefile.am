@@ -30,6 +30,7 @@ all-local:
 check-local:
 	+cd "$(srcdir)" && $(CARGO_ENV) "$(CARGO)" test $(CARGO_FLAGS) --workspace
 	cd "$(srcdir)" && python3 tools/check_licences.py Cargo.toml
+	cd "$(srcdir)" && python3 tools/check_features.py Cargo.toml ../configure.ac
 
 # The Rust tools that replace C ones (doc/RUST-PLAN.md): lux-du, lux-find
 # in bindir, lamplighter-report in sbindir
