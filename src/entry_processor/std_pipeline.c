@@ -27,6 +27,8 @@
 #include "policy_rules.h"
 #include "update_params.h"
 #include "status_manager.h"
+
+#include <pthread.h>
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
@@ -186,6 +188,9 @@ int EntryProc_get_fid(struct entry_proc_op_t *p_op, lmgr_t *lmgr)
 }
 
 #ifdef HAVE_CHANGELOGS
+/* serializes the moves of migrated entries to their new FIDs */
+static pthread_mutex_t migrate_lock = PTHREAD_MUTEX_INITIALIZER;
+
 /* does the CL record gives a clue about object type? */
 static obj_type_t cl2type_clue(CL_REC_TYPE *logrec)
 {
@@ -996,8 +1001,16 @@ int EntryProc_get_info_db(struct entry_proc_op_t *p_op, lmgr_t *lmgr)
 
                 if (fid_is_sane(&rnm->cr_sfid)
                     && !entry_id_equal(&rnm->cr_sfid, &p_op->entry_id)) {
-                    int mrc = ListMgr_ChangeId(lmgr, &rnm->cr_sfid,
-                                               &p_op->entry_id);
+                    int mrc;
+
+                    /* one move at a time: a directory's move (its
+                     * children's names) and a child's (its own names)
+                     * update the same NAMES rows through different
+                     * indexes, and would deadlock (retried, but costly) */
+                    pthread_mutex_lock(&migrate_lock);
+                    mrc = ListMgr_ChangeId(lmgr, &rnm->cr_sfid,
+                                           &p_op->entry_id);
+                    pthread_mutex_unlock(&migrate_lock);
 
                     if (mrc)
                         DisplayLog(LVL_CRIT, ENTRYPROC_TAG,

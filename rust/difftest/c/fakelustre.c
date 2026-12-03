@@ -35,7 +35,7 @@
  *   and the xattr calls, and the trusted.link xattr (an entry's parent FID
  *   and name, the link EA) is made from the entry's path;
  * - $LL_FAKE_CHANGELOG names a file of changelog records, one per line,
- *       <MDT> <index> <type> <flags> t=<FID> p=<FID> <name> [s=<FID> sp=<FID> <sname>]
+ *       <MDT> <index> <type> <flags> t=<FID> [p=<FID> <name> [s=<FID> sp=<FID> <sname>]]
  *   (as `lfs changelog` prints them, MDT first, e.g. "MDT0000 20 MIGRT 0x0
  *   t=[...] p=[...] y s=[...] sp=[...] y"), which llapi_changelog_start()
  *   and llapi_changelog_recv() hand to the reader of that MDT, from the
@@ -111,14 +111,15 @@ static struct mntent *fix(struct mntent *m)
     if (!real_##name) \
         real_##name = dlsym(RTLD_NEXT, #name)
 
+#define MAP_MAX 4096
 struct fidmap {
-    char rel[1024];
+    char rel[512];
     struct lu_fid fid;
     int has_fid;                /* (0: "-", the inode FID) */
     struct lu_fid stripes[8];
     int nstripes;
 };
-static struct fidmap map[256];
+static struct fidmap map[MAP_MAX];
 static int nmap;
 
 static int parse_fid(const char *s, struct lu_fid *fid)
@@ -163,12 +164,17 @@ static void load_map(void)
         pthread_mutex_unlock(&lock);
         return;
     }
-    while (nmap < 256 && fgets(line, sizeof(line), fp)) {
+    while (fgets(line, sizeof(line), fp)) {
         struct fidmap *m = &map[nmap];
         char stripes[1024] = "";
 
         if (sscanf(line, "%1023s %127s stripe=%1023s", rel, fid, stripes) < 2)
             continue;
+        if (nmap == MAP_MAX || strlen(rel) >= sizeof(m->rel)) {
+            /* never answer with a partial map */
+            fprintf(stderr, "fakelustre: %s: more than %d entries, or a path too long\n", f, MAP_MAX);
+            abort();
+        }
         memset(m, 0, sizeof(*m));
         m->has_fid = strcmp(fid, "-") != 0;
         if (m->has_fid && parse_fid(fid, &m->fid))
@@ -176,7 +182,7 @@ static void load_map(void)
         for (char *t = strtok(stripes, ","); t && m->nstripes < 8; t = strtok(NULL, ","))
             if (!parse_fid(t, &m->stripes[m->nstripes]))
                 m->nstripes++;
-        snprintf(m->rel, sizeof(m->rel), "%s", rel);
+        memcpy(m->rel, rel, strlen(rel) + 1);
         nmap++;
     }
     fclose(fp);
@@ -248,11 +254,20 @@ static int rel_of(const struct lu_fid *fid, char *rel, size_t len)
     }
     if (fid->f_seq != FAKE_SEQ)
         return -ENOENT;
+    /* (the search uses `wanted` and `found`: one thread at a time) */
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    char path[4096];
+    int rc;
+
+    pthread_mutex_lock(&lock);
     wanted = fid->f_oid;
     found[0] = '\0';
-    if (nftw(mnt, seek, 64, FTW_PHYS) != 1)
+    rc = nftw(mnt, seek, 64, FTW_PHYS);
+    snprintf(path, sizeof(path), "%s", found);
+    pthread_mutex_unlock(&lock);
+    if (rc != 1)
         return -ENOENT;
-    const char *r = below(found);
+    const char *r = below(path);
     /* an entry with a new FID: its inode FID is gone */
     for (int i = 0; r && i < nmap; i++)
         if (!strcmp(map[i].rel, r) && map[i].has_fid)
@@ -601,8 +616,12 @@ int llapi_changelog_recv(void *priv, struct changelog_rec **rech)
 
         n = sscanf(line, "%63s %lld %31s 0x%x t=%127s p=%127s %1023s s=%127s sp=%127s %1023s", mdt, &index, type,
                    &flags, t, p, name, s, sp, sname);
-        if (n < 7 || strcmp(mdt, r->mdt) || index < r->start)
+        if (n < 5 || n == 6 || strcmp(mdt, r->mdt) || index < r->start)
             continue;
+        if (n == 5) {           /* no parent and name (SATTR, CLOSE...) */
+            strcpy(p, "[0x0:0x0:0x0]");
+            name[0] = '\0';
+        }
         for (size_t i = 0; i < sizeof(cl_types) / sizeof(cl_types[0]); i++)
             if (!strcmp(cl_types[i], type))
                 ty = i;

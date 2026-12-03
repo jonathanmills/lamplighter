@@ -32,8 +32,10 @@
   (their policy status, fileclass, creation time) was lost. The daemon
   now moves a migrated entry to its new FID, with everything known about
   it and its children's names, and reads its name and parent from the
-  filesystem rather than from the record. The bug came from Robinhood's
-  changelog reader. Found on a real Lustre 2.17 filesystem with 4 MDTs.
+  filesystem rather than from the record. What it knew is kept even when
+  a later record about the new FID, from the MDT the entry moved to, is
+  read before the migration's. The bug came from Robinhood's changelog
+  reader. Found on a real Lustre 2.17 filesystem with 4 MDTs.
 - **Names under a striped directory's stripe objects.** In a striped
   directory (DNE: `lfs mkdir -c`, or any directory after `lfs migrate
   -m`, which leaves it with one stripe), an entry's link EA names the

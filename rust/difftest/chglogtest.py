@@ -116,12 +116,40 @@ CASES = [
         ],
     },
     {
+        # after a migration, later events are logged on the MDT the entry
+        # moved to, whose reader may get to them before the MIGRT
+        "name": "migrated file, a record about its new FID first",
+        "tree": ["t/s/", "t/s/q"],
+        "new": {"t/s/q": "[0x240006990:0x30:0x0]"},
+        "records": [
+            "MDT0000 1 SATTR 0x0 t={+t/s/q}",
+            "MDT0000 2 MIGRT 0x0 t={+t/s/q} p={t/s} q s={t/s/q} sp={t/s} q",
+        ],
+    },
+    {
         "name": "migrated file",
         "tree": ["t/d/", "t/d/g"],
         "new": {"t/d/g": "[0x240006990:0x19:0x0]"},
         "records": ["MDT0000 1 MIGRT 0x0 t={+t/d/g} p={t/d} g s={t/d/g} sp={t/d} g"],
     },
 ]
+
+
+def big_migration(n: int) -> dict:
+    """a directory of n files migrated, its record on another MDT than its
+    files' (two readers: their moves run at the same time)"""
+    files = [f"t/big/f{i}" for i in range(n)]
+    new = {"t/big": "[0x2c0005000:0x1:0x0] stripe=[0x2c0005001:0x1:0x0]"}
+    new.update({f: f"[0x2c0005000:0x{i + 2:x}:0x0]" for i, f in enumerate(files)})
+    records = [f"MDT0000 {i + 1} MIGRT 0x0 t={{+{f}}} p={{t/big}} {f.split('/')[-1]} s={{{f}}} sp={{+t/big}} "
+               f"{f.split('/')[-1]}" for i, f in enumerate(files)]
+    # the directory's record arrives once a quarter of its entries are done
+    records.insert(n // 4, "MDT0001 1 MIGRT 0x0 t={+t/big} p={t} big s={t/big} sp={t} big")
+    return {"name": f"migrated directory of {n} files (two readers)", "tree": ["t/big/"] + files,
+            "new": new, "records": records}
+
+
+CASES.append(big_migration(400))
 
 CONF = """General {{ fs_path = {fs}; fs_type = lustre; check_mounted = no; }}
 Log {{ debug_level = EVENT; log_file = stderr; report_file = stderr; alert_file = stderr; }}
@@ -243,6 +271,7 @@ def main() -> int:
             total += 1
             name = f"{case['name']} [{step}]"
             log = run(a.engine, args, env)
+            retries = sum("Retryable DB error" in line for line in log.splitlines())
             bad = check(after, created)
             if bad:
                 # the daemon's errors, if any, to tell why
@@ -254,7 +283,7 @@ def main() -> int:
                 for line in bad:
                     print(f"        {line}")
             else:
-                print(f"  PASS  {name}")
+                print(f"  PASS  {name}" + (f"  ({retries} database retries)" if retries else ""))
             time.sleep(1.1)
     print(f"chglogtest: {total - len(failed)} of {total} steps correct")
     return 1 if failed or not total else 0
