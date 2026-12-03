@@ -11,7 +11,11 @@ rescan (--scan --once):
   - every name resolves to its path, through its parents, to the root;
   - what only the database knew about an entry survives the change (a
     creation_time set in the database before it: the entry was moved, not
-    dropped and made again from the filesystem).
+    dropped and made again from the filesystem);
+  - what derives from the attributes follows them: each file's stored mode
+    is the file's, and its modeguard status agrees with it (invalid when
+    world-writable), so a status computed before a change is not carried
+    across it.
 
 The cases are migrations to another MDT (`lfs migrate -m`), with the
 records Lustre 2.17 writes: an entry gets a new FID, and its MIGRT record
@@ -117,10 +121,26 @@ CASES = [
     },
     {
         # after a migration, later events are logged on the MDT the entry
-        # moved to, whose reader may get to them before the MIGRT
-        "name": "migrated file, a record about its new FID first",
+        # moved to, whose reader may get to them before the MIGRT; the
+        # change made the file safe (modeguard: invalid -> ok)
+        "name": "migrated file, a chmod about its new FID first (666 -> 600)",
         "tree": ["t/s/", "t/s/q"],
+        "modes": {"t/s/q": 0o666},
+        "chmod": {"t/s/q": 0o600},
         "new": {"t/s/q": "[0x240006990:0x30:0x0]"},
+        "records": [
+            "MDT0000 1 SATTR 0x0 t={+t/s/q}",
+            "MDT0000 2 MIGRT 0x0 t={+t/s/q} p={t/s} q s={t/s/q} sp={t/s} q",
+        ],
+    },
+    {
+        # the mirror, which matters: a stale "ok" would let a policy run
+        # skip a world-writable file (modeguard: ok -> invalid)
+        "name": "migrated file, a chmod about its new FID first (644 -> 666)",
+        "tree": ["t/s/", "t/s/q"],
+        "modes": {"t/s/q": 0o644},
+        "chmod": {"t/s/q": 0o666},
+        "new": {"t/s/q": "[0x240006990:0x31:0x0]"},
         "records": [
             "MDT0000 1 SATTR 0x0 t={+t/s/q}",
             "MDT0000 2 MIGRT 0x0 t={+t/s/q} p={t/s} q s={t/s/q} sp={t/s} q",
@@ -155,6 +175,11 @@ CONF = """General {{ fs_path = {fs}; fs_type = lustre; check_mounted = no; }}
 Log {{ debug_level = EVENT; log_file = stderr; report_file = stderr; alert_file = stderr; }}
 ListManager {{ MySQL {{ server = mariadb; db = {db}; user = robinhood;
     password_file = /devenv/engine/db.password; engine = InnoDB; }} }}
+# modeguard on files: a world-writable file is invalid (its status, set
+# from its mode, must follow the mode)
+define_policy modeguard {{ status_manager = modeguard; scope {{ type == file }}
+    default_action = modeguard.enforce_mode; default_lru_sort_attr = none; }}
+modeguard_config {{ set_mask = "0000"; clear_mask = "0002"; }}
 ChangeLog {{
     MDT {{ mdt_name = "MDT0000"; reader_id = "cl1"; }}
     MDT {{ mdt_name = "MDT0001"; reader_id = "cl1"; }}
@@ -221,6 +246,20 @@ def check(fids: dict[str, str], created: dict[str, str]) -> list[str]:
             parts.insert(0, name)
         if cur != root or "/".join(parts) != rel:
             bad.append(f"{rel} ({f}) resolves to {'/'.join(parts)!r} ending at {cur}, not the root")
+    # the stored mode is the file's, and modeguard's status agrees with it
+    col = sql(f"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{DB}' "
+              "AND TABLE_NAME='ENTRIES' AND COLUMN_NAME LIKE '%modeguard%status%'")
+    rows = {r[0]: r[1:] for r in sql(f"SELECT id, mode, {col[0][0]} FROM ENTRIES WHERE type='file'")} if col else {}
+    if not col:
+        bad.append("no modeguard status column in ENTRIES")
+    for rel, f in fids.items():
+        p = FS / rel
+        if not rel or not p.is_file() or p.is_symlink():
+            continue
+        mode = os.lstat(p).st_mode & 0o7777
+        want = ["%d" % mode, "invalid" if mode & 0o002 else "ok"]
+        if rows.get(f) != want:
+            bad.append(f"{rel}: mode, modeguard status {rows.get(f)}, the file's: {want}")
     # what was known before (creation_time), by path
     now = {r[0]: r[1] for r in sql("SELECT id, creation_time FROM ENTRIES")}
     for rel, t in created.items():
@@ -247,6 +286,8 @@ def main() -> int:
                 else:
                     (FS / p).write_text(p + "\n")
         make(case["tree"])
+        for rel, mode in case.get("modes", {}).items():
+            os.chmod(FS / rel, mode)
         (TOP / "conf").write_text(CONF.format(fs=FS, db=DB))
         (TOP / "fidmap").write_text("")
         (TOP / "changelog").write_text("")
@@ -259,6 +300,8 @@ def main() -> int:
         sql(f"UPDATE ENTRIES SET creation_time={KNOWN}")
         created = {rel: str(KNOWN) for rel in tree_fids({}) if rel}
         make(case.get("later", []))
+        for rel, mode in case.get("chmod", {}).items():
+            os.chmod(FS / rel, mode)
         before = tree_fids({})
         # the migration: new FIDs, and the records Lustre writes for it
         (TOP / "fidmap").write_text("".join(f"{rel} {fid}\n" for rel, fid in case["new"].items()))

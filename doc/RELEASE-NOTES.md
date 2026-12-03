@@ -34,7 +34,10 @@
   it and its children's names, and reads its name and parent from the
   filesystem rather than from the record. What it knew is kept even when
   a later record about the new FID, from the MDT the entry moved to, is
-  read before the migration's. The bug came from Robinhood's changelog
+  read before the migration's, while what derives from the entry's
+  attributes (a status manager's status, such as modeguard's) is computed
+  again: a `chmod 666` read before the migration's record could otherwise
+  leave a world-writable file marked `ok` until the next scan. The bug came from Robinhood's changelog
   reader. Found on a real Lustre 2.17 filesystem with 4 MDTs.
 - **Names under a striped directory's stripe objects.** In a striped
   directory (DNE: `lfs mkdir -c`, or any directory after `lfs migrate
