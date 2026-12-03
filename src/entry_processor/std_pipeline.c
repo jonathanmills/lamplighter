@@ -286,6 +286,20 @@ static int EntryProc_FillFromLogRec(struct entry_proc_op_t *p_op,
             cl_cb_status_mask = p_op->fs_attr_need.status;
             status_mask_set = true;
         }
+    } else if (logrec->cr_type == CL_MIGRATE) {
+        /* The entry was moved to its new FID with what the database knew
+         * (ListMgr_ChangeId), which can predate records about the new FID
+         * already applied (logged on the MDT it moved to, and read first).
+         * What it knew is kept, but what derives from the attributes must
+         * not be carried across: refresh the attributes, and the status of
+         * every policy whose scope it matches, as for a CREATE of a known
+         * entry. */
+        p_op->fs_attr_need.std |= POSIX_ATTR_MASK | ATTR_MASK_stripe_info
+                                  | ATTR_MASK_projid;
+        add_matching_scopes_mask(&p_op->entry_id, &p_op->fs_attrs, true,
+                                 &p_op->fs_attr_need.status);
+        cl_cb_status_mask = p_op->fs_attr_need.status;
+        status_mask_set = true;
     } else if (logrec->cr_type == CL_HARDLINK) {
         /* The entry exists but not the name. We only have to
          * create the name. */
