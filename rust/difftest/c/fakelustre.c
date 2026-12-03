@@ -39,7 +39,12 @@
  *   (as `lfs changelog` prints them, MDT first, e.g. "MDT0000 20 MIGRT 0x0
  *   t=[...] p=[...] y s=[...] sp=[...] y"), which llapi_changelog_start()
  *   and llapi_changelog_recv() hand to the reader of that MDT, from the
- *   start record on; llapi_changelog_clear() accepts any record;
+ *   start record on; llapi_changelog_clear() follows Lustre's rule (a
+ *   clear below the reader's last cleared record, or beyond the last
+ *   record, is -EINVAL), and with $LL_FAKE_CLEARLOG each clear is logged
+ *   there ("<MDT> <reader> <endrec> <thread> <rc>"); $LL_FAKE_CLEARED, a
+ *   file of "<MDT device> <record>" lines, sets where the pointers start
+ *   (another process using the same reader id cleared that far);
  * - llapi_file_get_stripe() reports no layout (-ENODATA).
  */
 
@@ -668,10 +673,55 @@ int llapi_changelog_free(struct changelog_rec **rech)
     return 0;
 }
 
+/* the last record cleared, per MDT (one reader id per MDT here) */
+static struct {
+    char mdt[64];
+    long long cleared;
+} clears[16];
+
 int llapi_changelog_clear(const char *mdtname, const char *idstr, long long endrec)
 {
     REAL(int, llapi_changelog_clear, (const char *, const char *, long long));
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    const char *log = getenv("LL_FAKE_CLEARLOG");
+    int rc = 0, i;
+
     if (!fake_on() || !getenv("LL_FAKE_CHANGELOG"))
         return real_llapi_changelog_clear(mdtname, idstr, endrec);
-    return 0;
+    pthread_mutex_lock(&lock);
+    static int started;
+    if (!started && getenv("LL_FAKE_CLEARED")) {
+        FILE *fp = fopen(getenv("LL_FAKE_CLEARED"), "r");
+        char m[64];
+        long long rec;
+
+        for (i = 0; fp && i < 16 && fscanf(fp, "%63s %lld", m, &rec) == 2; i++) {
+            snprintf(clears[i].mdt, sizeof(clears[i].mdt), "%s", m);
+            clears[i].cleared = rec;
+        }
+        if (fp)
+            fclose(fp);
+    }
+    started = 1;
+    for (i = 0; i < 16 && clears[i].mdt[0] && strcmp(clears[i].mdt, mdtname); i++)
+        ;
+    if (i < 16) {
+        if (!clears[i].mdt[0])
+            snprintf(clears[i].mdt, sizeof(clears[i].mdt), "%s", mdtname);
+        /* mdd_changelog_clear_cb: "request < endrec" */
+        if (endrec < clears[i].cleared)
+            rc = -EINVAL;
+        else
+            clears[i].cleared = endrec;
+    }
+    if (log) {
+        FILE *fp = fopen(log, "a");
+
+        if (fp) {
+            fprintf(fp, "%s %s %lld %ld %d\n", mdtname, idstr, endrec, (long)gettid(), rc);
+            fclose(fp);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
 }
