@@ -144,6 +144,16 @@ pub fn main() {
     ctx.sm_cfgs = loaded.smi.clone().unwrap_or_default();
     let entryproc: &'static EntryProcessor = Box::leak(Box::new(EntryProcessor::new(ctx)));
     let _ = d.entryproc.set(entryproc);
+    // the settings the threads read, which a reload changes (fileclass
+    // matching is off when there is no fileclass, as EntryProcessor_Init
+    // decided)
+    {
+        let mut cur = d.cur.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = cur.entryproc.as_mut() {
+            e.match_classes = e.match_classes && !pols.filesets.is_empty();
+        }
+        lamplighter_config::reload::Live::init(&cur);
+    }
     logs::display(&log, LVL_VERB, MAIN_TAG, b"EntryProcessor successfully initialized");
 
     // FSScan_Start

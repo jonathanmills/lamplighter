@@ -20,6 +20,7 @@
 //! C locks each stage and the work queue separately; here one mutex holds
 //! the stages, and the work (the stage functions) runs outside it.
 
+use lamplighter_config::reload::setting;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -523,11 +524,13 @@ impl<'a> EntryProcessor<'a> {
                     st.stages[i].nb_threads += 1;
                     let mut list = vec![idx];
                     // only DB_APPLY has a batch function
-                    if ep.max_batch_size > 1 && i == STAGE_DB_APPLY {
+                    // (entry_proc_conf.max_batch_size: a reload changes it)
+                    let max_batch = setting::max_batch_size(ep.max_batch_size);
+                    if max_batch > 1 && i == STAGE_DB_APPLY {
                         let mut batch_mask = st.slots[idx].as_ref().and_then(|s| s.op.as_ref())
                             .map(|o| o.fs_attrs.mask).unwrap_or(AttrMask::NULL);
                         for &next in &entries[pos + 1..] {
-                            if list.len() >= ep.max_batch_size as usize {
+                            if list.len() >= max_batch as usize {
                                 break;
                             }
                             let s = st.slots[next].as_ref().expect("slot");

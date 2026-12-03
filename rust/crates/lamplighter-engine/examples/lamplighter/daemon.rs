@@ -137,7 +137,11 @@ impl Daemon {
         std::thread::spawn(move || {
             let Ok(mut lmgr) = Lmgr::init_access(self.lmgr_cfg, &self.log) else { return };
             self.display(LVL_VERB, MAIN_TAG, b"Statistics thread started");
-            let wait = || rh_sleep(if self.stats_interval > 0 { self.stats_interval as u32 } else { 1 });
+            // (log_config.stats_interval: a reload changes it)
+            let wait = || {
+                let interval = reload::setting::stats_interval(self.stats_interval);
+                rh_sleep(if interval > 0 { interval as u32 } else { 1 })
+            };
             wait();
             while terminate_sig() == 0 {
                 self.dump_stats(&mut lmgr);
@@ -226,7 +230,12 @@ impl Daemon {
                     self.config_path, b"'"));
                 let rc = {
                     let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
-                    reload::reload(&self.config_path, self.wanted, &mut cur, &self.log)
+                    let rc = reload::reload(&self.config_path, self.wanted, &mut cur, &self.log);
+                    // the threads read the new values from now on
+                    if let Some(l) = reload::live() {
+                        l.apply(&cur);
+                    }
+                    rc
                 };
                 if rc != 0 {
                     self.display(LVL_MAJOR, RELOAD_TAG, &lamplighter_config::cat!(

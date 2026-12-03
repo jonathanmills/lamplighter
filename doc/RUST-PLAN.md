@@ -244,7 +244,26 @@ Stage 5 is done in three steps:
   file names (every 300 s, regular files only). A policy added by a
   reload is read into a copy of the status manager instances: C would
   add an instance to the running program, with no column for it in the
-  database; not compared. 5b is otherwise done on POSIX: what remains of
+  database; not compared.
+  Step 2 (done): the values a reload changes reach the running threads,
+  which read them each time as C's do from its module globals (the scan
+  intervals and `stay_in_fs`, atime-only access times, fake mtime
+  detection, fileclass matching and the fileclass update policy,
+  `max_batch_size`, the database retry intervals, the statistics
+  interval). Compared two ways: new scan intervals, then a statistics
+  dump that computes the scan interval from them; and whole scans run
+  with the new values, the reload done while the engine waits for the
+  database (a step's `open_db`: the harness holds the database port
+  closed through the first connection's retries, then opens it). The
+  scans' results are compared by queries without timestamps. Identical
+  to C, and a candidate that ignores the new values fails 4 of the 5
+  steps (fileclass matching, atime-only access times, fake mtimes, the
+  scan intervals). Not shown by a scan, so not compared beyond their
+  messages: the fileclass update policy (C matches every entry during a
+  scan whatever it is), `max_batch_size` (how much is batched is
+  timing), `stay_in_fs` (it needs a mount inside the tree), and the
+  retry intervals (they apply after a connection is lost).
+  5b is otherwise done on POSIX: what remains of
   stage 5 needs Lustre (the backup and lhsm status managers, GET_FID, the
   changelog reader).
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided

@@ -403,3 +403,100 @@ fn smi_reload(new: Vec<SmConfig>, cur: &mut Current) {
         }
     }
 }
+
+// --- the values the running threads read ----------------------------------------
+
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering::Relaxed};
+use std::sync::OnceLock;
+
+/// The settings a reload changes while threads run, which C's threads
+/// read from the module globals each time: set by a daemon (`Live::init`)
+/// and updated after each reload (`Live::apply`). A program that never
+/// sets it (the tools) uses its configuration's values.
+#[derive(Debug)]
+pub struct Live {
+    stay_in_fs: AtomicBool,
+    last_access_only_atime: AtomicBool,
+    fileclass_when: AtomicI32,
+    connect_retry_min: AtomicI64,
+    connect_retry_max: AtomicI64,
+    max_batch_size: AtomicU32,
+    match_classes: AtomicBool,
+    detect_fake_mtime: AtomicBool,
+    min_scan_interval: AtomicI64,
+    max_scan_interval: AtomicI64,
+    stats_interval: AtomicI64,
+}
+
+static LIVE: OnceLock<Live> = OnceLock::new();
+
+/// The live settings, once a daemon has set them
+pub fn live() -> Option<&'static Live> {
+    LIVE.get()
+}
+
+impl Live {
+    /// Set the live settings from the configuration loaded at start-up
+    pub fn init(cur: &Current) -> &'static Live {
+        let l = LIVE.get_or_init(|| Live {
+            stay_in_fs: AtomicBool::new(false),
+            last_access_only_atime: AtomicBool::new(false),
+            fileclass_when: AtomicI32::new(0),
+            connect_retry_min: AtomicI64::new(0),
+            connect_retry_max: AtomicI64::new(0),
+            max_batch_size: AtomicU32::new(0),
+            match_classes: AtomicBool::new(false),
+            detect_fake_mtime: AtomicBool::new(false),
+            min_scan_interval: AtomicI64::new(0),
+            max_scan_interval: AtomicI64::new(0),
+            stats_interval: AtomicI64::new(0),
+        });
+        l.apply(cur);
+        l
+    }
+
+    /// The values after a reload (what the reload rules changed)
+    pub fn apply(&self, cur: &Current) {
+        self.stay_in_fs.store(cur.global.stay_in_fs, Relaxed);
+        self.last_access_only_atime.store(cur.global.last_access_only_atime, Relaxed);
+        self.fileclass_when.store(cur.updt.fileclass.when, Relaxed);
+        self.connect_retry_min.store(cur.lmgr.connect_retry_min, Relaxed);
+        self.connect_retry_max.store(cur.lmgr.connect_retry_max, Relaxed);
+        if let Some(e) = &cur.entryproc {
+            self.max_batch_size.store(e.max_batch_size, Relaxed);
+            self.match_classes.store(e.match_classes, Relaxed);
+            self.detect_fake_mtime.store(e.detect_fake_mtime, Relaxed);
+        }
+        if let Some(f) = &cur.fsscan {
+            self.min_scan_interval.store(f.min_scan_interval, Relaxed);
+            self.max_scan_interval.store(f.max_scan_interval, Relaxed);
+        }
+        self.stats_interval.store(cur.log.stats_interval, Relaxed);
+    }
+}
+
+/// A live setting, or the configuration's value when none is set
+macro_rules! getter {
+    ($name:ident, $t:ty) => {
+        pub fn $name(dflt: $t) -> $t {
+            live().map_or(dflt, |l| l.$name.load(Relaxed))
+        }
+    };
+}
+
+/// global_config, updt_params, lmgr_config, entry_proc_conf,
+/// fs_scan_config and log_config as the threads read them
+pub mod setting {
+    use super::*;
+    getter!(stay_in_fs, bool);
+    getter!(last_access_only_atime, bool);
+    getter!(fileclass_when, i32);
+    getter!(connect_retry_min, i64);
+    getter!(connect_retry_max, i64);
+    getter!(max_batch_size, u32);
+    getter!(match_classes, bool);
+    getter!(detect_fake_mtime, bool);
+    getter!(min_scan_interval, i64);
+    getter!(max_scan_interval, i64);
+    getter!(stats_interval, i64);
+}

@@ -125,3 +125,84 @@ reload = [["%include \"/src/doc/templates/includes/alerts.inc\"",
            "%include \"/src/doc/templates/includes/alerts.inc\"\ndb_update_params { md_update = periodic(1h); fileclass_update = on_event_periodic(1min,2h); }"],
           ["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h;"]]
 keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|CfgLoader|smi_cfg|GlobalConfig|LogConfig|UpdtParams|LmgrConfig|EntryProc_Config|FS_Scan_Config|PolicyReload) \\|", "^(?!.* \\| )"]
+
+# the new values reach the running threads: new scan intervals, then a
+# statistics dump (SIGUSR1), which computes the scan interval from them,
+# prints it and records it (VARS ScanInterval)
+[[case]]
+name = "reload: new scan intervals reach the scanner"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 2.0
+reload = [["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h; max_scan_interval = 4h;"]]
+then = [{ signal = "USR1", after = 2.0 }]
+keep = ["^(SigHdlr|ReloadConfig|ReloadCfg|FS_Scan_Config) \\|", "^STATS \\| .*[Ii]nterval"]
+vars = ["ScanInterval"]
+
+# The new values reach a whole scan: the engine waits for the database
+# (its first connection's retries, the database gate closed), the reload
+# is done then, and the gate opens; the scan that follows runs with the
+# new values only. Compared: what the scan wrote (queries without
+# timestamps), and the log lines a value provokes.
+
+[[case]]
+name = "reload before the scan: fileclass matching turned off"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 1.0
+reload = [["nb_threads = 4;", "nb_threads = 4; match_classes = no;"]]
+then = [{ open_db = true, after = 1.0 }]
+keep = ["^(ReloadConfig|EntryProc_Config) \\|"]
+queries = ["SELECT type, fileclass, COUNT(*) FROM ENTRIES GROUP BY type, fileclass"]
+
+[[case]]
+name = "reload before the scan: last access from atime only"
+tree = "reload-atime"
+prepare = "mkdir -p d/e && for i in 1 2 3 4 5 6; do echo $i > d/f$i; echo $i > d/e/g$i; done && touch -a -d 2000-01-01 d/f* d/e/g1 d/e/g2"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 1.0
+reload = [["fs_type = tmpfs;", "fs_type = tmpfs; last_access_only_atime = yes;"]]
+then = [{ open_db = true, after = 1.0 }]
+keep = ["^(ReloadConfig|GlobalConfig) \\|"]
+queries = ["SELECT type, COUNT(*), SUM(last_access), MIN(last_access) FROM ENTRIES GROUP BY type"]
+
+[[case]]
+name = "reload before the scan: fake mtimes detected"
+tree = "reload-mtime"
+prepare = "mkdir -p d && for i in 1 2 3 4; do echo $i > d/f$i; done && touch -m -d 2099-01-01 d/f1 d/f2 && touch -m -d 2000-01-01 d/f3"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
+# a first scan records the creation times (on the fixed clock)
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 1.0
+reload = [["nb_threads = 4;", "nb_threads = 4; detect_fake_mtime = yes;"]]
+then = [{ open_db = true, after = 1.0 }]
+keep = ["^(ReloadConfig|EntryProc_Config) \\|", "Fake mtime"]
+queries = ["SELECT COUNT(*) FROM ENTRIES"]
+
+# fileclass_update is read live too, but a scan shows no effect of it: C
+# matches every entry during a scan whatever the policy (it governs the
+# policy runs), so only the reload's message is compared
+[[case]]
+name = "reload before the scan: periodic fileclass updates"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+after = 1.0
+reload = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+           "%include \"/src/doc/templates/includes/alerts.inc\"\ndb_update_params { fileclass_update = periodic(30d); }"]]
+then = [{ open_db = true, after = 1.0 }]
+keep = ["^(ReloadConfig|UpdtParams) \\|"]
+queries = ["SELECT type, COUNT(*), COUNT(class_update) FROM ENTRIES GROUP BY type"]
