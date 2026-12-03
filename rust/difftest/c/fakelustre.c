@@ -24,7 +24,13 @@
  *   filesystem's entry is hidden;
  * - $LL_FAKE_FIDMAP names a file of "<path below the mount> <FID>" lines:
  *   those entries have that FID instead (a migrated entry's new FID), and
- *   their inode FID no longer resolves;
+ *   their inode FID no longer resolves; "-" keeps the inode FID. A
+ *   directory's line may add "stripe=<FID>[,<FID>...]": it is a striped
+ *   directory (DNE), whose entries are held by those stripe objects. As on
+ *   Lustre, an entry's link EA names its stripe object as its parent (the
+ *   n-th, by the length of the entry's name), and fid2path resolves a
+ *   stripe FID to the directory's path, while path2fid gives its master
+ *   FID;
  * - "<mount>/.lustre/fid/<FID>" paths work with lstat(), stat(), open()
  *   and the xattr calls, and the trusted.link xattr (an entry's parent FID
  *   and name, the link EA) is made from the entry's path;
@@ -42,6 +48,7 @@
 #include <errno.h>
 #include <ftw.h>
 #include <mntent.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,6 +114,9 @@ static struct mntent *fix(struct mntent *m)
 struct fidmap {
     char rel[1024];
     struct lu_fid fid;
+    int has_fid;                /* (0: "-", the inode FID) */
+    struct lu_fid stripes[8];
+    int nstripes;
 };
 static struct fidmap map[256];
 static int nmap;
@@ -126,21 +136,51 @@ static int parse_fid(const char *s, struct lu_fid *fid)
     return 0;
 }
 
+/* The map is read again only when its file changes: the daemon's threads
+ * read it at the same time, and must never see it half loaded. */
 static void load_map(void)
 {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static struct timespec loaded_mtime;
+    static int loaded;
     const char *f = getenv("LL_FAKE_FIDMAP");
     char line[1200], rel[1024], fid[128];
+    struct stat st;
     FILE *fp;
 
-    nmap = 0;
-    if (!f || !(fp = fopen(f, "r")))
+    if (!f)
         return;
-    while (nmap < 256 && fgets(line, sizeof(line), fp))
-        if (sscanf(line, "%1023s %127s", rel, fid) == 2 && !parse_fid(fid, &map[nmap].fid)) {
-            snprintf(map[nmap].rel, sizeof(map[nmap].rel), "%s", rel);
-            nmap++;
-        }
+    pthread_mutex_lock(&lock);
+    if (stat(f, &st) || (loaded && st.st_mtim.tv_sec == loaded_mtime.tv_sec
+                         && st.st_mtim.tv_nsec == loaded_mtime.tv_nsec)) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    loaded = 1;
+    loaded_mtime = st.st_mtim;
+    nmap = 0;
+    if (!(fp = fopen(f, "r"))) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    while (nmap < 256 && fgets(line, sizeof(line), fp)) {
+        struct fidmap *m = &map[nmap];
+        char stripes[1024] = "";
+
+        if (sscanf(line, "%1023s %127s stripe=%1023s", rel, fid, stripes) < 2)
+            continue;
+        memset(m, 0, sizeof(*m));
+        m->has_fid = strcmp(fid, "-") != 0;
+        if (m->has_fid && parse_fid(fid, &m->fid))
+            continue;
+        for (char *t = strtok(stripes, ","); t && m->nstripes < 8; t = strtok(NULL, ","))
+            if (!parse_fid(t, &m->stripes[m->nstripes]))
+                m->nstripes++;
+        snprintf(m->rel, sizeof(m->rel), "%s", rel);
+        nmap++;
+    }
     fclose(fp);
+    pthread_mutex_unlock(&lock);
 }
 
 /* the path below the mount point ("" for the mount point), or NULL */
@@ -168,7 +208,7 @@ static void fid_of(const char *path, ino_t ino, struct lu_fid *fid)
 
     load_map();
     for (int i = 0; rel && i < nmap; i++)
-        if (!strcmp(map[i].rel, rel)) {
+        if (!strcmp(map[i].rel, rel) && map[i].has_fid) {
             *fid = map[i].fid;
             return;
         }
@@ -195,11 +235,17 @@ static int seek(const char *path, const struct stat *st, int flag, struct FTW *f
 static int rel_of(const struct lu_fid *fid, char *rel, size_t len)
 {
     load_map();
-    for (int i = 0; i < nmap; i++)
-        if (same_fid(&map[i].fid, fid)) {
+    for (int i = 0; i < nmap; i++) {
+        int hit = map[i].has_fid && same_fid(&map[i].fid, fid);
+
+        /* a stripe object resolves to its directory's path */
+        for (int k = 0; k < map[i].nstripes; k++)
+            hit |= same_fid(&map[i].stripes[k], fid);
+        if (hit) {
             snprintf(rel, len, "%s", map[i].rel);
             return 0;
         }
+    }
     if (fid->f_seq != FAKE_SEQ)
         return -ENOENT;
     wanted = fid->f_oid;
@@ -209,7 +255,7 @@ static int rel_of(const struct lu_fid *fid, char *rel, size_t len)
     const char *r = below(found);
     /* an entry with a new FID: its inode FID is gone */
     for (int i = 0; r && i < nmap; i++)
-        if (!strcmp(map[i].rel, r))
+        if (!strcmp(map[i].rel, r) && map[i].has_fid)
             return -ENOENT;
     if (!r || strlen(r) >= len)
         return -ERANGE;
@@ -423,6 +469,10 @@ static ssize_t link_ea(const char *path, void *value, size_t size)
     if (lstat(parent, &st))
         return -errno;
     fid_of(parent, st.st_ino, &pfid);
+    /* in a striped directory, the stripe object holding the entry */
+    for (int i = 0; i < nmap; i++)
+        if (map[i].nstripes && below(parent) && !strcmp(map[i].rel, below(parent)))
+            pfid = map[i].stripes[strlen(name) % map[i].nstripes];
     reclen = sizeof(*e) + strlen(name);
     len = sizeof(*h) + reclen;
     if (size == 0)
