@@ -613,8 +613,11 @@ static void dump_op_queue(reader_thr_info_t *p_info, int debug_level, int num)
 /** extract parent_id and name attributes from the changelog record */
 static void set_name(CL_REC_TYPE *logrec, entry_proc_op_t *p_op)
 {
-    /* is there entry name in log rec? */
-    if (logrec->cr_namelen == 0) {
+    /* is there entry name in log rec?
+     * (a MIGRT record's parent is not reliable: for an entry inside a
+     * directory migrated to another MDT, p= is the directory's old FID;
+     * the pipeline reads the name and parent from the filesystem) */
+    if (logrec->cr_namelen == 0 || logrec->cr_type == CL_MIGRATE) {
         ATTR(&p_op->fs_attrs, name)[0] = 0;
         return;
     }

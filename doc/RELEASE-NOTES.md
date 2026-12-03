@@ -21,6 +21,19 @@
   came from Robinhood's `rbh-du`, which the C and Rust `lux-du` both
   reproduced. Sum mode is now the total of the per-argument figures, as
   documented. Found on a real Lustre 2.17 filesystem.
+- **Entries migrated to another MDT (`lfs migrate -m`) were recorded
+  under a directory that no longer exists.** A migration gives the
+  directory and the files in it new FIDs. The changelog reader took the
+  parent from each MIGRT record, but for an entry inside a migrated
+  directory that is the directory's *old* FID: the entry's name pointed
+  at a directory gone from the database, so `lux-find` did not list it
+  and its path showed as a raw FID. The old FIDs also stayed in the
+  database until a scan, and what Lamplighter knew about the entries
+  (their policy status, fileclass, creation time) was lost. The daemon
+  now moves a migrated entry to its new FID, with everything known about
+  it and its children's names, and reads its name and parent from the
+  filesystem rather than from the record. The bug came from Robinhood's
+  changelog reader. Found on a real Lustre 2.17 filesystem with 4 MDTs.
 
 ## 1.1.0 (2026-12-02)
 

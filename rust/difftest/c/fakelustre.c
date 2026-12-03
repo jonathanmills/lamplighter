@@ -17,6 +17,24 @@
  *   for the special directories <mount>/.lustre and <mount>/.lustre/fid;
  * - llapi_fid2path() finds the path with that inode under the mount point.
  * Without it, every call goes to the real function.
+ *
+ * For the daemon's changelog tests (chglogtest.py), also:
+ * - the mount point may be a directory inside a real mount: that mount's
+ *   entry is reported as the Lustre mount of the directory, and the root
+ *   filesystem's entry is hidden;
+ * - $LL_FAKE_FIDMAP names a file of "<path below the mount> <FID>" lines:
+ *   those entries have that FID instead (a migrated entry's new FID), and
+ *   their inode FID no longer resolves;
+ * - "<mount>/.lustre/fid/<FID>" paths work with lstat(), stat(), open()
+ *   and the xattr calls, and the trusted.link xattr (an entry's parent FID
+ *   and name, the link EA) is made from the entry's path;
+ * - $LL_FAKE_CHANGELOG names a file of changelog records, one per line,
+ *       <MDT> <index> <type> <flags> t=<FID> p=<FID> <name> [s=<FID> sp=<FID> <sname>]
+ *   (as `lfs changelog` prints them, MDT first, e.g. "MDT0000 20 MIGRT 0x0
+ *   t=[...] p=[...] y s=[...] sp=[...] y"), which llapi_changelog_start()
+ *   and llapi_changelog_recv() hand to the reader of that MDT, from the
+ *   start record on; llapi_changelog_clear() accepts any record;
+ * - llapi_file_get_stripe() reports no layout (-ENODATA).
  */
 
 #define _GNU_SOURCE
@@ -28,15 +46,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
+#include <time.h>
+#include <unistd.h>
+#include <endian.h>
+#include <linux/lustre/lustre_user.h>
+#include <linux/lustre/lustre_idl.h>
 
 #define FAKE_SEQ 0x200000400ULL
-
-struct lu_fid {
-    unsigned long long f_seq;
-    unsigned int f_oid;
-    unsigned int f_ver;
-};
 
 static char mnt[4096];
 static char fsname[256];
@@ -63,29 +83,195 @@ static int fake_on(void)
 
 static struct mntent *fix(struct mntent *m)
 {
-    if (m && fake_on() && m->mnt_dir && !strcmp(m->mnt_dir, mnt)) {
-        m->mnt_type = "lustre";
-        m->mnt_fsname = fake_fsname;
+    if (m && fake_on() && m->mnt_dir) {
+        size_t n = strlen(m->mnt_dir);
+
+        /* the mount point, or a directory inside a real mount (not /) */
+        if (!strcmp(m->mnt_dir, mnt)
+            || (n > 1 && !strncmp(m->mnt_dir, mnt, n) && mnt[n] == '/')) {
+            m->mnt_dir = mnt;
+            m->mnt_type = "lustre";
+            m->mnt_fsname = fake_fsname;
+        }
     }
     return m;
+}
+
+/* --- FIDs: an inode's, or the one $LL_FAKE_FIDMAP gives a path ------------- */
+
+#define REAL(ret, name, args) \
+    static ret(*real_##name) args; \
+    if (!real_##name) \
+        real_##name = dlsym(RTLD_NEXT, #name)
+
+struct fidmap {
+    char rel[1024];
+    struct lu_fid fid;
+};
+static struct fidmap map[256];
+static int nmap;
+
+static int parse_fid(const char *s, struct lu_fid *fid)
+{
+    unsigned long long seq;
+    unsigned int oid, ver;
+
+    if (*s == '[')
+        s++;
+    if (sscanf(s, "0x%llx:0x%x:0x%x", &seq, &oid, &ver) != 3)
+        return -EINVAL;
+    fid->f_seq = seq;
+    fid->f_oid = oid;
+    fid->f_ver = ver;
+    return 0;
+}
+
+static void load_map(void)
+{
+    const char *f = getenv("LL_FAKE_FIDMAP");
+    char line[1200], rel[1024], fid[128];
+    FILE *fp;
+
+    nmap = 0;
+    if (!f || !(fp = fopen(f, "r")))
+        return;
+    while (nmap < 256 && fgets(line, sizeof(line), fp))
+        if (sscanf(line, "%1023s %127s", rel, fid) == 2 && !parse_fid(fid, &map[nmap].fid)) {
+            snprintf(map[nmap].rel, sizeof(map[nmap].rel), "%s", rel);
+            nmap++;
+        }
+    fclose(fp);
+}
+
+/* the path below the mount point ("" for the mount point), or NULL */
+static const char *below(const char *path)
+{
+    size_t n = strlen(mnt);
+
+    if (strncmp(path, mnt, n) || (path[n] && path[n] != '/'))
+        return NULL;
+    path += n;
+    while (*path == '/')
+        path++;
+    return path;
+}
+
+static int same_fid(const struct lu_fid *a, const struct lu_fid *b)
+{
+    return a->f_seq == b->f_seq && a->f_oid == b->f_oid && a->f_ver == b->f_ver;
+}
+
+/* the FID of the entry at `path`, with inode `ino` */
+static void fid_of(const char *path, ino_t ino, struct lu_fid *fid)
+{
+    const char *rel = below(path);
+
+    load_map();
+    for (int i = 0; rel && i < nmap; i++)
+        if (!strcmp(map[i].rel, rel)) {
+            *fid = map[i].fid;
+            return;
+        }
+    fid->f_seq = FAKE_SEQ;
+    fid->f_oid = (unsigned int)ino;
+    fid->f_ver = 0;
+}
+
+static ino_t wanted;
+static char found[4096];
+
+static int seek(const char *path, const struct stat *st, int flag, struct FTW *f)
+{
+    (void)flag;
+    (void)f;
+    if (st->st_ino == wanted) {
+        snprintf(found, sizeof(found), "%s", path);
+        return 1;
+    }
+    return 0;
+}
+
+/* the path below the mount point of the entry with this FID */
+static int rel_of(const struct lu_fid *fid, char *rel, size_t len)
+{
+    load_map();
+    for (int i = 0; i < nmap; i++)
+        if (same_fid(&map[i].fid, fid)) {
+            snprintf(rel, len, "%s", map[i].rel);
+            return 0;
+        }
+    if (fid->f_seq != FAKE_SEQ)
+        return -ENOENT;
+    wanted = fid->f_oid;
+    found[0] = '\0';
+    if (nftw(mnt, seek, 64, FTW_PHYS) != 1)
+        return -ENOENT;
+    const char *r = below(found);
+    /* an entry with a new FID: its inode FID is gone */
+    for (int i = 0; r && i < nmap; i++)
+        if (!strcmp(map[i].rel, r))
+            return -ENOENT;
+    if (!r || strlen(r) >= len)
+        return -ERANGE;
+    strcpy(rel, r);
+    return 0;
+}
+
+/* "<mount>/.lustre/fid/<FID>" -> the entry's real path (in buf), or the
+ * path itself; NULL with errno set if the FID is unknown */
+static const char *real_path(const char *path, char *buf, size_t len)
+{
+    const char *rel = path && fake_on() ? below(path) : NULL;
+    struct lu_fid fid;
+    char r[4096];
+    int rc;
+
+    if (!rel || strncmp(rel, ".lustre/fid/", 12) || !rel[12])
+        return path;
+    if (parse_fid(rel + 12, &fid)) {
+        errno = EINVAL;
+        return NULL;
+    }
+    rc = rel_of(&fid, r, sizeof(r));
+    if (rc) {
+        errno = -rc;
+        return NULL;
+    }
+    snprintf(buf, len, "%s%s%s", mnt, *r ? "/" : "", r);
+    return buf;
+}
+
+/* the root filesystem's entry is hidden: with check_mounted = no, C would
+ * take it (the last match) for a mount point inside a real mount */
+static int hidden(const struct mntent *m)
+{
+    return m && fake_on() && m->mnt_dir && !strcmp(m->mnt_dir, "/") && strcmp(mnt, "/");
 }
 
 struct mntent *getmntent(FILE *fp)
 {
     static struct mntent *(*real)(FILE *);
+    struct mntent *m;
 
     if (!real)
         real = dlsym(RTLD_NEXT, "getmntent");
-    return fix(real(fp));
+    do
+        m = real(fp);
+    while (hidden(m));
+    return fix(m);
 }
 
 struct mntent *getmntent_r(FILE *fp, struct mntent *m, char *buf, int len)
 {
     static struct mntent *(*real)(FILE *, struct mntent *, char *, int);
+    struct mntent *r;
 
     if (!real)
         real = dlsym(RTLD_NEXT, "getmntent_r");
-    return fix(real(fp, m, buf, len));
+    do
+        r = real(fp, m, buf, len);
+    while (hidden(r));
+    return fix(r);
 }
 
 int llapi_path2fid(const char *path, struct lu_fid *fid)
@@ -112,9 +298,7 @@ int llapi_path2fid(const char *path, struct lu_fid *fid)
     }
     if (lstat(path, &st))
         return -errno;
-    fid->f_seq = FAKE_SEQ;
-    fid->f_oid = (unsigned int)st.st_ino;
-    fid->f_ver = 0;
+    fid_of(path, st.st_ino, fid);
     return 0;
 }
 
@@ -128,25 +312,15 @@ int llapi_fd2fid(int fd, struct lu_fid *fid)
             real = dlsym(RTLD_NEXT, "llapi_fd2fid");
         return real(fd, fid);
     }
+    char link[64], path[4096];
+    ssize_t n;
+
     if (fstat(fd, &st))
         return -errno;
-    fid->f_seq = FAKE_SEQ;
-    fid->f_oid = (unsigned int)st.st_ino;
-    fid->f_ver = 0;
-    return 0;
-}
-
-static ino_t wanted;
-static char found[4096];
-
-static int seek(const char *path, const struct stat *st, int flag, struct FTW *f)
-{
-    (void)flag;
-    (void)f;
-    if (st->st_ino == wanted) {
-        snprintf(found, sizeof(found), "%s", path);
-        return 1;
-    }
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    n = readlink(link, path, sizeof(path) - 1);
+    path[n > 0 ? n : 0] = '\0';
+    fid_of(path, st.st_ino, fid);
     return 0;
 }
 
@@ -154,31 +328,281 @@ int llapi_fid2path(const char *device, const char *fidstr, char *path, int pathl
                    int *linkno)
 {
     static int (*real)(const char *, const char *, char *, int, long long *, int *);
-    unsigned long long seq;
-    unsigned int oid, ver;
-    const char *rel;
+    struct lu_fid fid;
 
     if (!fake_on()) {
         if (!real)
             real = dlsym(RTLD_NEXT, "llapi_fid2path");
         return real(device, fidstr, path, pathlen, recno, linkno);
     }
-    if (*fidstr == '[')
-        fidstr++;
-    if (sscanf(fidstr, "0x%llx:0x%x:0x%x", &seq, &oid, &ver) != 3)
+    if (parse_fid(fidstr, &fid))
         return -EINVAL;
-    if (seq != FAKE_SEQ)
-        return -ENOENT;
-    wanted = oid;
-    found[0] = '\0';
-    if (nftw(mnt, seek, 64, FTW_PHYS) != 1)
-        return -ENOENT;
     /* relative to the mount point, as Lustre gives it */
-    rel = found + strlen(mnt);
-    while (*rel == '/')
-        rel++;
-    if ((int)strlen(rel) >= pathlen)
+    return rel_of(&fid, path, pathlen);
+}
+
+/* --- .lustre/fid paths and the link EA ---------------------------------- */
+
+#define MAPPED(path) \
+    char buf_[4096]; \
+    const char *p_ = real_path(path, buf_, sizeof(buf_)); \
+    if (!p_) \
+        return -1
+
+int lstat(const char *path, struct stat *st)
+{
+    REAL(int, lstat, (const char *, struct stat *));
+    MAPPED(path);
+    return real_lstat(p_, st);
+}
+
+int stat(const char *path, struct stat *st)
+{
+    REAL(int, stat, (const char *, struct stat *));
+    MAPPED(path);
+    return real_stat(p_, st);
+}
+
+int lstat64(const char *path, struct stat64 *st)
+{
+    REAL(int, lstat64, (const char *, struct stat64 *));
+    MAPPED(path);
+    return real_lstat64(p_, st);
+}
+
+int stat64(const char *path, struct stat64 *st)
+{
+    REAL(int, stat64, (const char *, struct stat64 *));
+    MAPPED(path);
+    return real_stat64(p_, st);
+}
+
+int open(const char *path, int flags, ...)
+{
+    va_list ap;
+    mode_t mode;
+
+    va_start(ap, flags);
+    mode = va_arg(ap, mode_t);
+    va_end(ap);
+    REAL(int, open, (const char *, int, ...));
+    MAPPED(path);
+    return real_open(p_, flags, mode);
+}
+
+int open64(const char *path, int flags, ...)
+{
+    va_list ap;
+    mode_t mode;
+
+    va_start(ap, flags);
+    mode = va_arg(ap, mode_t);
+    va_end(ap);
+    REAL(int, open64, (const char *, int, ...));
+    MAPPED(path);
+    return real_open64(p_, flags, mode);
+}
+
+/* the link EA of the entry at `path`: its parent's FID and its name */
+static ssize_t link_ea(const char *path, void *value, size_t size)
+{
+    char parent[4096], *slash;
+    struct link_ea_header *h;
+    struct link_ea_entry *e;
+    struct lu_fid pfid, be;
+    struct stat st;
+    const char *name;
+    size_t reclen, len;
+
+    snprintf(parent, sizeof(parent), "%s", path);
+    slash = strrchr(parent, '/');
+    if (!below(path) || !*below(path) || !slash)
+        return -ENODATA;
+    name = path + (slash - parent) + 1;
+    *slash = '\0';
+    if (lstat(parent, &st))
+        return -errno;
+    fid_of(parent, st.st_ino, &pfid);
+    reclen = sizeof(*e) + strlen(name);
+    len = sizeof(*h) + reclen;
+    if (size == 0)
+        return len;
+    if (size < len)
         return -ERANGE;
-    strcpy(path, rel);
+    h = value;
+    h->leh_magic = LINK_EA_MAGIC;
+    h->leh_reccount = 1;
+    h->leh_len = len;
+    h->leh_overflow_time = 0;
+    h->leh_padding = 0;
+    e = (struct link_ea_entry *)(h + 1);
+    e->lee_reclen[0] = (reclen >> 8) & 0xff;
+    e->lee_reclen[1] = reclen & 0xff;
+    be.f_seq = htobe64(pfid.f_seq);
+    be.f_oid = htobe32(pfid.f_oid);
+    be.f_ver = htobe32(pfid.f_ver);
+    memcpy(e->lee_parent_fid, &be, sizeof(be));
+    memcpy(e->lee_name, name, strlen(name));
+    return len;
+}
+
+ssize_t lgetxattr(const char *path, const char *name, void *value, size_t size)
+{
+    REAL(ssize_t, lgetxattr, (const char *, const char *, void *, size_t));
+    MAPPED(path);
+    if (fake_on() && !strcmp(name, XATTR_NAME_LINK)) {
+        ssize_t rc = link_ea(p_, value, size);
+
+        if (rc < 0) {
+            errno = -rc;
+            return -1;
+        }
+        return rc;
+    }
+    return real_lgetxattr(p_, name, value, size);
+}
+
+ssize_t getxattr(const char *path, const char *name, void *value, size_t size)
+{
+    REAL(ssize_t, getxattr, (const char *, const char *, void *, size_t));
+    MAPPED(path);
+    if (fake_on() && !strcmp(name, XATTR_NAME_LINK)) {
+        ssize_t rc = link_ea(p_, value, size);
+
+        if (rc < 0) {
+            errno = -rc;
+            return -1;
+        }
+        return rc;
+    }
+    return real_getxattr(p_, name, value, size);
+}
+
+int llapi_file_get_stripe(const char *path, struct lov_user_md *lum)
+{
+    REAL(int, llapi_file_get_stripe, (const char *, struct lov_user_md *));
+    if (!fake_on())
+        return real_llapi_file_get_stripe(path, lum);
+    return -ENODATA;
+}
+
+/* --- changelogs, from $LL_FAKE_CHANGELOG --------------------------------- */
+
+static const char *const cl_types[] = {
+    "MARK", "CREAT", "MKDIR", "HLINK", "SLINK", "MKNOD", "UNLNK", "RMDIR", "RENME", "RNMTO", "OPEN",
+    "CLOSE", "LYOUT", "TRUNC", "SATTR", "XATTR", "HSM", "MTIME", "CTIME", "ATIME", "MIGRT", "FLRW",
+    "RESYNC", "GXATR", "NOPEN",
+};
+
+struct cl_reader {
+    FILE *fp;
+    char mdt[64];
+    long long start;
+};
+
+int llapi_changelog_start(void **priv, enum changelog_send_flag flags, const char *device, long long startrec)
+{
+    REAL(int, llapi_changelog_start, (void **, enum changelog_send_flag, const char *, long long));
+    const char *f = getenv("LL_FAKE_CHANGELOG");
+    const char *dash = strrchr(device, '-');
+    struct cl_reader *r;
+
+    if (!fake_on() || !f)
+        return real_llapi_changelog_start(priv, flags, device, startrec);
+    r = calloc(1, sizeof(*r));
+    if (!r || !(r->fp = fopen(f, "r"))) {
+        free(r);
+        return -errno;
+    }
+    snprintf(r->mdt, sizeof(r->mdt), "%s", dash ? dash + 1 : device);
+    r->start = startrec;
+    *priv = r;
+    return 0;
+}
+
+int llapi_changelog_fini(void **priv)
+{
+    REAL(int, llapi_changelog_fini, (void **));
+    struct cl_reader *r = *priv;
+
+    if (!fake_on() || !getenv("LL_FAKE_CHANGELOG"))
+        return real_llapi_changelog_fini(priv);
+    fclose(r->fp);
+    free(r);
+    *priv = NULL;
+    return 0;
+}
+
+int llapi_changelog_recv(void *priv, struct changelog_rec **rech)
+{
+    REAL(int, llapi_changelog_recv, (void *, struct changelog_rec **));
+    struct cl_reader *r = priv;
+    char line[4096], mdt[64], type[32], t[128], p[128], name[1024], s[128], sp[128], sname[1024];
+    long long index;
+    unsigned int flags;
+
+    if (!fake_on() || !getenv("LL_FAKE_CHANGELOG"))
+        return real_llapi_changelog_recv(priv, rech);
+    while (fgets(line, sizeof(line), r->fp)) {
+        struct changelog_rec *rec;
+        struct lu_fid tfid, pfid, sfid, spfid;
+        int n, ty = -1, rename;
+        size_t namelen;
+
+        n = sscanf(line, "%63s %lld %31s 0x%x t=%127s p=%127s %1023s s=%127s sp=%127s %1023s", mdt, &index, type,
+                   &flags, t, p, name, s, sp, sname);
+        if (n < 7 || strcmp(mdt, r->mdt) || index < r->start)
+            continue;
+        for (size_t i = 0; i < sizeof(cl_types) / sizeof(cl_types[0]); i++)
+            if (!strcmp(cl_types[i], type))
+                ty = i;
+        if (ty < 0 || parse_fid(t, &tfid) || parse_fid(p, &pfid))
+            return -EINVAL;
+        rename = n == 10;
+        if (rename && (parse_fid(s, &sfid) || parse_fid(sp, &spfid)))
+            return -EINVAL;
+        namelen = strlen(name) + (rename ? 1 + strlen(sname) : 0);
+        flags = (flags & CLF_FLAGMASK) | CLF_VERSION | (rename ? CLF_RENAME : 0);
+        rec = calloc(1, changelog_rec_offset(flags, CLFE_INVALID) + namelen + 1);
+        if (!rec)
+            return -ENOMEM;
+        rec->cr_namelen = namelen;
+        rec->cr_flags = flags;
+        rec->cr_type = ty;
+        rec->cr_index = index;
+        rec->cr_time = (unsigned long long)time(NULL) << 30;
+        rec->cr_tfid = tfid;
+        rec->cr_pfid = pfid;
+        if (rename) {
+            struct changelog_ext_rename *rnm = changelog_rec_rename(rec);
+
+            rnm->cr_sfid = sfid;
+            rnm->cr_spfid = spfid;
+        }
+        strcpy(changelog_rec_name(rec), name);
+        if (rename)
+            strcpy(changelog_rec_name(rec) + strlen(name) + 1, sname);
+        *rech = rec;
+        r->start = index + 1;
+        return 0;
+    }
+    return 1;
+}
+
+int llapi_changelog_free(struct changelog_rec **rech)
+{
+    REAL(int, llapi_changelog_free, (struct changelog_rec **));
+    if (!fake_on() || !getenv("LL_FAKE_CHANGELOG"))
+        return real_llapi_changelog_free(rech);
+    free(*rech);
+    *rech = NULL;
+    return 0;
+}
+
+int llapi_changelog_clear(const char *mdtname, const char *idstr, long long endrec)
+{
+    REAL(int, llapi_changelog_clear, (const char *, const char *, long long));
+    if (!fake_on() || !getenv("LL_FAKE_CHANGELOG"))
+        return real_llapi_changelog_clear(mdtname, idstr, endrec);
     return 0;
 }
