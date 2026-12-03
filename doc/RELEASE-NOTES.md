@@ -1,5 +1,17 @@
 # Lamplighter release notes
 
+## 1.1.1 (unreleased)
+
+### Fixes
+
+- **Lustre builds failed in the Rust `lamplighter-engine` crate.**
+  `rpmbuild --rebuild --with lustre` of the 1.1.0 SRPM stopped with ten
+  compile errors (`no field fs_key on type EntryId`): configure passed
+  the Lustre, FID and changelog features to the other Rust crates but
+  not to `lamplighter-engine`, which is new in 1.1.0. Configure now
+  passes them to that crate too. POSIX builds were not affected. Found
+  on the first build on a real Lustre 2.17 host (Rocky 9.7, x86-64).
+
 ## 1.1.0 (2026-12-02)
 
 ### A Blue theme for the web UI
