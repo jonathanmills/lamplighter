@@ -11,7 +11,14 @@ Run from a timer (nightly), never from a web request. One run:
    the server Robinhood writes to.
 2. A copy of ACCT_STAT (cheap; maintained by Robinhood's triggers),
    which gives usage history over time.
-3. A run record, and deletion of runs older than ``keep_runs``.
+3. Per-directory subtree totals (rollup.py), down to ``rollup_depth``. A
+   hard-linked file (one NAMES row per link) is counted once, under the
+   smallest parent id among its names whose parent is a known directory:
+   the totals match ``du`` and the engine's tools on the whole filesystem,
+   and a directory holding only a file's other link does not include it.
+   Stale NAMES rows follow the same rule and are logged; they do not stop
+   the run.
+4. A run record, and deletion of runs older than ``keep_runs``.
 
 Usage: lamplighter-collector [run|migrate] [--config FILE]
 """
