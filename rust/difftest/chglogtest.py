@@ -12,6 +12,10 @@ rescan (--scan --once):
   - what only the database knew about an entry survives the change (a
     creation_time set in the database before it: the entry was moved, not
     dropped and made again from the filesystem);
+  - the records are acknowledged: no clear is refused by the MDT (the
+    stand-in applies Lustre's rule: never below the reader's pointer), and
+    each MDT's last clear is its last record; when another process cleared
+    further, the refusals are not errors (no ERROR line, no pipeline error);
   - what derives from the attributes follows them: each file's stored mode
     is the file's, and its modeguard status agrees with it (invalid when
     world-writable), so a status computed before a change is not carried
@@ -147,6 +151,15 @@ CASES = [
         ],
     },
     {
+        # another process using the same reader id cleared MDT0000 further:
+        # the MDT refuses the clears below; they are not errors
+        "name": "records already cleared further by another reader",
+        "tree": ["t/c/", "t/c/k"],
+        "new": {"t/c/k": "[0x240006990:0x40:0x0]"},
+        "cleared": {"MDT0000": 50},
+        "records": ["MDT0000 1 MIGRT 0x0 t={+t/c/k} p={t/c} k s={t/c/k} sp={t/c} k"],
+    },
+    {
         "name": "migrated file",
         "tree": ["t/d/", "t/d/g"],
         "new": {"t/d/g": "[0x240006990:0x19:0x0]"},
@@ -268,6 +281,29 @@ def check(fids: dict[str, str], created: dict[str, str]) -> list[str]:
     return bad
 
 
+def check_clears(case: dict, log: str) -> list[str]:
+    """the records were acknowledged, and refusals were not errors"""
+    bad = []
+    clears = [line.split() for line in (TOP / "clears").read_text().splitlines()]
+    behind = case.get("cleared", {})
+    last = {}
+    for rec in case["records"]:
+        mdt, index = rec.split()[:2]
+        last[mdt] = max(last.get(mdt, 0), int(index))
+    for mdt, index in last.items():
+        mine = [c for c in clears if c[0] == f"testfs-{mdt}"]
+        refused = [c for c in mine if c[4] != "0"]
+        if mdt not in behind:
+            if refused:
+                bad.append(f"{mdt}: {len(refused)} clears refused (below the pointer): {refused[:3]}")
+            if not mine or int(mine[-1][2]) != index:
+                bad.append(f"{mdt}: last clear {mine[-1][2] if mine else None}, not its last record {index}")
+    for line in log.splitlines():
+        if "llapi_changelog_clear" in line and "ERROR" in line or "performing callback at stage STAGE_CHGLOG_CLR" in line:
+            bad.append(f"logged as an error: {line}")
+    return bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", required=True)
@@ -293,8 +329,10 @@ def main() -> int:
         (TOP / "changelog").write_text("")
         sql(f"DROP DATABASE IF EXISTS {DB}; CREATE DATABASE {DB}; "
             f"GRANT ALL PRIVILEGES ON {DB}.* TO 'robinhood'@'%';", db=None)
+        (TOP / "cleared").write_text("".join(f"testfs-{m} {r}\n" for m, r in case.get("cleared", {}).items()))
         env = dict(os.environ, LD_PRELOAD=FAKE, LL_FAKE_LUSTRE=f"{FS}:testfs", LL_FAKE_FIDMAP=str(TOP / "fidmap"),
-                   LL_FAKE_CHANGELOG=str(TOP / "changelog"), LD_LIBRARY_PATH=f"{a.engine}/src/modules/.libs")
+                   LL_FAKE_CHANGELOG=str(TOP / "changelog"), LD_LIBRARY_PATH=f"{a.engine}/src/modules/.libs",
+                   LL_FAKE_CLEARLOG=str(TOP / "clears"), LL_FAKE_CLEARED=str(TOP / "cleared"))
         run(a.engine, ["--scan", "--once", "--alter-db"], env)
         # something only the database knows (a scan would not set it)
         sql(f"UPDATE ENTRIES SET creation_time={KNOWN}")
@@ -313,9 +351,12 @@ def main() -> int:
         for step, args in (("--readlog", ["--readlog", "--once"]), ("then --scan", ["--scan", "--once"])):
             total += 1
             name = f"{case['name']} [{step}]"
+            (TOP / "clears").write_text("")
             log = run(a.engine, args, env)
             retries = sum("Retryable DB error" in line for line in log.splitlines())
             bad = check(after, created)
+            if step == "--readlog":
+                bad += check_clears(case, log)
             if bad:
                 # the daemon's errors, if any, to tell why
                 bad += [f"log: {line}" for line in log.splitlines()

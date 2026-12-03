@@ -50,6 +50,20 @@
   next scan. The link EA's parent is now resolved to the directory's
   master FID (cached, so each directory costs one lookup).
 
+- **Changelog clears that cannot advance are no longer errors.** The MDT
+  refuses a clear below the reader's pointer (`-EINVAL`). The daemon now
+  only moves its acknowledged record forward and skips clears that would
+  not advance it; a refusal (the records were cleared further by another
+  process using the same reader id) is counted and reported at verbose
+  level once a minute, instead of an ERROR line and a pipeline error per
+  record (923 in 97 seconds on a busy MDT).
+- **systemd: a clean stop is no longer a failure, and the service can be
+  enabled.** The daemon exits with 143 (128 + SIGTERM) after a stop, as
+  Robinhood's does; the units now accept it (`SuccessExitStatus=143
+  SIGTERM`), have an `[Install]` section (`systemctl enable
+  lamplighter@<fs>` starts it at boot), and start after the network and
+  a local MariaDB.
+
 ## 1.1.0 (2026-12-02)
 
 ### A Blue theme for the web UI
