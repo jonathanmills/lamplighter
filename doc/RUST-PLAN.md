@@ -268,6 +268,11 @@ Stage 5 is done in three steps:
   changelog reader).
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
+  Since 1.1.1 the stand-in (`c/fakelustre.c`) replays changelog records
+  from a file, gives migrated entries new FIDs, and serves `.lustre/fid`
+  paths and the link EA; `chglogtest.py` uses it to test the C daemon's
+  handling of migrations (MIGRT), and the Rust reader can be compared
+  with C on the same records.
 
 ## Stage 1: how the parser was made identical
 

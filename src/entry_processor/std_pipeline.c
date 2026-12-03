@@ -985,6 +985,36 @@ int EntryProc_get_info_db(struct entry_proc_op_t *p_op, lmgr_t *lmgr)
             }
         }
 
+        /* An entry migrated to another MDT (lfs migrate -m) has a new FID
+         * (t=), and the database knows it by the old one (s=): move it, with
+         * all it is known for, and its children's names. The record's parent
+         * is not reliable (inside a migrated directory, p= is the directory's
+         * old FID): the name and parent are read from the filesystem. */
+        if (logrec->cr_type == CL_MIGRATE) {
+            if (logrec->cr_flags & CLF_RENAME) {
+                struct changelog_ext_rename *rnm = changelog_rec_rename(logrec);
+
+                if (fid_is_sane(&rnm->cr_sfid)
+                    && !entry_id_equal(&rnm->cr_sfid, &p_op->entry_id)) {
+                    int mrc = ListMgr_ChangeId(lmgr, &rnm->cr_sfid,
+                                               &p_op->entry_id);
+
+                    if (mrc)
+                        DisplayLog(LVL_CRIT, ENTRYPROC_TAG,
+                                   "Error %d moving migrated entry " DFID
+                                   " to its new FID " DFID ": %s", mrc,
+                                   PFID(&rnm->cr_sfid), PFID(&p_op->entry_id),
+                                   lmgr_err2str(mrc));
+                    else
+                        DisplayLog(LVL_DEBUG, ENTRYPROC_TAG,
+                                   "Migrated entry " DFID " has new FID " DFID,
+                                   PFID(&rnm->cr_sfid), PFID(&p_op->entry_id));
+                }
+            }
+            attr_mask_set_index(&p_op->fs_attr_need, ATTR_INDEX_name);
+            attr_mask_set_index(&p_op->fs_attr_need, ATTR_INDEX_parent_id);
+        }
+
         /* determine needed attributes from DB */
         logrec2dbneed(p_op);
 

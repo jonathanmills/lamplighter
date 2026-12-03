@@ -136,7 +136,7 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
         "$lr/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
         $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -L"$L/lib64" -Wl,-rpath,"$L/lib64" -llustreapi \
         -lmariadb -lz -lpthread -ldl -lm -ljemalloc
-    gcc -O1 -Wall -shared -fPIC -o /build/difftest-c-lustre/fakelustre.so "$here/c/fakelustre.c" -ldl
+    gcc -O1 -Wall -shared -fPIC -I"$L/include" -o /build/difftest-c-lustre/fakelustre.so "$here/c/fakelustre.c" -ldl
     bash "$here/setup_lustre.sh" "$lref" /build/difftest-c-lustre/dbtest
 
     # the features configure gives a Lustre build (with Lustre/HSM)
@@ -153,4 +153,10 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
      RUSTFLAGS="-L $L/lib64 -C link-arg=-Wl,-rpath,$L/lib64" \
      cargo build -q --release --locked --workspace --bins --examples --features "$features")
     python3.12 "$here/difftest.py" --ref "$lref" --cur "$cur" --rust "$target-lustre/release" "$here"/cases-lustre/*.toml
+
+    # The C daemon's changelog processing (not a Rust comparison: the Rust
+    # changelog reader is stage 5c): the current engine, Lustre build, on
+    # replayed changelog records (migrations to another MDT)
+    bash "$here/build_current_lustre.sh" "$src"
+    python3.12 "$here/chglogtest.py" --engine /build/current-lustre
 fi

@@ -717,6 +717,13 @@ int ListMgr_Replace(lmgr_t *p_mgr, entry_id_t *old_id, attr_set_t *old_attrs,
                     bool src_is_last, bool update_target_if_exists);
 
 /**
+ * An entry's identifier changed (Lustre: a FID changed by a migration to
+ * another MDT): move its rows, and its children's names, to the new one.
+ */
+int ListMgr_ChangeId(lmgr_t *p_mgr, const entry_id_t *old_id,
+                     const entry_id_t *new_id);
+
+/**
  * Soft Rm functions.
  * \addtogroup SOFT_RM_FUNCTIONS
  * @{
