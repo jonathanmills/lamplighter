@@ -2562,6 +2562,14 @@ enum path_check_return path_check_update(const entry_id_t *p_id,
         rc = Lustre_GetNameParent(fid_path, 0, &ATTR(p_attrs, parent_id),
                                   ATTR(p_attrs, name), RBH_NAME_MAX);
         if (rc == 0) {
+            entry_id_t master;
+
+            /* in a striped directory, the link EA names the stripe object
+             * holding the entry: the database knows the directory by its
+             * master FID (if that cannot be told, keep the link EA's) */
+            if (Lustre_GetMasterFid(&ATTR(p_attrs, parent_id), &master) == 0)
+                ATTR(p_attrs, parent_id) = master;
+
             ATTR_MASK_SET(p_attrs, name);
             ATTR_MASK_SET(p_attrs, parent_id);
             /* update path refresh time */

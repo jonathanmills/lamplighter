@@ -34,6 +34,16 @@
   it and its children's names, and reads its name and parent from the
   filesystem rather than from the record. The bug came from Robinhood's
   changelog reader. Found on a real Lustre 2.17 filesystem with 4 MDTs.
+- **Names under a striped directory's stripe objects.** In a striped
+  directory (DNE: `lfs mkdir -c`, or any directory after `lfs migrate
+  -m`, which leaves it with one stripe), an entry's link EA names the
+  stripe object holding it as its parent, not the directory's master
+  FID. Wherever Lamplighter read a name and parent from the link EA (a
+  migration, or a path refresh, including before a policy acts), it
+  stored that stripe FID, giving the entry a second name row under a
+  directory unknown to the database (a raw-FID path, depth -1) until the
+  next scan. The link EA's parent is now resolved to the directory's
+  master FID (cached, so each directory costs one lookup).
 
 ## 1.1.0 (2026-12-02)
 
