@@ -22,12 +22,24 @@ close to a scan. So:
    (``work_mem``), which also gives each directory's top owner.
 4. Python adds the totals up the tracked tree, bottom-up.
 
+Hard links: NAMES has one row per name, so a file with several links has
+several rows (in one directory or in several). Each file is counted ONCE,
+in one directory: of its names whose parent is a known directory (or the
+root), the one with the smallest parent id. The totals then match ``du``
+and ``lux-du``/``lamplighter-report`` on the whole filesystem, which count
+an inode once. Consequence: a subtree holding only a file's other link
+does not include it (``lux-du`` of that one directory, like ``du`` run on
+it alone, would). A directory with several NAMES rows cannot be a hard
+link: those are stale rows (logged), resolved by the same rule, so the
+run goes on; so is a stale row whose parent is not a known directory.
+
 TEMPORARY tables work on a read-only replica (the user needs CREATE
 TEMPORARY TABLES). Run it on one connection: they live on it.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable
@@ -35,6 +47,7 @@ from collections.abc import Callable
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+log = logging.getLogger("lamplighter_webui.rollup")
 YEAR = 365 * 86400
 DIRS = "lamplighter_rollup_dirs"
 BYID = "lamplighter_rollup_names"
@@ -106,6 +119,16 @@ def _parallel_file_pass(source: Engine, workers: int, setup, file_pass: str, par
     return [row for part in map_ranges(source, workers, scan, start, finish) for row in part]
 
 
+def _skipped(c: Connection) -> int:
+    """Rows the last CREATE ... IGNORE SELECT left out as duplicate keys."""
+    rows = c.execute(text("SHOW WARNINGS")).all()
+    dup = sum(1 for r in rows if int(r[1]) == 1062)
+    total = int(c.execute(text("SELECT @@warning_count")).scalar() or 0)
+    # SHOW WARNINGS keeps max_error_count of them; if all shown are
+    # duplicates, the rest are too
+    return total if rows and dup == len(rows) else dup
+
+
 def _add_owner(mix: dict, uid: str, st: list) -> None:
     cur = mix.get(uid)
     if cur is None:
@@ -144,13 +167,21 @@ def compute(c: Connection, now: int, depth: int, fs_path: str, work_mem: int = 2
     else:
         kind, dirs, byid = "TEMPORARY TABLE", DIRS, BYID
 
-    # 2. the directory tree, with depth and tracked ancestor (root: depth 0)
+    # 2. the directory tree, with depth and tracked ancestor (root: depth 0);
+    # one row per directory: the one with the smallest parent id (IGNORE
+    # keeps the first of each id in that order; others are stale rows)
     c.execute(text(f"DROP {kind} IF EXISTS {dirs}"))
     c.execute(text(
         f"CREATE {kind} {dirs} (id VARBINARY(64) PRIMARY KEY, parent_id VARBINARY(64), "
         "name VARBINARY(255), depth INT, anc VARBINARY(64), uid VARBINARY(127), KEY (depth)) ENGINE=InnoDB "
-        "SELECT STRAIGHT_JOIN n.id, n.parent_id, n.name, NULL AS depth, NULL AS anc, e.uid "
-        "FROM ENTRIES e JOIN NAMES n ON n.id = e.id WHERE e.type = 'dir'"))
+        "IGNORE SELECT STRAIGHT_JOIN n.id, n.parent_id, n.name, NULL AS depth, NULL AS anc, e.uid "
+        "FROM ENTRIES e JOIN NAMES n ON n.id = e.id "
+        "LEFT JOIN ENTRIES p ON p.id = n.parent_id AND p.type = 'dir' WHERE e.type = 'dir' "
+        "ORDER BY n.id, (p.id IS NULL AND n.parent_id <> :r), n.parent_id"), {"r": root})
+    extra = _skipped(c)
+    if extra:
+        log.warning("rollup: %d extra NAMES rows for directories (stale rows: a directory has one name); "
+                    "each directory is placed under its smallest parent id", extra)
     c.execute(text(f"INSERT IGNORE INTO {dirs} (id, parent_id, name, depth, anc) VALUES (:r, NULL, '', 0, :r)"),
               {"r": root})
     level = 0
@@ -167,12 +198,25 @@ def compute(c: Connection, now: int, depth: int, fs_path: str, work_mem: int = 2
 
     # 3. one ordered pass over the files
     cover = covering_index(c)
+    once = ""
     if cover:
         names = f"NAMES n FORCE INDEX (`{cover}`)"
+        # a file with several links: only its name with the smallest parent
+        # id (pkn, the primary key, is in every secondary index: the check
+        # reads the index only, and only for files with nlink > 1)
+        once = (f" AND (e.nlink <= 1 OR n.pkn = (SELECT n2.pkn FROM NAMES n2 FORCE INDEX (`{cover}`) "
+                f"JOIN {dirs} k ON k.id = n2.parent_id WHERE n2.id = e.id ORDER BY n2.parent_id, n2.pkn LIMIT 1))")
     else:
+        # one row per file: its smallest parent id (hard links have more)
         c.execute(text(f"DROP {kind} IF EXISTS {byid}"))
         c.execute(text(f"CREATE {kind} {byid} (id VARBINARY(64) PRIMARY KEY, parent_id VARBINARY(64)) "
-                       "ENGINE=InnoDB SELECT id, parent_id FROM NAMES WHERE id IS NOT NULL ORDER BY id"))
+                       "ENGINE=InnoDB IGNORE SELECT n.id, n.parent_id FROM NAMES n "
+                       f"LEFT JOIN {dirs} k ON k.id = n.parent_id WHERE n.id IS NOT NULL "
+                       "ORDER BY n.id, k.id IS NULL, n.parent_id"))
+        extra = _skipped(c)
+        if extra:
+            log.info("rollup: %d extra names (hard links); each file counted once, "
+                     "under its smallest parent id", extra)
         if shared:
             c.commit()
         names = f"{byid} n"
@@ -182,7 +226,8 @@ def compute(c: Connection, now: int, depth: int, fs_path: str, work_mem: int = 2
         "MIN(e.last_access), COALESCE(SUM(IF(e.last_access < :c1, e.size, 0)), 0), "
         "COALESCE(SUM(IF(e.last_access < :c3, e.size, 0)), 0) "
         f"FROM ENTRIES e JOIN {names} ON n.id = e.id JOIN {dirs} d ON d.id = n.parent_id "
-        "WHERE e.type = 'file' AND {range} GROUP BY d.anc, e.uid")
+        "WHERE e.type = 'file' AND {range}" + once.replace("{", "{{").replace("}", "}}")
+        + " GROUP BY d.anc, e.uid")
     try:
         if shared:
             rows = _parallel_file_pass(source, workers, setup, file_pass, params)

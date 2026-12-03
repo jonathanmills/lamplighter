@@ -70,6 +70,18 @@
   before the daemon would log anything. A site that logs elsewhere must
   adjust the snippet's paths.
 
+- **Web UI: the collector no longer stops on a filesystem with hard
+  links** (GitHub issue #1). `NAMES` has one row per name, and the
+  directory rollup assumed one per entry: a single hard-linked file made
+  every nightly run fail, leaving no Overview, age histogram, usage
+  snapshot or directory totals. A hard-linked file is now counted once,
+  under the smallest parent id among its names whose parent is a known
+  directory, so the totals match `du` and the engine's tools on the whole
+  filesystem (documented in `webui/packaging/README.md`). This also
+  fixes a quieter error: with a replica's covering index on `NAMES`, a
+  hard-linked file was counted once per link. Stale `NAMES` rows follow
+  the same rule and are logged instead of stopping the run.
+
 ## 1.1.0 (2026-12-02)
 
 ### A Blue theme for the web UI
