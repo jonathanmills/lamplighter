@@ -318,6 +318,13 @@ impl Du<'_> {
                 if rc != 0 {
                     return rc;
                 }
+                // The bulk sum counted the whole filesystem: in sum mode
+                // the root must not also be walked by the final scrub,
+                // which would add everything below its own entries
+                // again. (Robinhood's rbh-du and Lamplighter's C lux-du
+                // up to 1.1.0 did, nearly doubling `-s` of the root.)
+                ids.pop();
+                names.pop();
                 continue;
             }
             let mut a = AttrSet { mask: AttrMask::std(DISP_MASK).or(&self.query_mask), ..AttrSet::default() };

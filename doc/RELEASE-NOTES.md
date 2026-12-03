@@ -11,6 +11,16 @@
   not to `lamplighter-engine`, which is new in 1.1.0. Configure now
   passes them to that crate too. POSIX builds were not affected. Found
   on the first build on a real Lustre 2.17 host (Rocky 9.7, x86-64).
+- **`lux-du -s` of the filesystem's root nearly doubled its figures.**
+  With the root among its arguments, sum mode counted the whole
+  filesystem (one bulk query), then walked the root again and added
+  everything below its own entries a second time: on a real filesystem,
+  7,313 entries for 3,661. Sizes (`-b`), disk usage, counts (`-c`), the
+  details (`-s -d`), type, user and group filters were all affected;
+  sums of subdirectories, `-d` and the default mode were not. The bug
+  came from Robinhood's `rbh-du`, which the C and Rust `lux-du` both
+  reproduced. Sum mode is now the total of the per-argument figures, as
+  documented. Found on a real Lustre 2.17 filesystem.
 
 ## 1.1.0 (2026-12-02)
 

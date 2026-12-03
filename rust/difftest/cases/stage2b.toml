@@ -222,13 +222,42 @@ argv0 = "lux-du"
 stderr = true
 sql = true
 
+# Sum mode is the total of the per-argument figures (Robinhood's rbh-du).
+# With the filesystem's root among the arguments, the C lux-du (and
+# rbh-du) counted everything below the root's own entries twice: its bulk
+# sum, then the final walk of the arguments, which still included the
+# root. Lamplighter 1.1.1 fixed it, so these cases are not compared with
+# the C -s: the reference is the total of C's per-argument figures, or
+# the tree itself (du, find), or the Rust -d.
 [[case]]
 name = "lux-du: sum including the root"
-reference = ["{ref}/src/robinhood/lux-du", "-f", "{here}/difftest.conf", "-s", "/data", "/data/home"]
-candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "/data", "/data/home"]
-argv0 = "lux-du"
+reference = ["sh", "-c", "{ref}/src/robinhood/lux-du -f {here}/difftest.conf -b /data /data/home | awk '{{s += $1}} END {{print s \"\\ttotal\"}}'"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "-b", "/data", "/data/home"]
 stderr = true
-sql = true
+
+[[case]]
+name = "lux-du: sum of the root is the tree's size (du -sb)"
+reference = ["sh", "-c", "du -sb /data | awk '{{print $1 \"\\ttotal\"}}'"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "-b", "/data"]
+stderr = true
+
+[[case]]
+name = "lux-du: count sum of the root is the tree's entry count (find)"
+reference = ["sh", "-c", "printf '%s\\ttotal\\n' $(find /data | wc -l)"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "-c", "/data/"]
+stderr = true
+
+[[case]]
+name = "lux-du: sum of the root is the total of its details (-d)"
+reference = ["sh", "-c", "{rust}/lux-du -f {here}/difftest.conf -d /data | awk -F 'size:' 'NF > 1 {{split($2, a, \",\"); s += a[1]}} END {{print s \"\\ttotal\"}}'"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "-b", "/data"]
+stderr = true
+
+[[case]]
+name = "lux-du: sum of the root with a type filter"
+reference = ["sh", "-c", "{ref}/src/robinhood/lux-du -f {here}/difftest.conf -b -t d /data | awk '{{print $1 \"\\ttotal\"}}'"]
+candidate = ["{rust}/lux-du", "-f", "{here}/difftest.conf", "-s", "-b", "-t", "d", "/data"]
+stderr = true
 
 [[case]]
 name = "lux-du: unknown option"
