@@ -160,8 +160,23 @@ int ListMgr_Update(lmgr_t *p_mgr, const entry_id_t *p_id,
  * An entry's identifier changed (on Lustre, `lfs migrate -m` gives an entry a
  * new FID): move its rows from old_id to new_id in every table, and its
  * children's names (NAMES.parent_id, and their key, which hashes it) with
- * them. Rows already stored under the new identifier are kept, and the old
- * ones that would duplicate them are dropped.
+ * them.
+ *
+ * What the database knew about the entry is kept: if the new identifier
+ * already has rows (a record about the new FID, from the MDT the entry moved
+ * to, processed before this one), they are dropped in favour of the old ones,
+ * which hold its policy status, fileclass, creation time... (the caller then
+ * refreshes the attributes from the filesystem). Without old rows, the new
+ * ones stay.
+ *
+ * Where the UPDATE IGNOREs can skip a row:
+ * - the entry's own rows: only without old ENTRIES row, when the new rows
+ *   stay (the leftover old ones are dropped);
+ * - its names: never (their key does not change);
+ * - its children's names: when the child already has a row under the new
+ *   parent with that name, written by its own update since the migration
+ *   (the new parent FID did not exist before): that row is kept and the old
+ *   one dropped.
  */
 int ListMgr_ChangeId(lmgr_t *p_mgr, const entry_id_t *old_id,
                      const entry_id_t *new_id)
@@ -191,6 +206,21 @@ int ListMgr_ChangeId(lmgr_t *p_mgr, const entry_id_t *old_id,
         goto retry;
     else if (rc)
         goto out;
+
+    /* the old rows win, if there are some: drop the new ones (ENTRIES last,
+     * as the others are dropped by a join with its old row) */
+    for (i = sizeof(tables) / sizeof(tables[0]); i-- > 0;) {
+        if (!strcmp(tables[i], DNAMES_TABLE))
+            continue;
+        g_string_printf(req, "DELETE N FROM %s N JOIN " MAIN_TABLE " O ON "
+                        "O.id=" DPK " WHERE N.id=" DPK, tables[i], oldpk,
+                        newpk);
+        rc = db_exec_sql(&p_mgr->conn, req->str, NULL);
+        if (lmgr_delayed_retry(p_mgr, rc))
+            goto retry;
+        else if (rc)
+            goto rollback;
+    }
 
     for (i = 0; i < sizeof(tables) / sizeof(tables[0]); i++) {
         g_string_printf(req, "UPDATE IGNORE %s SET id=" DPK " WHERE id=" DPK,
