@@ -1,0 +1,224 @@
+#!/usr/bin/env python3.12
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+"""The C daemon's changelog processing on a stand-in Lustre (c/fakelustre.c):
+a tree is scanned, changed as Lustre would change it (new FIDs), the
+changelog records Lustre writes for that are replayed (--readlog --once),
+and the database must then match the tree exactly, before and after a
+rescan (--scan --once):
+  - NAMES has one row per name: the entry's FID, its parent's FID, the name;
+  - ENTRIES has exactly the tree's FIDs (an old FID left behind fails);
+  - every name resolves to its path, through its parents, to the root;
+  - what only the database knew about an entry survives the change (a
+    creation_time set in the database before it: the entry was moved, not
+    dropped and made again from the filesystem).
+
+The cases are migrations to another MDT (`lfs migrate -m`), with the
+records Lustre 2.17 writes: an entry gets a new FID, and its MIGRT record
+has the new FID in t=, the old one in s=, and, for an entry inside the
+migrated directory, the directory's OLD FID in p= and the new one in sp=
+(observed on a real DNE filesystem). Robinhood's reader took p= as the new
+parent, leaving names under a directory that no longer exists (1.1.0).
+
+Usage: chglogtest.py --engine DIR [--only NAME]
+  DIR: a C build with Lustre and changelogs (src/robinhood/lamplighter),
+  e.g. build_current_lustre.sh's /build/current-lustre
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TOP = Path("/build/chglogtest")
+FS = TOP / "fs"
+DB = "robinhood_chglogtest"
+FAKE = "/build/difftest-c-lustre/fakelustre.so"
+FAKE_SEQ = 0x200000400
+KNOWN = 1000000000     # 2001-09-09: a creation_time only the database has
+
+# Each case: the tree, then the migration: entries that get a new FID
+# (path -> FID), and the changelog records, one per line:
+#   <MDT> <index> <type> <flags> t=... p=... <name> [s=... sp=... <sname>]
+# {path} is the FID a path had before (its inode FID), {+path} after.
+CASES = [
+    {
+        "name": "migrated directory with a file (directory's record first)",
+        "tree": ["t/m0/", "t/m0/y"],
+        "new": {"t/m0": "[0x240006990:0x16:0x0]", "t/m0/y": "[0x240006990:0x17:0x0]"},
+        "records": [
+            "MDT0000 1 MIGRT 0x0 t={+t/m0} p={t} m0 s={t/m0} sp={t} m0",
+            "MDT0000 2 MIGRT 0x0 t={+t/m0/y} p={t/m0} y s={t/m0/y} sp={+t/m0} y",
+        ],
+    },
+    {
+        "name": "migrated directory with a file (file's record first)",
+        "tree": ["t/m0/", "t/m0/y"],
+        "new": {"t/m0": "[0x240006990:0x16:0x0]", "t/m0/y": "[0x240006990:0x17:0x0]"},
+        "records": [
+            "MDT0000 1 MIGRT 0x0 t={+t/m0/y} p={t/m0} y s={t/m0/y} sp={+t/m0} y",
+            "MDT0000 2 MIGRT 0x0 t={+t/m0} p={t} m0 s={t/m0} sp={t} m0",
+        ],
+    },
+    {
+        "name": "migrated directory with files on two MDTs",
+        "tree": ["t/m2/", "t/m2/x", "t/m2/z"],
+        "new": {"t/m2": "[0x240006990:0x20:0x0]", "t/m2/x": "[0x240006990:0x21:0x0]",
+                "t/m2/z": "[0x240006990:0x22:0x0]"},
+        "records": [
+            "MDT0001 1 MIGRT 0x0 t={+t/m2} p={t} m2 s={t/m2} sp={t} m2",
+            "MDT0000 1 MIGRT 0x0 t={+t/m2/x} p={t/m2} x s={t/m2/x} sp={+t/m2} x",
+            "MDT0000 2 MIGRT 0x0 t={+t/m2/z} p={t/m2} z s={t/m2/z} sp={+t/m2} z",
+        ],
+    },
+    {
+        "name": "migrated directory whose file keeps its FID",
+        "tree": ["t/m1/", "t/m1/f"],
+        "new": {"t/m1": "[0x240006990:0x18:0x0]"},
+        "records": ["MDT0000 1 MIGRT 0x0 t={+t/m1} p={t} m1 s={t/m1} sp={t} m1"],
+    },
+    {
+        "name": "migrated file",
+        "tree": ["t/d/", "t/d/g"],
+        "new": {"t/d/g": "[0x240006990:0x19:0x0]"},
+        "records": ["MDT0000 1 MIGRT 0x0 t={+t/d/g} p={t/d} g s={t/d/g} sp={t/d} g"],
+    },
+]
+
+CONF = """General {{ fs_path = {fs}; fs_type = lustre; check_mounted = no; }}
+Log {{ debug_level = EVENT; log_file = stderr; report_file = stderr; alert_file = stderr; }}
+ListManager {{ MySQL {{ server = mariadb; db = {db}; user = robinhood;
+    password_file = /devenv/engine/db.password; engine = InnoDB; }} }}
+ChangeLog {{
+    MDT {{ mdt_name = "MDT0000"; reader_id = "cl1"; }}
+    MDT {{ mdt_name = "MDT0001"; reader_id = "cl1"; }}
+}}
+"""
+
+
+def sql(query: str, db: str | None = DB) -> list[list[str]]:
+    cmd = ["mysql", "-h", "mariadb", "-u", "root", "-pdevroot", "-N", "-e", query] + ([db] if db else [])
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode:
+        raise SystemExit(f"sql: {query}: {p.stderr}")
+    return [line.split("\t") for line in p.stdout.splitlines()]
+
+
+def fid_str(seq: int, oid: int) -> str:
+    return f"0x{seq:x}:0x{oid:x}:0x0"
+
+
+def tree_fids(new: dict[str, str]) -> dict[str, str]:
+    """path below the mount -> FID, as the stand-in gives them"""
+    fids = {"": fid_str(FAKE_SEQ, os.lstat(FS).st_ino)}
+    for root, dirs, files in os.walk(FS):
+        for n in dirs + files:
+            p = os.path.join(root, n)
+            rel = os.path.relpath(p, FS)
+            fids[rel] = new[rel].strip("[]") if rel in new else fid_str(FAKE_SEQ, os.lstat(p).st_ino)
+    return fids
+
+
+def run(engine: str, args: list[str], env: dict[str, str]) -> str:
+    p = subprocess.run([f"{engine}/src/robinhood/lamplighter", "-f", str(TOP / "conf")] + args,
+                       capture_output=True, text=True, errors="replace", cwd="/tmp", env=env, timeout=300)
+    if p.returncode:
+        raise SystemExit(f"lamplighter {' '.join(args)} exited with {p.returncode}:\n{p.stderr[-2000:]}")
+    return p.stderr
+
+
+def check(fids: dict[str, str], created: dict[str, str]) -> list[str]:
+    """differences between the database and the tree"""
+    bad = []
+    root = sql("SELECT value FROM VARS WHERE varname='RootId'")[0][0]
+    want = sorted((fids[rel], fids[os.path.dirname(rel)], os.path.basename(rel)) for rel in fids if rel)
+    have = sorted(tuple(r) for r in sql("SELECT id, parent_id, name FROM NAMES"))
+    if have != want:
+        bad.append("NAMES differs from the tree:")
+        bad += [f"    - {r}" for r in want if r not in have] + [f"    + {r}" for r in have if r not in want]
+        dup = {r[0] for r in have if sum(1 for s in have if s[0] == r[0]) > 1}
+        bad += [f"    (several names for {d})" for d in sorted(dup)]
+    ids = sorted(r[0] for r in sql("SELECT id FROM ENTRIES"))
+    if ids != sorted(f for rel, f in fids.items() if rel):
+        bad.append(f"ENTRIES ids {ids} are not the tree's {sorted(f for rel, f in fids.items() if rel)}")
+    # every name resolves to its path, through its parents, to the root
+    parent = {r[0]: (r[1], r[2]) for r in have}
+    for rel, f in fids.items():
+        if not rel:
+            continue
+        parts, cur = [], f
+        while cur != root and cur in parent and len(parts) < 64:
+            cur, name = parent[cur]
+            parts.insert(0, name)
+        if cur != root or "/".join(parts) != rel:
+            bad.append(f"{rel} ({f}) resolves to {'/'.join(parts)!r} ending at {cur}, not the root")
+    # what was known before (creation_time), by path
+    now = {r[0]: r[1] for r in sql("SELECT id, creation_time FROM ENTRIES")}
+    for rel, t in created.items():
+        if now.get(fids.get(rel)) != t:
+            bad.append(f"{rel}: creation_time {now.get(fids.get(rel))}, was {t}")
+    return bad
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--engine", required=True)
+    ap.add_argument("--only")
+    a = ap.parse_args()
+    failed, total = [], 0
+    for case in CASES:
+        if a.only and a.only not in case["name"]:
+            continue
+        shutil.rmtree(TOP, ignore_errors=True)
+        FS.mkdir(parents=True)
+        for p in case["tree"]:
+            if p.endswith("/"):
+                (FS / p).mkdir(parents=True)
+            else:
+                (FS / p).write_text(p + "\n")
+        (TOP / "conf").write_text(CONF.format(fs=FS, db=DB))
+        (TOP / "fidmap").write_text("")
+        (TOP / "changelog").write_text("")
+        sql(f"DROP DATABASE IF EXISTS {DB}; CREATE DATABASE {DB}; "
+            f"GRANT ALL PRIVILEGES ON {DB}.* TO 'robinhood'@'%';", db=None)
+        env = dict(os.environ, LD_PRELOAD=FAKE, LL_FAKE_LUSTRE=f"{FS}:testfs", LL_FAKE_FIDMAP=str(TOP / "fidmap"),
+                   LL_FAKE_CHANGELOG=str(TOP / "changelog"), LD_LIBRARY_PATH=f"{a.engine}/src/modules/.libs")
+        run(a.engine, ["--scan", "--once", "--alter-db"], env)
+        before = tree_fids({})
+        # something only the database knows (a scan would not set it)
+        sql(f"UPDATE ENTRIES SET creation_time={KNOWN}")
+        created = {rel: str(KNOWN) for rel in before if rel}
+        # the migration: new FIDs, and the records Lustre writes for it
+        (TOP / "fidmap").write_text("".join(f"{rel} {fid}\n" for rel, fid in case["new"].items()))
+        subst = {rel: f"[{f}]" for rel, f in before.items()}
+        subst.update({f"+{rel}": fid for rel, fid in case["new"].items()})
+        (TOP / "changelog").write_text("".join(r.format(**subst) + "\n" for r in case["records"]))
+        after = tree_fids(case["new"])
+        time.sleep(1.1)        # names older than a scan's start are its to clean
+        for step, args in (("--readlog", ["--readlog", "--once"]), ("then --scan", ["--scan", "--once"])):
+            total += 1
+            name = f"{case['name']} [{step}]"
+            log = run(a.engine, args, env)
+            bad = check(after, created)
+            if bad:
+                # the daemon's errors, if any, to tell why
+                bad += [f"log: {line}" for line in log.splitlines()
+                        if any(w in line for w in ("Error", "ERROR", "rror ", "eadlock", "CRIT"))][:20]
+            if bad:
+                failed.append(name)
+                print(f"  FAIL  {name}")
+                for line in bad:
+                    print(f"        {line}")
+            else:
+                print(f"  PASS  {name}")
+            time.sleep(1.1)
+    print(f"chglogtest: {total - len(failed)} of {total} steps correct")
+    return 1 if failed or not total else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

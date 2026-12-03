@@ -156,6 +156,91 @@ int ListMgr_Update(lmgr_t *p_mgr, const entry_id_t *p_id,
 
 /** XXX ListMgr_MassUpdate() is not used => dropped in v3.0 */
 
+/**
+ * An entry's identifier changed (on Lustre, `lfs migrate -m` gives an entry a
+ * new FID): move its rows from old_id to new_id in every table, and its
+ * children's names (NAMES.parent_id, and their key, which hashes it) with
+ * them. Rows already stored under the new identifier are kept, and the old
+ * ones that would duplicate them are dropped.
+ */
+int ListMgr_ChangeId(lmgr_t *p_mgr, const entry_id_t *old_id,
+                     const entry_id_t *new_id)
+{
+    static const char *const tables[] = { MAIN_TABLE, ANNEX_TABLE,
+        DNAMES_TABLE,
+#ifdef _LUSTRE
+        STRIPE_INFO_TABLE, STRIPE_ITEMS_TABLE,
+#endif
+    };
+    GString *req;
+    DEF_PK(oldpk);
+    DEF_PK(newpk);
+    unsigned int i;
+    int rc;
+
+    if (entry_id_equal(old_id, new_id))
+        return DB_SUCCESS;
+
+    entry_id2pk(old_id, PTR_PK(oldpk));
+    entry_id2pk(new_id, PTR_PK(newpk));
+    req = g_string_new(NULL);
+
+ retry:
+    rc = lmgr_begin(p_mgr);
+    if (lmgr_delayed_retry(p_mgr, rc))
+        goto retry;
+    else if (rc)
+        goto out;
+
+    for (i = 0; i < sizeof(tables) / sizeof(tables[0]); i++) {
+        g_string_printf(req, "UPDATE IGNORE %s SET id=" DPK " WHERE id=" DPK,
+                        tables[i], newpk, oldpk);
+        rc = db_exec_sql(&p_mgr->conn, req->str, NULL);
+        if (lmgr_delayed_retry(p_mgr, rc))
+            goto retry;
+        else if (rc)
+            goto rollback;
+
+        g_string_printf(req, "DELETE FROM %s WHERE id=" DPK, tables[i], oldpk);
+        rc = db_exec_sql(&p_mgr->conn, req->str, NULL);
+        if (lmgr_delayed_retry(p_mgr, rc))
+            goto retry;
+        else if (rc)
+            goto rollback;
+    }
+
+    /* the names of its children (MySQL assigns from left to right: the
+     * key is computed from the new parent id) */
+    g_string_printf(req, "UPDATE IGNORE " DNAMES_TABLE " SET parent_id=" DPK
+                    ",pkn=" HNAME_DEF " WHERE parent_id=" DPK, newpk, oldpk);
+    rc = db_exec_sql(&p_mgr->conn, req->str, NULL);
+    if (lmgr_delayed_retry(p_mgr, rc))
+        goto retry;
+    else if (rc)
+        goto rollback;
+
+    g_string_printf(req, "DELETE FROM " DNAMES_TABLE " WHERE parent_id=" DPK,
+                    oldpk);
+    rc = db_exec_sql(&p_mgr->conn, req->str, NULL);
+    if (lmgr_delayed_retry(p_mgr, rc))
+        goto retry;
+    else if (rc)
+        goto rollback;
+
+    rc = lmgr_commit(p_mgr);
+    if (lmgr_delayed_retry(p_mgr, rc))
+        goto retry;
+    if (rc == DB_SUCCESS)
+        p_mgr->nbop[OPIDX_UPDATE]++;
+    goto out;
+
+ rollback:
+    lmgr_rollback(p_mgr);
+ out:
+    g_string_free(req, TRUE);
+    return rc;
+}
+
 int ListMgr_Replace(lmgr_t *p_mgr, entry_id_t *old_id, attr_set_t *old_attrs,
                     entry_id_t *new_id, attr_set_t *new_attrs,
                     bool src_is_last, bool update_target_if_exists)
