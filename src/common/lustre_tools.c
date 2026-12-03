@@ -706,6 +706,67 @@ int Lustre_GetNameParent(const char *path, int linkno,
     name[len] = '\0';
     return 0;
 }
+
+static guint fid_hash(gconstpointer key)
+{
+    const entry_id_t *fid = key;
+
+    return (guint)(fid->f_seq ^ (fid->f_seq >> 32)) ^ fid->f_oid ^ fid->f_ver;
+}
+
+static gboolean fid_equal(gconstpointer a, gconstpointer b)
+{
+    return entry_id_equal((const entry_id_t *)a, (const entry_id_t *)b);
+}
+
+/* (bounded: a directory's FIDs only change with a migration, which gives
+ * it new ones, so the cache is emptied only to bound its size) */
+#define MASTER_FID_CACHE_MAX 65536
+
+/**
+ * The master FID of a directory, from the FID of one of its stripe objects
+ * (or its own FID, which is returned as is). In a striped directory (DNE:
+ * `lfs mkdir -c`, or one migrated by `lfs migrate -m`), an entry's link EA
+ * names the stripe object that holds it as its parent, whereas the
+ * namespace, the changelog records and the database know the directory by
+ * its master FID. A stripe FID resolves to the directory's path, and that
+ * path to the master FID. Answers are cached, so each directory costs one
+ * fid2path and one path2fid.
+ */
+int Lustre_GetMasterFid(const entry_id_t *fid, entry_id_t *master)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static GHashTable *cache;
+    char path[RBH_PATH_MAX];
+    entry_id_t *found, *key, *val;
+    int rc;
+
+    pthread_mutex_lock(&lock);
+    if (cache == NULL)
+        cache = g_hash_table_new_full(fid_hash, fid_equal, g_free, g_free);
+    found = g_hash_table_lookup(cache, fid);
+    if (found)
+        *master = *found;
+    pthread_mutex_unlock(&lock);
+    if (found)
+        return 0;
+
+    rc = Lustre_GetFullPath(fid, path, sizeof(path));
+    if (rc)
+        return rc;
+    rc = Lustre_GetFidFromPath(path, master);
+    if (rc)
+        return rc;
+
+    key = g_memdup2(fid, sizeof(*fid));
+    val = g_memdup2(master, sizeof(*master));
+    pthread_mutex_lock(&lock);
+    if (g_hash_table_size(cache) >= MASTER_FID_CACHE_MAX)
+        g_hash_table_remove_all(cache);
+    g_hash_table_replace(cache, key, val);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
 #endif
 
 /** Retrieve OST usage info ('ost df')

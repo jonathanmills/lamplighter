@@ -19,6 +19,12 @@ has the new FID in t=, the old one in s=, and, for an entry inside the
 migrated directory, the directory's OLD FID in p= and the new one in sp=
 (observed on a real DNE filesystem). Robinhood's reader took p= as the new
 parent, leaving names under a directory that no longer exists (1.1.0).
+A migrated directory becomes a striped directory with one stripe, as on
+Lustre: its entries' link EA names the stripe object as their parent, not
+the directory's master FID, which is the one the database must keep (a
+name under the stripe FID is an alias: 1.1.1's first MIGRT fix wrote one).
+A control case creates a striped directory (`lfs mkdir -c 2`) through
+MKDIR and CREAT records, whose p= is the master FID.
 
 Usage: chglogtest.py --engine DIR [--only NAME]
   DIR: a C build with Lustre and changelogs (src/robinhood/lamplighter),
@@ -41,15 +47,18 @@ FAKE = "/build/difftest-c-lustre/fakelustre.so"
 FAKE_SEQ = 0x200000400
 KNOWN = 1000000000     # 2001-09-09: a creation_time only the database has
 
-# Each case: the tree, then the migration: entries that get a new FID
-# (path -> FID), and the changelog records, one per line:
+# Each case: the tree, entries made after the first scan ("later"), then
+# the change: entries that get a new FID (path -> "<FID> [stripe=<FID>...]",
+# "-" for the same FID: a directory striped from the start), and the
+# changelog records, one per line:
 #   <MDT> <index> <type> <flags> t=... p=... <name> [s=... sp=... <sname>]
 # {path} is the FID a path had before (its inode FID), {+path} after.
 CASES = [
     {
         "name": "migrated directory with a file (directory's record first)",
         "tree": ["t/m0/", "t/m0/y"],
-        "new": {"t/m0": "[0x240006990:0x16:0x0]", "t/m0/y": "[0x240006990:0x17:0x0]"},
+        "new": {"t/m0": "[0x240006990:0x16:0x0] stripe=[0x240006991:0x4:0x0]",
+                "t/m0/y": "[0x240006990:0x17:0x0]"},
         "records": [
             "MDT0000 1 MIGRT 0x0 t={+t/m0} p={t} m0 s={t/m0} sp={t} m0",
             "MDT0000 2 MIGRT 0x0 t={+t/m0/y} p={t/m0} y s={t/m0/y} sp={+t/m0} y",
@@ -58,7 +67,8 @@ CASES = [
     {
         "name": "migrated directory with a file (file's record first)",
         "tree": ["t/m0/", "t/m0/y"],
-        "new": {"t/m0": "[0x240006990:0x16:0x0]", "t/m0/y": "[0x240006990:0x17:0x0]"},
+        "new": {"t/m0": "[0x240006990:0x16:0x0] stripe=[0x240006991:0x4:0x0]",
+                "t/m0/y": "[0x240006990:0x17:0x0]"},
         "records": [
             "MDT0000 1 MIGRT 0x0 t={+t/m0/y} p={t/m0} y s={t/m0/y} sp={+t/m0} y",
             "MDT0000 2 MIGRT 0x0 t={+t/m0} p={t} m0 s={t/m0} sp={t} m0",
@@ -67,7 +77,7 @@ CASES = [
     {
         "name": "migrated directory with files on two MDTs",
         "tree": ["t/m2/", "t/m2/x", "t/m2/z"],
-        "new": {"t/m2": "[0x240006990:0x20:0x0]", "t/m2/x": "[0x240006990:0x21:0x0]",
+        "new": {"t/m2": "[0x240006990:0x20:0x0] stripe=[0x240006991:0x6:0x0]", "t/m2/x": "[0x240006990:0x21:0x0]",
                 "t/m2/z": "[0x240006990:0x22:0x0]"},
         "records": [
             "MDT0001 1 MIGRT 0x0 t={+t/m2} p={t} m2 s={t/m2} sp={t} m2",
@@ -78,8 +88,32 @@ CASES = [
     {
         "name": "migrated directory whose file keeps its FID",
         "tree": ["t/m1/", "t/m1/f"],
-        "new": {"t/m1": "[0x240006990:0x18:0x0]"},
+        "new": {"t/m1": "[0x240006990:0x18:0x0] stripe=[0x240006991:0x7:0x0]"},
         "records": ["MDT0000 1 MIGRT 0x0 t={+t/m1} p={t} m1 s={t/m1} sp={t} m1"],
+    },
+    {
+        "name": "migrated directory with a file and a subdirectory",
+        "tree": ["t/m2/", "t/m2/z", "t/m2/sub/", "t/m2/sub/w"],
+        "new": {"t/m2": "[0x2c0004280:0x10:0x0] stripe=[0x2c0004281:0x4:0x0]",
+                "t/m2/sub": "[0x2c0004280:0x11:0x0] stripe=[0x2c0004281:0x5:0x0]",
+                "t/m2/z": "[0x2c0004280:0x12:0x0]", "t/m2/sub/w": "[0x2c0004280:0x13:0x0]"},
+        "records": [
+            "MDT0003 1 MIGRT 0x0 t={+t/m2/z} p={t/m2} z s={t/m2/z} sp={+t/m2} z",
+            "MDT0003 2 MIGRT 0x0 t={+t/m2/sub/w} p={t/m2/sub} w s={t/m2/sub/w} sp={+t/m2/sub} w",
+            "MDT0003 3 MIGRT 0x0 t={+t/m2/sub} p={t/m2} sub s={t/m2/sub} sp={+t/m2} sub",
+            "MDT0003 4 MIGRT 0x0 t={+t/m2} p={t} m2 s={t/m2} sp={t} m2",
+        ],
+    },
+    {
+        "name": "striped directory made after the scan (control)",
+        "tree": ["t5/"],
+        "later": ["t5/striped/", "t5/striped/a", "t5/striped/bb"],
+        "new": {"t5/striped": "- stripe=[0x200007160:0x3:0x0],[0x240006992:0x3:0x0]"},
+        "records": [
+            "MDT0000 1 MKDIR 0x0 t={t5/striped} p={t5} striped",
+            "MDT0000 2 CREAT 0x0 t={t5/striped/a} p={t5/striped} a",
+            "MDT0001 1 CREAT 0x0 t={t5/striped/bb} p={t5/striped} bb",
+        ],
     },
     {
         "name": "migrated file",
@@ -96,6 +130,8 @@ ListManager {{ MySQL {{ server = mariadb; db = {db}; user = robinhood;
 ChangeLog {{
     MDT {{ mdt_name = "MDT0000"; reader_id = "cl1"; }}
     MDT {{ mdt_name = "MDT0001"; reader_id = "cl1"; }}
+    MDT {{ mdt_name = "MDT0002"; reader_id = "cl1"; }}
+    MDT {{ mdt_name = "MDT0003"; reader_id = "cl1"; }}
 }}
 """
 
@@ -119,7 +155,8 @@ def tree_fids(new: dict[str, str]) -> dict[str, str]:
         for n in dirs + files:
             p = os.path.join(root, n)
             rel = os.path.relpath(p, FS)
-            fids[rel] = new[rel].strip("[]") if rel in new else fid_str(FAKE_SEQ, os.lstat(p).st_ino)
+            fid = new.get(rel, "-").split()[0]
+            fids[rel] = fid.strip("[]") if fid != "-" else fid_str(FAKE_SEQ, os.lstat(p).st_ino)
     return fids
 
 
@@ -175,11 +212,13 @@ def main() -> int:
             continue
         shutil.rmtree(TOP, ignore_errors=True)
         FS.mkdir(parents=True)
-        for p in case["tree"]:
-            if p.endswith("/"):
-                (FS / p).mkdir(parents=True)
-            else:
-                (FS / p).write_text(p + "\n")
+        def make(paths):
+            for p in paths:
+                if p.endswith("/"):
+                    (FS / p).mkdir(parents=True)
+                else:
+                    (FS / p).write_text(p + "\n")
+        make(case["tree"])
         (TOP / "conf").write_text(CONF.format(fs=FS, db=DB))
         (TOP / "fidmap").write_text("")
         (TOP / "changelog").write_text("")
@@ -188,14 +227,15 @@ def main() -> int:
         env = dict(os.environ, LD_PRELOAD=FAKE, LL_FAKE_LUSTRE=f"{FS}:testfs", LL_FAKE_FIDMAP=str(TOP / "fidmap"),
                    LL_FAKE_CHANGELOG=str(TOP / "changelog"), LD_LIBRARY_PATH=f"{a.engine}/src/modules/.libs")
         run(a.engine, ["--scan", "--once", "--alter-db"], env)
-        before = tree_fids({})
         # something only the database knows (a scan would not set it)
         sql(f"UPDATE ENTRIES SET creation_time={KNOWN}")
-        created = {rel: str(KNOWN) for rel in before if rel}
+        created = {rel: str(KNOWN) for rel in tree_fids({}) if rel}
+        make(case.get("later", []))
+        before = tree_fids({})
         # the migration: new FIDs, and the records Lustre writes for it
         (TOP / "fidmap").write_text("".join(f"{rel} {fid}\n" for rel, fid in case["new"].items()))
         subst = {rel: f"[{f}]" for rel, f in before.items()}
-        subst.update({f"+{rel}": fid for rel, fid in case["new"].items()})
+        subst.update({f"+{rel}": fid.split()[0] for rel, fid in case["new"].items()})
         (TOP / "changelog").write_text("".join(r.format(**subst) + "\n" for r in case["records"]))
         after = tree_fids(case["new"])
         time.sleep(1.1)        # names older than a scan's start are its to clean

@@ -282,6 +282,8 @@ int Lustre_GetFidFromPath(const char *fullpath, entry_id_t *p_id);
 int Lustre_GetFidByFd(int fd, entry_id_t *p_id);
 int Lustre_GetNameParent(const char *path, int linkno,
                          lustre_fid *pfid, char *name, int namelen);
+/** a directory's master FID, from one of its stripe objects' FIDs */
+int Lustre_GetMasterFid(const entry_id_t *fid, entry_id_t *master);
 
 #define FID_IS_ZERO(_pf) (((_pf)->f_seq == 0) && ((_pf)->f_oid == 0))
 
