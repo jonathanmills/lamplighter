@@ -41,6 +41,7 @@ class StoredPolicy:
     approved_revision: int | None = None
     approved_by: str | None = None
     approved_at: int | None = None
+    schema_staged: bool = False           # an operator staged its schema change (maintenance)
 
 
 class PolicyRepo(Protocol):
@@ -54,6 +55,7 @@ class PolicyRepo(Protocol):
     def confirm_identity(self, fs: str, db: str, user: str) -> int: ...
     def approve(self, policy_id: str, revision: int, user: str, rendered: str | None) -> StoredPolicy: ...
     def revisions(self, policy_id: str) -> list[tuple[int, str, str, dict | None]]: ...
+    def set_schema_staged(self, policy_id: str, staged: bool) -> None: ...
     def history(self, policy_id: str, limit: int = 50) -> list[dict]: ...
     def lock(self, timeout: int = 0) -> contextlib.AbstractContextManager[bool]: ...
 
@@ -63,14 +65,14 @@ def _enabled(doc: str) -> bool:
 
 
 _COLS = ("id, fs_name, db_name, doc, revision, enabled, UNIX_TIMESTAMP(modified_at), modified_by, "
-         "approved_doc, approved_revision, approved_by, UNIX_TIMESTAMP(approved_at)")
+         "approved_doc, approved_revision, approved_by, UNIX_TIMESTAMP(approved_at), schema_staged")
 
 
 def _row(r) -> StoredPolicy:
     return StoredPolicy(r[0], r[1], r[2], json.loads(r[3]), int(r[4]), bool(r[5]), int(r[6]), r[7],
                         json.loads(r[8]) if r[8] is not None else None,
                         int(r[9]) if r[9] is not None else None, r[10],
-                        int(r[11]) if r[11] is not None else None)
+                        int(r[11]) if r[11] is not None else None, bool(r[12]))
 
 
 class SqlPolicyRepo:
@@ -159,6 +161,11 @@ class SqlPolicyRepo:
                       {"u": user, "i": policy_id})
             self._history(c, policy_id, revision, "approve", user, row[2], row[0], None, rendered)
         return self.get(policy_id)
+
+    def set_schema_staged(self, policy_id, staged) -> None:
+        with self.engine.begin() as c:
+            c.execute(text("UPDATE policies SET schema_staged = :s, modified_at = modified_at WHERE id = :i"),
+                      {"s": 1 if staged else 0, "i": policy_id})
 
     def revisions(self, policy_id) -> list[tuple[int, str, str, dict | None]]:
         """(revision, action, by, document after) per change and approval,

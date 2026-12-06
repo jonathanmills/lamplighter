@@ -61,7 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.store_engine = make_engine(settings.store)       # lamplighter_webui (collector output, audit)
     migrate(app.state.store_engine)
     attach_store(app.state.store_engine)
-    app.state.policy_editor = make_editor(settings, app.state.store_engine)
+    app.state.policy_editor = make_editor(settings, app.state.store_engine, app.state.engine)
     if app.state.policy_editor is not None:
         start_reconcile(app.state.policy_editor)
     app.state.token_verifier = (TokenVerifier(settings.oidc, settings.monitoring)

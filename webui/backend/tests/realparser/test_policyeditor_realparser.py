@@ -111,7 +111,8 @@ def _group(rng, depth):
         if depth < 3 and rng.random() < 0.25:
             items.append(_group(rng, depth + 1))
         else:
-            a = rng.choice([a for a in ATTRIBUTES.values() if not a.lustre])
+            # what the report type offers (not Lustre-only, not a status manager's)
+            a = rng.choice([a for a in ATTRIBUTES.values() if not a.lustre and not a.status])
             items.append({"attr": a.name, "op": rng.choice(a.ops), "value": _value(rng, a.kind, a.name)})
     return {"match": rng.choice(["all", "any"]), "items": items}
 

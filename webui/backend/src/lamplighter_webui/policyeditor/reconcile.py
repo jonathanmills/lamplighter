@@ -32,15 +32,17 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass, field
+from typing import Callable
 
 from pydantic import ValidationError
 
 from .checker import CheckError, CheckResult, SyntaxChecker
 from .managed import ManagedDir, UnsafePath, policy_file
-from .render import INDEX_NAME, canonical_json, embedded_doc, render, render_index
+from .render import INDEX_NAME, canonical_json, embedded_doc, render, render_definition, render_index
 from .schema import PolicyDoc
 from .state import Conflict, PolicyRepo
 
@@ -77,6 +79,7 @@ class Report:
     restart_required: bool = False
     pruned: list[str] = field(default_factory=list)    # history copies past retention (pruned, or would be)
     pending: dict[str, int | None] = field(default_factory=dict)   # awaiting approval -> approved revision in force
+    schema: dict[str, str] = field(default_factory=dict)           # schema-changing policies -> ready|staged|pending
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -110,7 +113,8 @@ class Editor:
 
     def __init__(self, repo: PolicyRepo, managed: ManagedDir, checker: SyntaxChecker,
                  identity: Identity, write_enabled: bool = False,
-                 history_keep_days: int = 90, history_keep_min: int = 5):
+                 history_keep_days: int = 90, history_keep_min: int = 5,
+                 schema_probe: Callable[[], set[str]] | None = None):
         self.repo = repo
         self.managed = managed
         self.checker = checker
@@ -118,18 +122,72 @@ class Editor:
         self.write_enabled = write_enabled
         self.history_keep_days = history_keep_days
         self.history_keep_min = history_keep_min
+        # ENTRIES' column names in Robinhood's database (read only): which
+        # schema-changing policies (checksum, archive) have their columns
+        self.schema_probe = schema_probe or (lambda: set())
         self.last_report: Report | None = None
         self._mutex = threading.Lock()       # within this process; the DB lock covers instances
 
     # --- validation -------------------------------------------------------
 
     @staticmethod
-    def files_for(docs: list[PolicyDoc]) -> dict[str, str]:
-        """The full managed directory for these documents (enabled ones only)."""
-        enabled = sorted((d for d in docs if d.enabled), key=lambda d: d.id)
-        files = {policy_file(d.id): render(d).text for d in enabled}
-        files[INDEX_NAME] = render_index([d.id for d in enabled])
+    def files_for(docs: list[PolicyDoc], definition_only: set[str] = frozenset()) -> dict[str, str]:
+        """The full managed directory for these documents: enabled ones in
+        full, and those in ``definition_only`` (disabled policies whose type
+        changes the schema) as their definition alone."""
+        kept = sorted((d for d in docs if d.enabled or d.id in definition_only), key=lambda d: d.id)
+        files = {policy_file(d.id): (render(d) if d.enabled and d.id not in definition_only
+                                     else render_definition(d)).text for d in kept}
+        files[INDEX_NAME] = render_index([d.id for d in kept])
         return files
+
+    # --- schema-changing types (checksum, archive) --------------------------
+
+    @staticmethod
+    def schema_ready(doc: PolicyDoc, columns: set[str]) -> bool:
+        """Robinhood's ENTRIES has every column this policy's status manager adds."""
+        t = doc.policy_type
+        return t.changes_schema and all(f"{doc.id}_{c}".lower() in columns for c in t.schema_columns)
+
+    def schema_state(self, doc: PolicyDoc, staged: bool, columns: set[str]) -> str | None:
+        """None (no schema change), "ready", "staged" or "pending"."""
+        if not doc.policy_type.changes_schema:
+            return None
+        if self.schema_ready(doc, columns):
+            return "ready"
+        return "staged" if staged else "pending"
+
+    def _disk_plan(self, docs: list[PolicyDoc], rows: dict, columns: set[str]
+                   ) -> tuple[list[PolicyDoc], set[str], dict[str, str]]:
+        """Which documents go on disk, which as their definition only, and the
+        schema state of each schema-changing one.
+
+        A policy whose columns do not exist yet is written only once an
+        operator has staged the change: the daemon would not start with it
+        until "lamplighter --alter-db" has run. A disabled one whose columns
+        exist keeps its definition, so the schema (and the daemon) stay as
+        they are."""
+        out, definition_only, states = [], set(), {}
+        for d in docs:
+            row = rows.get(d.id)
+            state = self.schema_state(d, bool(row and row.schema_staged), columns)
+            if state is None:
+                out.append(d)
+                continue
+            states[d.id] = state
+            if state == "pending":
+                continue
+            out.append(d)
+            if not d.enabled:
+                definition_only.add(d.id)
+        return out, definition_only, states
+
+    def _columns(self) -> set[str] | None:
+        try:
+            return {c.lower() for c in self.schema_probe()}
+        except Exception as e:      # noqa: BLE001 - reported by the caller
+            log.error("cannot read the columns of Robinhood's ENTRIES: %s", e)
+            return None
 
     def _valid_set(self, docs: list[PolicyDoc]) -> tuple[list[PolicyDoc], dict[str, list[str]], CheckResult]:
         """Split documents into those the core accepts together and the rest.
@@ -229,7 +287,7 @@ class Editor:
 
     # --- changes from the API ---------------------------------------------
 
-    def save(self, doc: PolicyDoc, revision: int | None, user: str) -> dict:
+    def save(self, doc: PolicyDoc, revision: int | None, user: str, confirm_schema_change: bool = False) -> dict:
         """Create (revision None) or update a policy. Tier 2 must pass first.
 
         Order: validate, write the row (one transaction), render the file,
@@ -258,13 +316,15 @@ class Editor:
                 # not keep deleting files as the approved purge meanwhile).
                 if old is None:
                     raise Conflict(f"policy {doc.id} was deleted by someone else")
+                self._guard_schema_drop(old, doc, confirm_schema_change)
                 type_changed = old.doc.get("type") != doc.type
                 row = self.repo.update(doc.id, revision, payload, user, text_before,
                                        preview["text"] if doc.enabled else None,
                                        clear_approval=old.approved_revision is not None
                                        and (not _needs_approval(doc) or type_changed))
             self._forget_problems(doc.id)
-            files = self._sync_files(changed={doc.id})
+            drop = {doc.id} if confirm_schema_change else set()
+            files = self._sync_files(changed={doc.id}, schema_drop=drop)
             return {"saved": True, "revision": row.revision, **preview, "files": files,
                     "pending_approval": _needs_approval(doc), "approved_revision": row.approved_revision}
 
@@ -299,11 +359,12 @@ class Editor:
             self._forget_problems(policy_id)
             return {"approved": True, "revision": revision, "files": self._sync_files(changed={policy_id})}
 
-    def delete(self, policy_id: str, revision: int, user: str) -> dict:
+    def delete(self, policy_id: str, revision: int, user: str, confirm_schema_change: bool = False) -> dict:
         with self._change_lock():
             old = self.repo.get(policy_id)
             if old is None:
                 raise Conflict(f"no policy {policy_id}")
+            self._guard_schema_drop(old, None, confirm_schema_change)
             text_before = render(parse_doc(old.doc)).text if _parses(old.doc) else None
             self.repo.delete(policy_id, revision, user, text_before)
             self._forget_problems(policy_id)
@@ -345,6 +406,44 @@ class Editor:
         log.info("policy editor: created an empty %s", self.managed.root / INDEX_NAME)
         return True
 
+    def _guard_schema_drop(self, old, new: PolicyDoc | None, confirmed: bool) -> None:
+        """Deleting a policy whose columns exist, or changing its type, takes
+        columns away: the daemon will not start until --alter-db drops them.
+        Refused unless the caller confirmed it (a maintenance step)."""
+        try:
+            before = parse_doc(old.doc)
+        except ValidationError:
+            return
+        if not before.policy_type.changes_schema or confirmed:
+            return
+        if new is not None and new.type == before.type:
+            return                                  # same type: same columns (disabling keeps them)
+        columns = self._columns()
+        if columns is None or self.schema_ready(before, columns):
+            raise SchemaChange(
+                f"{'deleting' if new is None else 'changing the type of'} {before.id} drops its columns from "
+                "Robinhood's database: the daemon will not start until 'lamplighter --alter-db' has run. "
+                "Disable it instead, or confirm the schema change for a maintenance window")
+
+    def stage_schema(self, policy_id: str, staged: bool, user: str) -> dict:
+        """An operator stages (or unstages) a schema change: the policy's file
+        is then written although its columns do not exist yet. Until
+        'lamplighter --alter-db' has run, the daemon will not start."""
+        with self._change_lock():
+            row = self.repo.get(policy_id)
+            if row is None:
+                raise Conflict(f"no policy {policy_id}")
+            doc = parse_doc(row.doc)
+            if not doc.policy_type.changes_schema:
+                raise Conflict(f"{doc.policy_type.title} policies change no schema")
+            columns = self._columns()
+            if columns is None:
+                raise Conflict("Robinhood's database schema cannot be read just now; try again")
+            if self.schema_ready(doc, columns):
+                raise Conflict("its columns exist already: nothing to stage")
+            self.repo.set_schema_staged(policy_id, staged)
+            return {"staged": staged, "files": self._sync_files(changed={policy_id})}
+
     def draft_authors(self, row) -> set[str]:
         """Everyone who wrote any revision since the content was last
         reviewed: back to the newest approval (even one cleared since, e.g.
@@ -363,7 +462,8 @@ class Editor:
                 return authors
         raise Conflict("the history of this policy does not show who wrote the change: it cannot be approved")
 
-    def _sync_files(self, changed: set[str] = frozenset(), deleted: set[str] = frozenset()) -> dict:
+    def _sync_files(self, changed: set[str] = frozenset(), deleted: set[str] = frozenset(),
+                    schema_drop: set[str] = frozenset()) -> dict:
         """After a row change: bring that file and the index in line (if allowed)."""
         if not self.write_enabled:
             return {"written": False, "reason": "writes are disabled (policy_editor.write_enabled); "
@@ -372,7 +472,8 @@ class Editor:
         # the index never names a file that is not there. The row is already
         # saved: a failure here is reported, and the next reconcile repairs it.
         try:
-            report = self._reconcile(apply=True, adopt=False, held=True, changed=changed, deleted=deleted)
+            report = self._reconcile(apply=True, adopt=False, held=True, changed=changed, deleted=deleted,
+                                     schema_drop=schema_drop)
         except Exception as e:      # noqa: BLE001
             log.exception("writing policy files after a change failed")
             report = Report(mode="apply", status="error", message=str(e))
@@ -403,7 +504,8 @@ class Editor:
         return self.repo.confirm_identity(self.identity.fs_name, self.identity.db_name, user)
 
     def _reconcile(self, apply: bool, adopt: bool, held: bool = False,
-                   changed: set[str] = frozenset(), deleted: set[str] = frozenset()) -> Report:
+                   changed: set[str] = frozenset(), deleted: set[str] = frozenset(),
+                   schema_drop: set[str] = frozenset()) -> Report:
         """``held``: called after a save or delete (lock held); ``changed`` and
         ``deleted`` name the policies that change made, so their files are
         "updated"/"deleted" rather than drift."""
@@ -470,8 +572,17 @@ class Editor:
             for pid in list(adoptable):
                 if pid in bad:
                     del adoptable[pid]          # quarantined below like any orphan
-            desired = self.files_for(good)
-            disabled = {d.id for d in good if not d.enabled}
+            columns = self._columns()
+            schema_files = {n for n, t in files.items() if _status_manager_of(t)}
+            if columns is None and (schema_files or any(d.policy_type.changes_schema for d in good)):
+                rep.status = "schema-unknown"
+                rep.message = ("Robinhood's database schema cannot be read, and a policy changes it: "
+                               "nothing is written")
+                return rep
+            columns = columns or set()
+            on_disk, definition_only, rep.schema = self._disk_plan(good, {r.id: r for r in rows}, columns)
+            desired = self.files_for(on_disk, definition_only)
+            disabled = {d.id for d in good if not d.enabled and d.id not in definition_only}
 
             # the plan: policy files first, then the index, then removals
             writes, removals = [], []
@@ -512,7 +623,24 @@ class Editor:
             for name in other:
                 if name not in desired:         # unreadable wanted names are replaced above
                     removals.append(Action("quarantine", name, "unexpected"))
-            rep.actions = writes + ([index_action] if index_action else []) + removals
+            # Never take away the definition of a policy whose columns exist,
+            # unless an operator confirmed that schema change (a delete or a
+            # change of type): the daemon would not start until --alter-db.
+            kept = []
+            for a in removals:
+                defined = _status_manager_of(files.get(a.target, ""))
+                if (defined and f"{defined}_status" in columns
+                        and a.target[:-len(".conf")] not in deleted | schema_drop):
+                    kept.append(Action("keep", a.target, "schema-protected"))
+                else:
+                    kept.append(a)
+            removals = [a for a in kept if a.kind != "keep"]
+            protected = [a for a in kept if a.kind == "keep"]
+            rep.actions = writes + ([index_action] if index_action else []) + removals + protected
+            if protected:
+                rep.message = ((rep.message + "; ") if rep.message else "") + (
+                    f"{len(protected)} file(s) left in place: they define a policy whose columns exist, and "
+                    "removing them is a schema change (delete the policy, confirming it, during maintenance)")
             if rep.invalid:
                 rep.message = f"{len(rep.invalid)} stored policies fail validation and are not written"
             to_prune = self.managed.history_to_prune(self.history_keep_days, self.history_keep_min)
@@ -602,6 +730,18 @@ class Editor:
 def _needs_approval(doc: PolicyDoc) -> bool:
     """An enabled destructive policy: in force only as a second person approved it."""
     return doc.policy_type.destructive and doc.enabled
+
+
+class SchemaChange(Exception):
+    """A change that adds or drops Robinhood columns, not confirmed."""
+
+
+def _status_manager_of(text: str) -> str | None:
+    """The policy a managed file defines, if it has a status manager (so
+    columns in Robinhood's database); None otherwise."""
+    m = re.search(r"^define_policy ([a-z][a-z0-9_]*) \{", text, re.M)
+    sm = re.search(r"^\s*status_manager = ([a-z]+);", text, re.M)
+    return m.group(1) if m and sm and sm.group(1) != "none" else None
 
 
 class SelfApproval(Exception):

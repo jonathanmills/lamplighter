@@ -164,7 +164,7 @@ def test_catalog_lists_only_declared_things():
     names = {a["name"] for a in c["attributes"]}
     assert "ost_pool" not in names and "size" in names
     assert "ost_pool" in {a["name"] for a in catalog(lustre=True)["attributes"]}
-    assert [t["key"] for t in c["types"]] == ["report", "purge", "rmdir"]
+    assert [t["key"] for t in c["types"]] == ["report", "purge", "rmdir", "checksum"]
 
 
 def test_editor_config_paths():
@@ -221,3 +221,21 @@ def test_rmdir_offers_no_usage_trigger_and_no_dircount():
     PolicyDoc.model_validate({**base, "triggers": [{"kind": "periodic", "check_interval": "1d"}]})
     bad({**base, "rules": [{"name": "default", "condition": {"items": [
         {"attr": "dircount", "op": "<", "value": 1000000}]}}]}, "not offered")
+
+
+def test_checksum_type():
+    from lamplighter_webui.policyeditor.render import summary
+    d = PolicyDoc.model_validate({"id": "ck", "type": "checksum", "rules": [{"name": "default", "condition": {
+        "match": "any", "items": [{"attr": "last_check", "op": "==", "value": "0s"},
+                                  {"attr": "last_check", "op": ">", "value": "7d"}]}}]})
+    text = render(d).text
+    assert "status_manager = checker;" in text
+    assert "default_action = cmd(\"/usr/sbin/lamplighter-cksum.sh '{output}' '{path}'\");" in text
+    assert "condition { ck.last_check == 0s or ck.last_check > 7d }" in text
+    assert "never checked or last checked more than 7 days ago" in summary(d)
+    assert d.policy_type.changes_schema and not d.policy_type.destructive
+    # the checker's attributes belong to checksum only
+    bad({"id": "r", "type": "report", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_check", "op": ">", "value": "7d"}]}}]}, "not offered")
+    bad({"id": "ck", "type": "checksum", "rules": [{"name": "default"}],
+         "triggers": [{"kind": "global_usage", "check_interval": "5min", "high_pct": 90, "low_pct": 80}]}, "not offered")

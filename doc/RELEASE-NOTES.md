@@ -20,9 +20,17 @@ without editing configuration files by hand. Design and test plan:
   configuration, on a scratch copy in which every `password_file` points at
   a dummy: the web UI never needs Robinhood's database password.
 - **Types:** `report` (logs what matches, changes nothing), `purge`
-  (Robinhood's `cleanup` template: `common.unlink`) and `rmdir` (Robinhood's
-  `rmdir_empty`: `common.rmdir` on empty directories, never recursive). A
-  rule of a destructive type needs at least one condition.
+  (Robinhood's `cleanup` template: `common.unlink`), `rmdir` (Robinhood's
+  `rmdir_empty`: `common.rmdir` on empty directories, never recursive) and
+  `checksum` (Robinhood's `check.inc`, with the shipped
+  `lamplighter-cksum.sh`). A rule of a destructive type needs at least one
+  condition.
+- **Types that change Robinhood's schema** (checksum): written only once
+  their columns exist, or once an operator stages the change for a
+  maintenance window (`lamplighter --alter-db`, steps shown on the page);
+  disabling keeps the definition, and deleting or changing the type must be
+  confirmed. The daemon is never left unable to start without an operator
+  having confirmed it.
 - **Two-person approval for purges and rmdir.** A saved one is a draft; the files
   keep the last approved revision until someone with `policy.approve` who
   wrote no part of the change reviews its diff and approves it. Disabling

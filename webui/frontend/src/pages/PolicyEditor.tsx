@@ -13,7 +13,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
-  api, ApiError, PeRejected, type PeAttribute, type PeCheck, type PeCondition, type PeDoc, type PeFieldError,
+  api, ApiError, PeRejected, PeSchemaChange, type PeAttribute, type PeCheck, type PeCondition, type PeDoc, type PeFieldError,
   type PeFiles, type PeGroup, type PeImpact, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
   type PeSample, type PeSchema, type PeTrigger, type PeType,
 } from "../api";
@@ -127,6 +127,10 @@ export function PolicyEditorList() {
                       ? <span className="status bad pe-pending" title={`Revision ${p.revision} by ${p.author} waits for a second person`}>
                           <span className="badge-dot pe-warn-dot" aria-hidden="true">?</span>awaiting approval
                           {p.approved_revision ? ` · rev. ${p.approved_revision} in force` : " · not in force"}</span>
+                    : p.changes_schema && p.schema !== "ready"
+                      ? <span className="status bad pe-pending" title="Its columns are not in Robinhood's database yet">
+                          <span className="badge-dot pe-warn-dot" aria-hidden="true">⚙</span>{p.schema === "staged"
+                            ? "schema change staged: run --alter-db" : p.schema === "pending" ? "needs a schema change" : "schema unknown"}</span>
                     : p.enabled ? <span className="status ok"><span className="badge-dot" aria-hidden="true">✓</span>enabled</span>
                       : <span className="muted">disabled</span>}</td>
                   <td className="num">{p.revision}</td>
@@ -236,7 +240,9 @@ export function PolicyEditorNew() {
       <div className="grid">
         {schema.types.map((t) => (
           <Link key={t.key} to={`/policy-editor/new/${t.key}`} className={"panel span-4 pe-type" + (t.destructive ? " destructive" : "")}>
-            <div className="panel-head"><h2>{t.title}</h2>{t.destructive ? <TypeMark t={t} /> : <span className="chip">changes nothing</span>}</div>
+            <div className="panel-head"><h2>{t.title}</h2>{t.destructive ? <TypeMark t={t} />
+              : t.changes_schema ? <span className="chip pe-schema-chip">changes the schema</span>
+              : <span className="chip">changes nothing</span>}</div>
             <div className="panel-body"><p className="muted">{t.description}</p>
               <p className="pe-small muted" style={{ marginTop: 8 }}>Action <code>{t.action}</code></p></div>
           </Link>))}
@@ -356,14 +362,33 @@ export function PolicyEditorForm() {
         else api.pePolicy(body.id).then(setStored).catch(() => {});
       })
       .catch((e) => {
+        if (e instanceof PeSchemaChange && !isNew && confirmSchema(e, body.id)) {
+          api.peUpdate(body, stored!.revision, true)
+            .then((r) => { setSaveMsg({ ok: true, text: `Saved as revision ${r.revision}. ${MAINT_NOTE}`, files: r.files });
+                           api.pePolicy(body.id).then(setStored).catch(() => {}); })
+            .catch((e2) => setSaveMsg({ ok: false, text: String(e2.message ?? e2) }));
+          return;
+        }
         if (e instanceof PeRejected) { setPreview({ ...e.body, valid: false }); setSaveMsg({ ok: false, text: e.body.detail }); }
         else setSaveMsg({ ok: false, text: String(e.message ?? e) });
       })
       .finally(() => setSaving(false));
   };
+  const confirmSchema = (e: PeSchemaChange, id: string) => {
+    if (!can(me, "policy.reconcile")) {
+      setSaveMsg({ ok: false, text: `${e.message}. That needs someone with policy.reconcile.` });
+      return false;
+    }
+    return prompt(`${e.message}.\n\nThis is a maintenance step:\n  ${e.maintenance.join("\n  ")}\n\nType the policy's name to confirm:`) === id;
+  };
   const remove = () => {
     if (!stored || !confirm(`Delete the policy ${stored.id}? Its file is moved to the history directory.`)) return;
-    api.peDelete(stored.id, stored.revision).then(() => nav("/policy-editor")).catch((e) => setSaveMsg({ ok: false, text: String(e.message ?? e) }));
+    api.peDelete(stored.id, stored.revision).then(() => nav("/policy-editor")).catch((e) => {
+      if (e instanceof PeSchemaChange && confirmSchema(e, stored.id))
+        api.peDelete(stored.id, stored.revision, true).then(() => nav("/policy-editor"))
+          .catch((e2) => setSaveMsg({ ok: false, text: String(e2.message ?? e2) }));
+      else if (!(e instanceof PeSchemaChange)) setSaveMsg({ ok: false, text: String(e.message ?? e) });
+    });
   };
 
   return (
@@ -392,6 +417,11 @@ export function PolicyEditorForm() {
         <p className="note pe-bad"><b>This policy deletes {ptype.noun}.</b> A saved change is a draft: nothing on disk changes until a second
           person with <code>policy.approve</code> reviews and approves it (never the person who made it). Disabling or deleting it takes
           effect at once.</p>)}
+      {ptype.changes_schema && (stored
+        ? <SchemaPanel p={stored} onChange={() => api.pePolicy(stored.id).then(setStored).catch(() => {})} />
+        : <p className="note pe-warn">This type adds columns to Robinhood's database. Once saved, it is written only after an operator
+            stages the schema change for a maintenance window and runs <code>lamplighter --alter-db</code>: the daemon will not start
+            with it before then.</p>)}
       {stored?.pending_approval && <ApprovalPanel p={stored} onApproved={(files) => {
         // the panel goes once the policy is approved: its outcome is shown here
         setSaveMsg({ ok: true, text: `Revision ${stored.revision} approved.`, files });
@@ -717,6 +747,47 @@ function Results({ preview, checking }: { preview: PePreview | null; checking: b
                 </div>))}</pre>
             ) : <p className="muted">No config yet: fix the errors above.</p>}
           </div>)}
+      </div>
+    </section>
+  );
+}
+
+// ---- schema-changing types (checksum, archive) --------------------------------
+
+const MAINT_NOTE = "Run the maintenance steps (lamplighter --alter-db) before the daemon next starts.";
+
+function SchemaPanel({ p, onChange }: { p: PePolicy; onChange: () => void }) {
+  const me = useMe();
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const mayStage = can(me, "policy.reconcile");
+  const stage = (staged: boolean) => {
+    const typed = staged ? prompt(`Stage the schema change of ${p.id}? Its file is written now, and the daemon will not start until ` +
+      `"lamplighter --alter-db" has added its columns.\n\nType the policy's name to confirm:`) : p.id;
+    if (typed === null) return;
+    api.peStageSchema(p.id, staged, typed ?? "")
+      .then(() => { setMsg({ ok: true, text: staged ? `Staged. ${MAINT_NOTE}` : "Unstaged: its file is no longer written." }); onChange(); })
+      .catch((e) => setMsg({ ok: false, text: String(e.message ?? e) }));
+  };
+  const text: Record<string, string> = {
+    ready: "Its columns are in Robinhood's database: the policy is written like any other. Disabling it keeps its definition (and the columns); deleting it, or changing its type, drops them and is a maintenance step.",
+    pending: "Its columns are not in Robinhood's database yet, so it is not written: the daemon would not start with it. Stage the schema change for a maintenance window, then run the steps below.",
+    staged: "Staged: its file is written, but its columns do not exist yet. Run the steps below before the daemon next starts (it will refuse to start until then).",
+    unknown: "Robinhood's database schema cannot be read just now.",
+  };
+  return (
+    <section className={"panel" + (p.schema === "ready" ? "" : " pe-approval")} aria-label="Schema change">
+      <div className="panel-head"><h2>Schema change</h2>
+        <span className="meta">{p.schema === "ready" ? "columns present" : p.schema === "staged" ? "staged, columns missing" : p.schema === "pending" ? "columns missing" : "unknown"}</span></div>
+      <div className="panel-body pe-results">
+        <p>{text[p.schema ?? "unknown"]}</p>
+        {p.schema !== "ready" && <>
+          <p className="muted pe-small">Maintenance steps (at billions of entries, the middle one runs for hours):</p>
+          <code className="cmd cmd-block">{p.maintenance.join("\n")}</code>
+        </>}
+        {mayStage && p.schema === "pending" && <button className="btn" type="button" style={{ alignSelf: "flex-start" }} onClick={() => stage(true)}>Begin the schema change</button>}
+        {mayStage && p.schema === "staged" && <button className="btn btn-ghost" type="button" style={{ alignSelf: "flex-start" }} onClick={() => stage(false)}>Unstage</button>}
+        {!mayStage && p.schema !== "ready" && <p className="muted pe-small">Staging needs the <code>policy.reconcile</code> permission.</p>}
+        {msg && <p className={msg.ok ? "" : "error-line"}>{msg.text}</p>}
       </div>
     </section>
   );

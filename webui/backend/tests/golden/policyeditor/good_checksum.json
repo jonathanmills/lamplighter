@@ -1,0 +1,15 @@
+{
+  "id": "cksum_projects",
+  "type": "checksum",
+  "description": "Checksum project files a day after they stop changing, again every 30 days",
+  "rules": [
+    {"name": "initial", "fileclasses": ["genomics"],
+     "condition": {"items": [{"attr": "last_mod", "op": ">", "value": "1d"},
+                             {"attr": "last_success", "op": "==", "value": "0s"}]}},
+    {"name": "default",
+     "condition": {"items": [{"attr": "last_mod", "op": ">", "value": "1d"},
+                             {"attr": "last_check", "op": ">", "value": "30d"}]}}
+  ],
+  "triggers": [{"kind": "periodic", "check_interval": "1h"}],
+  "params": {"nb_threads": 4, "max_action_count": 50000, "max_action_volume": "10TB", "lru_sort_attr": "last_check"}
+}

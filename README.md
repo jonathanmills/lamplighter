@@ -162,7 +162,7 @@ Writing purge policies by hand on a production server is error-prone, and a mist
 - **Two people for anything that deletes.** A purge policy is a draft until a second person, who wrote no part of the change, reviews it and approves it. Disabling or deleting one takes effect at once.
 - **Safe by default.** The editor is off until enabled, and writes no files until an administrator turns writes on: until then it only reports what it would do. Every change is audited and kept in a history.
 
-Policy types so far: **report** (logs what matches, changes nothing), **purge** (deletes the files that match) and **remove empty directories** (rmdir; never recursive). Purge and rmdir need the second person's approval. The design and the first real-world test plan are in [doc/policy-editor.md](doc/policy-editor.md).
+Policy types so far: **report** (logs what matches, changes nothing), **purge** (deletes the files that match), **remove empty directories** (rmdir; never recursive) and **checksum** (computes and verifies file checksums). Purge and rmdir need the second person's approval. Checksum adds columns to Robinhood's database, so it takes effect only through a maintenance step the page spells out (`lamplighter --alter-db`), and the editor never lets the daemon fail to start over it. The design and the first real-world test plan are in [doc/policy-editor.md](doc/policy-editor.md).
 
 ### One alerting tool: yours
 

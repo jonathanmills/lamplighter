@@ -191,7 +191,7 @@ export interface Triage {
 export type PeKind = "size" | "duration" | "int" | "pattern" | "name" | "type";
 export interface PeAttribute { name: string; kind: PeKind; label: string; ops: string[]; lustre: boolean; advanced: boolean }
 export interface PeType { key: string; title: string; description: string; destructive: boolean; action: string; noun: string;
-  volume_limit: boolean;
+  volume_limit: boolean; changes_schema: boolean;
   sort_attrs: string[]; triggers: string[]; attributes: string[] }
 export interface PeSchema {
   schema_version: number; types: PeType[]; attributes: PeAttribute[]; entry_types: string[];
@@ -199,6 +199,7 @@ export interface PeSchema {
   patterns: { policy_id: string; rule: string; fileclass: string; string: string };
   limits: { rules: number; triggers: number; conditions: number; depth: number };
   fileclasses: { name: string; entries: number; bytes: number }[]; fileclasses_as_of: number | null;
+  maintenance: string[];
   editor: { write_enabled: boolean; fs_name: string; db_name: string; managed_dir: string; index_include: string };
 }
 export interface PeCondition { attr: string; op: string; value: string | number }
@@ -218,14 +219,16 @@ export interface PeFiles { written: boolean; reason: string | null; actions?: Pe
 export interface PeSaved extends PePreview { saved: boolean; revision?: number; files?: PeFiles; pending_approval?: boolean;
   approved_revision?: number | null }
 export interface PeApproval { destructive: boolean; pending_approval: boolean; author: string;
-  approved_revision: number | null; approved_by: string | null; approved_at: number | null }
+  approved_revision: number | null; approved_by: string | null; approved_at: number | null;
+  /** types that add columns to Robinhood's database (checksum, archive) */
+  changes_schema: boolean; schema: "ready" | "staged" | "pending" | "unknown" | null }
 export interface PeListItem extends PeApproval { id: string; type: string; description: string; enabled: boolean; revision: number;
   modified_at: number; modified_by: string; summary: string | null; problems: string[] }
 export interface PeReport { mode: "report" | "apply"; at: number; status: string; message: string; actions: PeAction[];
   invalid: Record<string, string[]>; identity_mismatch: { id: string; fs_name: string; db_name: string }[];
   adoptable: string[]; restart_required: boolean; pruned: string[] }
 export interface PePolicy extends PeApproval { id: string; revision: number; doc: PeDoc; modified_at: number; modified_by: string; diff?: string;
-  draft_authors?: string[] | null;
+  draft_authors?: string[] | null; maintenance: string[];
   errors: PeFieldError[]; text: string | null; summary: string | null;
   history: { revision: number; action: string; at: number; by: string }[] }
 
@@ -238,16 +241,28 @@ export type PeImpact = { available: false; reason: string } | {
 export interface PeSample { run_id: number; as_of: number; rows: number; strata: number; exact: boolean; seconds: number;
   low: PeAmount; high: PeAmount; margin: PeAmount; unevaluated: string[]; total_entries: number }
 
+/** A delete or a change of type that would drop Robinhood columns: it must
+ *  be confirmed (policy.reconcile), and comes with the maintenance steps. */
+export class PeSchemaChange extends Error {
+  constructor(message: string, public maintenance: string[]) { super(message); }
+}
+
 /** A save refused with 422 carries the preview (or the schema errors). */
 export class PeRejected extends Error {
   constructor(public body: PeSaved & { detail: string }) { super(body.detail); }
 }
 async function peSend(method: string, path: string, body: unknown): Promise<PeSaved> {
   const r = await fetch("/api/v1/policy-editor" + path, { method, credentials: "same-origin",
-    headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body) });
   if (r.status === 401) {
     window.location.assign("/auth/login");
     throw new ApiError(401, "Not signed in.");
+  }
+  if (r.status === 409) {
+    const b = await r.json().catch(() => ({}));
+    if (b.code === "schema-change") throw new PeSchemaChange(b.detail, b.maintenance ?? []);
+    throw new ApiError(409, b.detail ?? r.statusText);
   }
   if (r.status === 422) {
     const b = await r.json();
@@ -297,9 +312,14 @@ export const api = {
   pePolicy: (id: string) => get<PePolicy>(`/policy-editor/policies/${encodeURIComponent(id)}`),
   pePreview: (doc: PeDoc, tier2 = true) => send<PePreview>("POST", "/policy-editor/preview", { doc, tier2 }),
   peCreate: (doc: PeDoc) => peSend("POST", "/policies", { doc }),
-  peUpdate: (doc: PeDoc, revision: number) => peSend("PUT", `/policies/${encodeURIComponent(doc.id)}`, { doc, revision }),
-  peDelete: (id: string, revision: number) =>
-    send<{ deleted: boolean; files: PeFiles }>("DELETE", `/policy-editor/policies/${encodeURIComponent(id)}?revision=${revision}`),
+  peUpdate: (doc: PeDoc, revision: number, confirm_schema_change = false) =>
+    peSend("PUT", `/policies/${encodeURIComponent(doc.id)}`, { doc, revision, confirm_schema_change }),
+  peDelete: (id: string, revision: number, confirm_schema_change = false) =>
+    peSend("DELETE", `/policies/${encodeURIComponent(id)}?revision=${revision}&confirm_schema_change=${confirm_schema_change}`,
+      undefined) as unknown as Promise<{ deleted: boolean; files: PeFiles }>,
+  peStageSchema: (id: string, staged: boolean, confirm: string) =>
+    send<{ staged: boolean; files: PeFiles; maintenance: string[] }>("POST",
+      `/policy-editor/policies/${encodeURIComponent(id)}/schema`, { staged, confirm }),
   peImpact: (doc: PeDoc) => send<PeImpact>("POST", "/policy-editor/impact", { doc }),
   peStoredImpact: (id: string) => get<PeImpact>(`/policy-editor/policies/${encodeURIComponent(id)}/impact`),
   peSample: (doc: PeDoc) => send<PeSample>("POST", "/policy-editor/impact/sample", { doc }),
