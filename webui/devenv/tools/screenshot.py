@@ -69,6 +69,7 @@ SHOTS = [
     ("dave", "/policy-editor/new", "dark", 1440, "policy-editor-new-dark"),
     ("dave", "/policy-editor/edit/stale_genomics", "dark", 1440, "policy-editor-form-dark-raw"),
     ("dave", "/policy-editor/edit/stale_genomics", "light", 1440, "policy-editor-form-light"),
+    ("dave", "/policy-editor/edit/stale_genomics", "dark", 1440, "policy-editor-impact-dark-sample"),
     ("dave", "/policy-editor/edit/stale_genomics", "dark", 400, "policy-editor-form-phone"),
     ("dave", "/policy-editor/new/report", "blue", 1440, "policy-editor-bad-blue-raw"),
     ("carol", "/policy-editor/edit/stale_genomics", "light", 1440, "policy-editor-readonly-light"),
@@ -162,6 +163,9 @@ def main() -> int:
                     page.fill("input[placeholder='e.g. stale_scratch']", "demo_typo")
                     page.fill("input[aria-label='Add a fileclass']", "genomix")
                     page.click("button:has-text('Add')")
+                if name.endswith("-sample"):
+                    page.click("button:has-text('Count by sampling')")
+                    page.wait_for_selector("text=/every entry read|95 %/")
                 if name.endswith("-raw"):
                     page.click("text=Show raw config")
                     page.wait_for_selector(".pe-code")

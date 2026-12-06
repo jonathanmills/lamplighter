@@ -304,4 +304,7 @@ code, .code { font-family: var(--mono); }
 .pe-txt { padding-right: 10px; }
 .pe-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .pe-confirm { display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.pe-impact { font-size: 16px; }
+.pe-sample { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.pe-sample > .btn { justify-self: start; }
 

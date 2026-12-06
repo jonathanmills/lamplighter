@@ -165,6 +165,10 @@ class CollectorConfig(BaseModel):
     # Entries and bytes per Robinhood fileclass and policy status: one more
     # GROUP BY pass over ENTRIES per run (Policies page, Checkmk services).
     policy_counts: bool = True
+    # The Policy Editor's impact preview: one more GROUP BY pass per run into
+    # a histogram by fileclass list, type, size and age bands (impact_hist,
+    # newest run only; doc/policy-editor.md "Impact preview").
+    impact_hist: bool = True
 
 
 class JobstatsSpool(BaseModel):
@@ -268,6 +272,10 @@ class PolicyEditorConfig(BaseModel):
     # Extra environment for the syntax checker (dev: LD_LIBRARY_PATH).
     checker_env: dict[str, str] = {}
     lustre: bool = True                # offer Lustre-only attributes (ost_pool...)
+    # "Count by sampling" (impact preview, tier 2): rows read from ENTRIES
+    # per sample, each statement capped at 2 s. The cost does not grow with
+    # the filesystem.
+    sample_rows: int = Field(20_000, ge=1_000, le=200_000)
 
     @model_validator(mode="after")
     def _paths(self) -> "PolicyEditorConfig":
