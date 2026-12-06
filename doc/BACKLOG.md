@@ -105,10 +105,9 @@ counts from the collector's histogram instead of example files.
 **Still open:**
 - The first test on a real filesystem (`doc/policy-editor.md`, Part 2).
 - Archive's end-to-end test on a node with Lustre HSM (Part 2, Phase D). HSM release and hsm_remove (which free data) are not offered.
-- Decided 2026-12-02, not yet built: policy editing and approval only with
-  an OIDC sign-in (Keycloak, with its second factor), so a site on LDAP
-  password login can view policies but not change them
-  (`doc/webui-design.md`, 4.1).
+- Dropped 2026-12-06: tying policy editing and approval to an OIDC sign-in.
+  A site may lack OIDC, and an LDAP sign-in may be needed to bootstrap it;
+  the choice of login method is the site's (`doc/webui-design.md`, 4.1).
 - From the first design, not carried into the rewrite: a site-wide ceiling
   on run limits, and approvals a separate process could verify (a signed
   token bound to the content), so that a compromised web UI could not
