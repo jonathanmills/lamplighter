@@ -13,7 +13,7 @@ Lamplighter is a policy engine and metadata mirror for large Lustre and POSIX fi
 
 **Lamplighter is a fork of the [Robinhood Policy Engine](https://github.com/cea-hpc/robinhood)**, created by CEA in France. The engine at its heart is Robinhood's, and we intend to keep it that way.
 
-> **Status: Lamplighter 1.1.0 is the current release.** The web UI is feature-complete with Robinhood's PHP GUI, and the engine is Robinhood 3.2.0's, under Lamplighter's names (`lamplighter`, `lamplighter-*`, `lux-find`, `lux-du`). The **Policy Editor** (create, preview and approve policies in the web UI) is on `master`, not yet in a release, and not yet tested on a real filesystem. Scale has so far been measured only in a development environment, and the Checkmk plugin has not yet run on a live site. See [Status](#status) and the [release notes](doc/RELEASE-NOTES.md).
+> **Status: Lamplighter 1.2.0 is the current release.** The web UI is feature-complete with Robinhood's PHP GUI, and the engine is Robinhood 3.2.0's, under Lamplighter's names (`lamplighter`, `lamplighter-*`, `lux-find`, `lux-du`), with fixes from the first runs on real Lustre. New in 1.2: the **Policy Editor** (create, preview and approve policies in the web UI), not yet tested on a real filesystem, and roles that say exactly [who can delete data](#who-can-do-what-and-who-can-delete-data). Scale has so far been measured only in a development environment, and the Checkmk plugin has not yet run on a live site. See [Status](#status) and the [release notes](doc/RELEASE-NOTES.md).
 
 ## Standing on the shoulders of Robinhood
 
@@ -94,7 +94,7 @@ There is a French connection too: the lamplighter (*l'allumeur de réverbères*)
   </tr>
   <tr>
     <td><img src="doc/screenshots/policy-editor.webp" alt="Policy editor: a policy's rules and conditions, its plain-English summary, and its impact: how many files and how much data it selects"><br>
-      <b>Policy editor</b> <i>(on <code>master</code>, not yet released)</i>. Build a policy from a form, read what it does in plain English, and see how many files it would select before it is ever written.</td>
+      <b>Policy editor</b> <i>(new in 1.2)</i>. Build a policy from a form, read what it does in plain English, and see how many files it would select before it is ever written.</td>
     <td><img src="doc/screenshots/policy-approval.webp" alt="A purge policy awaiting approval: the change to review, shown as a diff, for a second person to approve"><br>
       <b>Two-person approval.</b> A policy that deletes files takes effect only after a second person reviews the change and approves it.</td>
   </tr>
@@ -152,7 +152,7 @@ A tool that shows who owns every file on a shared filesystem needs proper access
 - **Cold data, for data managers:** the oldest, largest and least-used files and directories, and the **owners to contact**, as candidates to purge or move to cold storage such as an archive tier or cloud cold storage. This supports data-retention mandates without anyone writing SQL.
 - **"Why is the cluster slow?" triage:** what data is hot, by user, group and directory, and which jobs are doing the most I/O. Robinhood sees only metadata, and Lustre updates access times lazily, so real per-job I/O comes from **Lustre jobstats**, shown alongside it. No job scheduler is required, and no extra infrastructure: each Lustre server's jobstats arrive through a simple spool directory, or from Prometheus if a site already runs it.
 
-### Policies from the web interface, safely (on `master`, not yet released)
+### Policies from the web interface, safely (new in 1.2)
 
 Writing purge policies by hand on a production server is error-prone, and a mistake deletes data. The **Policy Editor** lets administrators create, change and delete policies in the web UI instead, with every step checked:
 
@@ -202,14 +202,14 @@ Perl build helpers are being replaced with Python, and the kernel's `checkpatch.
 
 ## Status
 
-**Lamplighter 1.1.0** is the current release: see the [release notes](doc/RELEASE-NOTES.md).
+**Lamplighter 1.2.0** is the current release: see the [release notes](doc/RELEASE-NOTES.md).
 
 | Area | Where it stands |
 |---|---|
-| Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine, unchanged, under Lamplighter's names. |
+| Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine under Lamplighter's names, with fixes from the first runs on a real Lustre filesystem (1.2.0); `lux-find`, `lux-du` and `lamplighter-report` are Rust translations, identical to the C tools in side-by-side tests. |
 | Rename to Lamplighter (`lamplighter`, `lamplighter-*`, `lux-find`/`lux-du`, `/etc/lamplighter.d`, packages, `lamplighter-compat`) | Done, following [doc/COMPATIBILITY.md](doc/COMPATIBILITY.md). Upgrading over installed Robinhood RPMs and the engine's full integration suite still need testing on a Linux host with Lustre. |
 | Web UI | Feature-complete with Robinhood's PHP GUI: overview, users and groups, triage with Lustre jobstats, cold data, fileclasses and policies, search, browsing, scheduled reports and graphs, CSV/JSON export, sign-in (OIDC and LDAP), roles and the audit log. |
-| Policy Editor | On `master`, not yet released: report, purge and empty-directory (rmdir) policies from the web UI, checked by the engine's own parser, with an impact preview and two-person approval for anything that deletes. Tested in the development environment (approved purge and rmdir policies, run by the real daemon, removed exactly what was predicted and nothing else); the first test on a real filesystem is planned ([doc/policy-editor.md](doc/policy-editor.md), Part 2). |
+| Policy Editor | New in 1.2: report, purge, empty-directory (rmdir), checksum and archive (Lustre HSM) policies from the web UI, checked by the engine's own parser, with an impact preview and two-person approval for anything that deletes. Tested in the development environment (approved purge and rmdir policies, run by the real daemon, removed exactly what was predicted and nothing else); the first test on a real filesystem is planned ([doc/policy-editor.md](doc/policy-editor.md), Part 2). |
 | Scale | Designed for 5 to 20 billion entries per filesystem; measured so far only in a development environment, up to 10 million entries (see the release notes). |
 | Checkmk 2.5 plugin | Built and tested against Checkmk's APIs, not yet run on a live site |
 | RPM packaging for Rocky Linux / RHEL 9 | Source RPMs rebuild with `rpmbuild --rebuild`; the engine and web UI packages build and install in a clean Rocky 9.7 container (tested on ARM64; the sources are architecture-neutral) |
@@ -219,7 +219,7 @@ The design for everything web-related is in [doc/webui-design.md](doc/webui-desi
 
 ## Building and installing
 
-You build RPMs from a git clone (for 1.1.0, check out the tag `v1.1.0`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
+You build RPMs from a git clone (for 1.2.0, check out the tag `v1.2.0`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
 
 ### The engine
 

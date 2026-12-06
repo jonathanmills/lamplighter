@@ -1,6 +1,30 @@
 # Lamplighter release notes
 
-## Next feature release (unreleased; version to be decided)
+## 1.2.0 (2026-12-06)
+
+Lamplighter 1.2 brings the **Policy Editor**: policies created, previewed
+and approved in the web UI, never by editing configuration by hand. It also
+brings **roles that say exactly who can delete data**, and the engine fixes
+found on the first runs on a real Lustre filesystem (prepared as 1.1.1,
+which was never released: they ship here).
+
+### Who can delete data
+
+Two principles, and a chart (`doc/ROLES.md`, and in the README):
+
+1. **Every user may always delete their own files.** It is their right
+   under the filesystem's permissions, whatever their web UI role, and
+   Lamplighter never takes it away or asks anyone's approval. Today they
+   do it with `rm`; a self-service way from the web UI, done as the user so
+   the filesystem still decides, is planned (`doc/BACKLOG.md`, item 12).
+2. **Deleting files owned by others takes two people.** A data manager
+   identifies what to delete, and management confirms it. No one can delete
+   a file directly from the web UI.
+
+New roles: `manager` (sees everything, changes nothing), `approver` and
+`management-approver`; data managers now draft policies. **Admins do not
+confirm deletions** unless a site maps them to an approver role. The chart
+in `doc/ROLES.md` is checked against the code on every test run.
 
 ### New: the Policy Editor
 
@@ -10,7 +34,7 @@ without editing configuration files by hand. Design and test plan:
 
 - **Hand-written configuration is never edited.** Each policy made in the
   UI is stored in the web UI's own schema (`lamplighter_webui`, migrations
-  009 to 011) and written to its own file in `/var/lib/lamplighter/policies.d/`.
+  009 to 013) and written to its own file in `/var/lib/lamplighter/policies.d/`.
   The site's configuration pulls them all in with one line:
   `%include "/var/lib/lamplighter/policies.d/index.conf"`. The package
   creates that index empty, so the line can be added at once.
@@ -33,9 +57,9 @@ without editing configuration files by hand. Design and test plan:
   confirmed. The daemon is never left unable to start without an operator
   having confirmed it.
 - **Two-person approval for purges and rmdir.** A saved one is a draft; the files
-  keep the last approved revision until someone with `policy.approve` who
-  wrote no part of the change reviews its diff and approves it. Disabling
-  or deleting one takes effect at once.
+  keep the last approved revision until management (`policy.approve_large`)
+  who wrote no part of the change reviews its diff and confirms it.
+  Disabling or deleting one takes effect at once.
 - **Impact preview:** files and bytes a policy would select, from a
   histogram the collector now keeps (`collector.impact_hist`, one more
   parallel pass, 4.8 s at 10 million entries), exact on band edges and a
@@ -67,12 +91,13 @@ without editing configuration files by hand. Design and test plan:
 - **Not yet tested on a real filesystem.** Everything was tested in the
   development environment, including a purge approved by a second person
   and run by the real daemon, which deleted exactly the 2,688 files the
-  preview predicted. Part 2 of `doc/policy-editor.md` is the first
-  real-world test.
+  preview predicted, and an rmdir that removed exactly the 40 predicted
+  directories. Archive was checked by the Lustre build of the engine's
+  parser but has not run on Lustre HSM. Part 2 of `doc/policy-editor.md`
+  is the first real-world test; its findings will be fixed in 1.2.x patch
+  releases.
 
-## 1.1.1 (unreleased)
-
-### Fixes
+### Fixes (prepared as 1.1.1)
 
 - **Lustre builds failed in the Rust `lamplighter-engine` crate.**
   `rpmbuild --rebuild --with lustre` of the 1.1.0 SRPM stopped with ten
@@ -151,6 +176,50 @@ without editing configuration files by hand. Design and test plan:
   fixes a quieter error: with a replica's covering index on `NAMES`, a
   hard-linked file was counted once per link. Stale `NAMES` rows follow
   the same rule and are logged instead of stopping the run.
+
+### Upgrading from 1.1
+
+- **Web UI:** database migrations 009 to 013 (the editor's tables) run
+  when the service starts. The Policy Editor stays off until
+  `policy_editor.enabled`, and writes no files until
+  `policy_editor.write_enabled`; see the commented block in
+  `config.yaml.example`. The collector keeps one more histogram for the
+  impact preview (`collector.impact_hist`, on by default).
+- **Roles:** map your data managers' managers to
+  `[manager, management-approver]` if the editor will delete data
+  (`doc/ROLES.md`). Existing mappings keep working; `data-manager` gains
+  policy drafting.
+- **Engine:** the systemd units changed (clean stops, an `[Install]`
+  section): run `systemctl daemon-reload`, and `systemctl enable
+  lamplighter@<fs>` to start it at boot. The packages now own
+  `/var/log/lamplighter` and install `/etc/logrotate.d/lamplighter`.
+
+### Packages
+
+- `lamplighter-1.2.0-1.el9.src.rpm`: the engine and its subpackages
+  (among them `lamplighter-compat`).
+- `lamplighter-webui-1.2.0-1.el9.src.rpm`: the web UI.
+- `lamplighter-1.2.0.mkp`: the Checkmk plug-in, for Checkmk Pro 2.5.0 or
+  later.
+- `SHA256SUMS` for all three.
+
+The source RPMs are architecture neutral: `rpmbuild --rebuild` them on an
+x86-64 or ARM RHEL 9 build host. Binary packages for four platforms are
+still planned (`doc/BACKLOG.md`, item 11).
+
+### How 1.2 was tested, and what is not tested yet
+
+- **Tested:** in the development environment (Rocky 9.7, MariaDB 10.5,
+  OpenLDAP, Keycloak 26): the smoke test, the web UI back-end tests (452),
+  the Checkmk plug-in tests, and the Policy Editor end to end with the real
+  daemon (purge, rmdir and checksum). Every Policy Editor branch had at
+  least one code review, and every finding was fixed with a test. The
+  engine fixes come from the first runs on a real Lustre 2.17 filesystem
+  (4 MDTs). The packages are built and installed in clean Rocky 9.7
+  containers.
+- **Not tested yet:** the Policy Editor on a real filesystem (first test
+  planned), archive on Lustre HSM, and a database at the sizes Lamplighter
+  is designed for. Bugs found will be fixed in 1.2.x patch releases.
 
 ## 1.1.0 (2026-12-02)
 

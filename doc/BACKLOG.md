@@ -73,7 +73,7 @@ rule "leave the C engine alone" stands.
 
 ---
 
-## 3. Policy editor (built on master, 2026-12-05; not yet released)
+## 3. Policy editor (released in 1.2.0, 2026-12-06)
 
 **Idea:** create, edit and delete policies from the web UI, without
 hand-editing configuration files.

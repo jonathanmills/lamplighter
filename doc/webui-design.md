@@ -265,7 +265,7 @@ The equivalent of the old PHP GUI's "tasks", custom graphs and stacked graphs, f
 - **Email** (optional, `reports.smtp`): the table as a CSV attachment through the site's relay. Recipients are directory users, not free-form addresses, and only those who hold the source's permissions receive it; the others are skipped and named in the run's note. These are informational messages, not system alerts (section 7).
 - **Graphs:** a report may plot one value column over its kept runs, summed or stacked by another column (the 8 largest series, the rest "Other"). The Users & groups page also stacks the largest users or groups over the collector runs (the old stacked graph). Stacked charts use the validated categorical palette (`--cat-1`..`--cat-8`, Carolina Blue first), always show a legend and offer the numbers as a table, since four light-theme colours fall under 3:1 contrast against the panel.
 
-### 5.7 Policy editor (built on `master`, not yet released)
+### 5.7 Policy editor (released in 1.2.0)
 
 Create, change and delete policies in the web UI (Data › Policy editor). The design, its rules and the first real-world test plan are in `doc/policy-editor.md`; in short:
 - **Pages:** the policy list with a "Files on disk" (reconcile) panel; a type catalog; a form limited to the chosen type (rules with fileclasses, a row-based condition builder with all/any groups, triggers, run limits), with a plain-English summary, the exact file text ("Show raw config", line numbers, Copy, the parser's error line highlighted), an **Impact** panel and the policy's history. A destructive policy (purge) shows an approval panel with the diff to review.

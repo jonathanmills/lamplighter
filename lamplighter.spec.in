@@ -402,6 +402,12 @@ rm -rf $RPM_BUILD_ROOT
 %endif
 
 %changelog
+* Sun Dec 06 2026 Jonathan Mills 1.2.0-1
+- Lamplighter 1.2.0: engine fixes from the first runs on real Lustre
+  (MDT migration, striped directories, changelog clears, lux-du -s of the
+  root), systemd units that stop cleanly and can be enabled, log rotation
+  (see doc/RELEASE-NOTES.md).
+
 * Wed Dec 02 2026 Jonathan Mills 1.1.0-1
 - Lamplighter 1.1.0: lux-du, lux-find and lamplighter-report are now
   written in Rust (see doc/RELEASE-NOTES.md). Daemon unchanged.
