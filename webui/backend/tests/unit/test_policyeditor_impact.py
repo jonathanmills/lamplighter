@@ -174,3 +174,10 @@ def test_dircounts_bounded_and_partial():
     with pytest.raises(Exception):
         _dircounts(_FakeConn({}), ["boom"], cap=1, deadline=_t.monotonic() + 5)   # real errors surface
     assert _dircounts(c, ["a", "b"], cap=1, deadline=_t.monotonic() - 1) == {}    # out of time: unevaluated
+
+
+def test_empty_scope_reads_one_entry():
+    from lamplighter_webui.policyeditor.impact import _dircount_cap
+    rmdir = PolicyDoc.model_validate({"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "1d"}]}}]})
+    assert _dircount_cap(rmdir) == 1

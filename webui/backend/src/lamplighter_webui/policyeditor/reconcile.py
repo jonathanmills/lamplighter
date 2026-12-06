@@ -256,6 +256,8 @@ class Editor:
                 # reviews whole. An old approved revision never comes back.
                 # A change of type clears it too (a purge made an rmdir must
                 # not keep deleting files as the approved purge meanwhile).
+                if old is None:
+                    raise Conflict(f"policy {doc.id} was deleted by someone else")
                 type_changed = old.doc.get("type") != doc.type
                 row = self.repo.update(doc.id, revision, payload, user, text_before,
                                        preview["text"] if doc.enabled else None,

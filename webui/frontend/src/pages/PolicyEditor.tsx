@@ -612,13 +612,20 @@ function GroupEditor({ g, path, depth, schema, ptype, onChange, onRemove, at, un
       })}
       <div className="form-row">
         <button className="btn btn-ghost pe-small-btn" type="button"
-          onClick={() => onChange({ ...g, items: [...g.items, { attr: "size", op: ">", value: "1GB" }] })}>+ condition</button>
+          onClick={() => onChange({ ...g, items: [...g.items, firstCondition(attrs)] })}>+ condition</button>
         {depth < schema.limits.depth && <button className="btn btn-ghost pe-small-btn" type="button"
-          onClick={() => onChange({ ...g, items: [...g.items, { match: g.match === "all" ? "any" : "all", items: [{ attr: "owner", op: "==", value: "" }] }] })}>
+          onClick={() => onChange({ ...g, items: [...g.items, { match: g.match === "all" ? "any" : "all", items: [firstCondition(attrs)] }] })}>
           + group ({g.match === "all" ? "or" : "and"})</button>}
       </div>
     </div>
   );
+}
+
+/** A new condition row: the type's first offered attribute and its default
+ *  value (never an attribute the type does not offer). */
+function firstCondition(attrs: PeAttribute[]): PeCondition {
+  const a = attrs[0];
+  return { attr: a.name, op: a.ops.includes(">") ? ">" : "==", value: DEFAULTS[a.kind] };
 }
 
 const OP_TEXT: Record<string, Record<string, string>> = {

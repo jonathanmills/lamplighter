@@ -426,6 +426,14 @@ def needs_dircount(doc: PolicyDoc) -> bool:
             or any(c.attr == "dircount" for r in doc.rules for c in _conditions(r.condition)))
 
 
+def _row_of(r, named: tuple[str | None, str | None]) -> "Row":
+    row = Row(_s(r[1]), _s(r[2]), None if r[3] is None else int(r[3]),
+              {"uid": _s(r[4]), "gid": _s(r[5]), "last_access": r[6], "last_mod": r[7],
+               "creation_time": r[8], "last_mdchange": r[9], "nlink": r[10], "projid": r[11]})
+    row.name, row.path = named
+    return row
+
+
 def _dircounts(c: Connection, dir_ids: list, cap: int, deadline: float) -> dict:
     """Entries per sampled directory, counted up to ``cap`` at most: one
     indexed range read of NAMES (parent_id) with a LIMIT per directory, so a
@@ -456,9 +464,12 @@ def _statement_timeout(e: OperationalError) -> bool:
 
 
 def _dircount_cap(doc: PolicyDoc) -> int:
-    """One more than the largest number the scope or a rule compares
-    dircount with (1 for "empty?")."""
+    """How many entries to read per directory at most: 1 when the scope
+    requires an empty directory (one entry decides; rules then only ever see
+    0), else one more than the largest number a rule compares dircount with."""
     from .schema import _conditions
+    if any(a == "dircount" and o == "==" and int(v) == 0 for a, o, v in doc.policy_type.scope_conditions):
+        return 1
     values = [int(v) for a, _, v in doc.policy_type.scope_conditions if a == "dircount"]
     values += [int(c.value) for r in doc.rules for c in _conditions(r.condition) if c.attr == "dircount"]
     return max(values, default=0) + 1
@@ -577,30 +588,43 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
                     params["b"] = b
                 groups.append(_rows(c, " AND ".join(conds) or "TRUE", params, per))
         named = _attach_paths(c, [r for g in groups for r in g], fs_root) if paths else {}
-        dircounts = (_dircounts(c, [r[0] for g in groups for r in g if _s(r[2]) == "dir"],
-                                _dircount_cap(doc), time.monotonic() + DIRCOUNT_SECONDS)
-                     if counts else {})
+        rows = [[_row_of(r, named.get(r[0], (None, None)) if paths else (None, None)) for r in g] for g in groups]
+        if counts:
+            # Count entries only where it can change the answer: directories a
+            # rule targets whose other conditions do not already rule them out.
+            todo = []
+            for g, rs in zip(groups, rows):
+                for r, row in zip(g, rs):
+                    if row.type != "dir" or row.type not in types:
+                        continue
+                    rule = rule_for(doc, classes_of(row.fileclass))
+                    if rule is None:
+                        continue
+                    scratch: set[str] = set()
+                    pre = k_and([k_and(row_atom(x, row, now, scratch) for x in scope),
+                                 eval_group(rule.condition, lambda x: row_atom(x, row, now, scratch))])
+                    if pre is not False:
+                        todo.append((r[0], row))
+            counted = _dircounts(c, [i for i, _ in todo], _dircount_cap(doc), time.monotonic() + DIRCOUNT_SECONDS)
+            for i, row in todo:
+                if i in counted:
+                    row.values["dircount"] = counted[i]          # absent: unevaluated
 
     per_stratum = []
-    for g in groups:
+    for g, rs in zip(groups, rows):
         acc = [len(g), 0, 0, 0, 0, 0]     # rows, low n, high n, low bytes, high bytes, high bytes^2
-        for r in g:
-            row = Row(_s(r[1]), _s(r[2]), None if r[3] is None else int(r[3]),
-                      {"uid": _s(r[4]), "gid": _s(r[5]), "last_access": r[6], "last_mod": r[7],
-                       "creation_time": r[8], "last_mdchange": r[9], "nlink": r[10], "projid": r[11]})
+        for row in rs:
             if row.type not in types:
                 continue
-            if paths:
-                row.name, row.path = named.get(r[0], (None, None))
-            if counts and row.type == "dir" and r[0] in dircounts:
-                row.values["dircount"] = dircounts[r[0]]          # absent: unevaluated
-            in_scope = k_and(row_atom(cnd, row, now, unevaluated) for cnd in scope)
-            if in_scope is False:
-                continue
+            # the rule first: the scope is looked at only where it can matter,
+            # so an uncounted directory no rule selects is not "unevaluated"
             rule = rule_for(doc, classes_of(row.fileclass))
             if rule is None:
                 continue
-            v = k_and([in_scope, eval_group(rule.condition, lambda cnd: row_atom(cnd, row, now, unevaluated))])
+            rv = eval_group(rule.condition, lambda cnd: row_atom(cnd, row, now, unevaluated))
+            if rv is False:
+                continue
+            v = k_and([k_and(row_atom(cnd, row, now, unevaluated) for cnd in scope), rv])
             size = row.size or 0
             if v is True:
                 acc[1] += 1

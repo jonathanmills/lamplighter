@@ -795,3 +795,11 @@ def test_changing_an_approved_purge_into_rmdir_stops_the_purge(env):
     r = ed.save(as_rmdir, 1, "dave")
     assert r["pending_approval"] and r["approved_revision"] is None
     assert "old_scratch.conf" not in disk(managed)          # the purge no longer deletes files
+
+
+def test_saving_a_policy_deleted_meanwhile_is_a_conflict(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(), None, "dave")
+    ed.delete("old_scratch", 1, "erin")                       # someone else deletes it
+    with pytest.raises(Conflict, match="deleted"):
+        ed.save(purge(days="7d"), 1, "dave")                  # dave saves his open copy

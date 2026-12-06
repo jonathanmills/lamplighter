@@ -107,3 +107,28 @@ def test_api(client, run, settings):
     oidc_login(client, "carol", "password")                 # view only
     assert send(client, "POST", f"{API}/impact", {"doc": ALIGNED}).status_code == 403
     assert send(client, "POST", f"{API}/impact/sample", {"doc": ALIGNED}).status_code == 403
+
+
+def test_sample_counts_only_directories_a_rule_can_select(settings, run, monkeypatch):
+    """Entries are counted only for targeted directories not already ruled out."""
+    _, as_of, cells = run
+    total = sum(x.entries for x in cells)
+    seen: list = []
+    real = I._dircounts
+
+    def spy(c, ids, cap, deadline):
+        seen.extend(ids)
+        assert cap == 1
+        return real(c, ids, cap, deadline)
+    monkeypatch.setattr(I, "_dircounts", spy)
+    d = PolicyDoc.model_validate({"id": "it_impact", "type": "rmdir", "rules": [
+        {"name": "r", "fileclasses": ["genomics"], "condition": {"items": [
+            {"attr": "last_mod", "op": ">", "value": "1d"}]}}]})
+    s = I.sample(make_engine(settings.database), d, total, budget=total + 10, now=as_of)
+    assert s.exact and s.unevaluated == []
+    with make_engine(settings.database).connect() as c:
+        bad = [i for i in seen if not c.execute(text(
+            "SELECT 1 FROM ENTRIES WHERE id = :i AND type = 'dir' AND fileclass LIKE '%+genomics+%'"),
+            {"i": i}).first()]
+        dirs = c.execute(text("SELECT COUNT(*) FROM ENTRIES WHERE type = 'dir'")).scalar()
+    assert bad == [] and len(seen) < dirs                     # never a directory no rule targets

@@ -211,3 +211,13 @@ def test_rmdir_has_no_volume_limit_and_speaks_of_directories():
     bad({**base, "params": {"max_action_volume": "1GB"}}, "not offered for Remove empty directories")
     bad({**base, "rules": [{"name": "default"}]}, "all the directories it targets")
     PolicyDoc.model_validate({**base, "params": {"max_action_count": 100}})
+
+
+def test_rmdir_offers_no_usage_trigger_and_no_dircount():
+    base = {"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "30d"}]}}]}
+    bad({**base, "triggers": [{"kind": "global_usage", "check_interval": "5min", "high_pct": 90, "low_pct": 80}]},
+        "not offered")
+    PolicyDoc.model_validate({**base, "triggers": [{"kind": "periodic", "check_interval": "1d"}]})
+    bad({**base, "rules": [{"name": "default", "condition": {"items": [
+        {"attr": "dircount", "op": "<", "value": 1000000}]}}]}, "not offered")

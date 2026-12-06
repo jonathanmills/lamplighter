@@ -342,8 +342,11 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
                     "second person approves them.",
         destructive=True, action="common.rmdir", scope="type == directory and dircount == 0",
         status_manager="none", sort_attrs=("last_mod", "last_access", "creation", "none"),
-        attributes=tuple(a for a in _COMMON_ATTRS if a not in ("size", "type", "ost_pool", "ost_index")),
-        triggers=TRIGGER_KINDS, scope_types=("directory",), scope_conditions=(("dircount", "==", 0),),
+        # size, type and dircount mean nothing for an empty directory, and a
+        # usage trigger could never be met by removing them (they free no
+        # space): periodic and scheduled only.
+        attributes=tuple(a for a in _COMMON_ATTRS if a not in ("size", "type", "dircount", "ost_pool", "ost_index")),
+        triggers=("periodic", "scheduled"), scope_types=("directory",), scope_conditions=(("dircount", "==", 0),),
         noun="directories", volume_limit=False),
 )}
 

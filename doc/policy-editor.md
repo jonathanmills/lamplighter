@@ -472,7 +472,9 @@ confirms them on a real node with the deployed build.
     `type != directory`);
   - `rmdir` (Robinhood's `rmdir_empty`: `common.rmdir`, scope
     `type == directory and dircount == 0`; attributes that mean nothing for
-    an empty directory, size and type, are not offered). The recursive
+    an empty directory, size, type and dircount, are not offered, and only
+    periodic and scheduled triggers: removing empty directories frees no
+    space, so a usage trigger could never be met). The recursive
     variant (`rm -rf` through `cmd()`) is never written: the editor writes no
     command actions.
 
@@ -485,8 +487,9 @@ confirms them on a real node with the deployed build.
   `dircount == 0`) is evaluated by the impact preview like a condition: the
   histogram cannot tell an empty directory, so tier 1 gives a range (and says
   its total counts all directories, not only the empty ones), and the sample
-  counts each sampled directory's entries in `NAMES` with a `LIMIT` (1 to
-  answer "empty?", or one more than the largest number a rule compares
+  counts entries in `NAMES` only for sampled directories a rule targets and
+  does not already rule out, each with a `LIMIT` (1 when the scope requires an
+  empty directory, otherwise one more than the largest number a rule compares
   `dircount` with), so a directory with millions of children costs no more
   than a small one; 10 s at most, and a directory not counted in time is left
   unevaluated, not guessed. Rmdir offers no per-run volume limit (a volume
