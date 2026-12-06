@@ -249,14 +249,20 @@ class Editor:
                 row = self.repo.create(doc.id, payload, self.identity.fs_name, self.identity.db_name,
                                        user, preview["text"] if doc.enabled else None)
             else:
-                # Disabling a destructive policy, or making it another type,
-                # takes it out of force at once (safe), and clears its
+                # Disabling a destructive policy, or changing its type, takes
+                # it out of force at once (safe), and clears its
                 # approval in the same transaction: re-enabling it, or making
                 # it destructive again, is a new draft that a second person
                 # reviews whole. An old approved revision never comes back.
+                # A change of type clears it too (a purge made an rmdir must
+                # not keep deleting files as the approved purge meanwhile).
+                if old is None:
+                    raise Conflict(f"policy {doc.id} was deleted by someone else")
+                type_changed = old.doc.get("type") != doc.type
                 row = self.repo.update(doc.id, revision, payload, user, text_before,
                                        preview["text"] if doc.enabled else None,
-                                       clear_approval=not _needs_approval(doc) and old.approved_revision is not None)
+                                       clear_approval=old.approved_revision is not None
+                                       and (not _needs_approval(doc) or type_changed))
             self._forget_problems(doc.id)
             files = self._sync_files(changed={doc.id})
             return {"saved": True, "revision": row.revision, **preview, "files": files,

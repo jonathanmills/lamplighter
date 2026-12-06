@@ -92,7 +92,7 @@ all merged):
   summary, the exact generated text, and an impact preview (a range from
   the collector's histogram, or a bounded sample; never a full scan).
 - Two-tier validation: one shared schema, then the engine's own parser.
-- Types: report and purge. Purge needs a second person's approval.
+- Types: report, purge and rmdir (empty directories). Purge and rmdir need a second person's approval.
 - Reconcile, identity guard, adoption, history and quarantine; off by
   default and report-only until writes are enabled.
 
@@ -104,7 +104,7 @@ counts from the collector's histogram instead of example files.
 
 **Still open:**
 - The first test on a real filesystem (`doc/policy-editor.md`, Part 2).
-- More types (archive, rmdir, checksum), each on its own branch.
+- More types (checksum, archive), each on its own branch.
 - Decided 2026-12-02, not yet built: policy editing and approval only with
   an OIDC sign-in (Keycloak, with its second factor), so a site on LDAP
   password login can view policies but not change them

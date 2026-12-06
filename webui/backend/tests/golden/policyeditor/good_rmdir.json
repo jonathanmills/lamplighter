@@ -1,0 +1,12 @@
+{
+  "id": "rmdir_old_scratch",
+  "type": "rmdir",
+  "description": "Empty scratch directories untouched for 30 days",
+  "rules": [
+    {"name": "old_empty", "fileclasses": ["scratch"],
+     "condition": {"items": [{"attr": "last_mod", "op": ">", "value": "30d"},
+                             {"attr": "depth", "op": ">", "value": 1}]}}
+  ],
+  "triggers": [{"kind": "periodic", "check_interval": "1d"}],
+  "params": {"max_action_count": 10000}
+}

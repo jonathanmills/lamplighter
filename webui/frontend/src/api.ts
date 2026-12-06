@@ -190,7 +190,8 @@ export interface Triage {
 // ---- Policy Editor (policyeditor_api.py; doc/policy-editor.md) ----------
 export type PeKind = "size" | "duration" | "int" | "pattern" | "name" | "type";
 export interface PeAttribute { name: string; kind: PeKind; label: string; ops: string[]; lustre: boolean; advanced: boolean }
-export interface PeType { key: string; title: string; description: string; destructive: boolean; action: string;
+export interface PeType { key: string; title: string; description: string; destructive: boolean; action: string; noun: string;
+  volume_limit: boolean;
   sort_attrs: string[]; triggers: string[]; attributes: string[] }
 export interface PeSchema {
   schema_version: number; types: PeType[]; attributes: PeAttribute[]; entry_types: string[];
@@ -231,7 +232,7 @@ export interface PePolicy extends PeApproval { id: string; revision: number; doc
 export interface PeAmount { entries: number; bytes: number }
 export type PeImpact = { available: false; reason: string } | {
   available: true; run_id: number; as_of: number; total_entries: number;
-  low: PeAmount; high: PeAmount; exact: boolean; scope: PeAmount;
+  low: PeAmount; high: PeAmount; exact: boolean; scope: PeAmount & { exact: boolean };
   rules: { rule: string; low: PeAmount; high: PeAmount }[]; unevaluated: string[]; truncated_lists: number;
 };
 export interface PeSample { run_id: number; as_of: number; rows: number; strata: number; exact: boolean; seconds: number;

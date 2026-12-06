@@ -154,7 +154,7 @@ PERM_TEXT = {
     "policy.view": "See editor-managed policies and their config",
     "policy.edit": "Create, change and delete editor-managed policies",
     "policy.reconcile": "Reconcile the policy files: apply, adopt files, confirm the identity",
-    "policy.approve": "Approve destructive policies (purge) drafted by someone else",
+    "policy.approve": "Approve destructive policies (purge, rmdir) drafted by someone else",
     "admin.ldap": "Directory settings, connection test, user lookup",
     "admin.acl": "See roles, permissions and who holds them",
     "admin.audit.view": "Read the audit log",

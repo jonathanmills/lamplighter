@@ -213,7 +213,7 @@ def _join_or(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
 
 
-_VERBS = {"report": "Logs (and changes nothing)", "purge": "DELETES"}
+_VERBS = {"report": "Logs (and changes nothing)", "purge": "DELETES", "rmdir": "REMOVES the empty"}
 
 
 def _trigger_words(tr: Trigger) -> str:
@@ -231,11 +231,12 @@ def summary(doc: PolicyDoc) -> str:
         out.append("Disabled: it is not written to the configuration.")
     verb = _VERBS[t.key]
     for r in doc.rules:
+        noun = t.noun
         if r.fileclasses:
-            which = ("files in fileclass " if len(r.fileclasses) == 1 else "files in fileclasses ") + \
+            which = (f"{noun} in fileclass " if len(r.fileclasses) == 1 else f"{noun} in fileclasses ") + \
                 _join_or(r.fileclasses)
         else:
-            which = "files that no other rule targets"
+            which = f"{noun} that no other rule targets"
         cond = f", if {group_words(r.condition)}" if r.condition.items else ""
         out.append(f"Rule {r.name}: {verb} {which}{cond}.")
     if doc.triggers:
@@ -245,7 +246,7 @@ def summary(doc: PolicyDoc) -> str:
     p = doc.params
     limits = []
     if p.max_action_count is not None:
-        limits.append(f"{p.max_action_count} files")
+        limits.append(f"{p.max_action_count} {t.noun}")
     if p.max_action_volume is not None:
         limits.append(human_size(p.max_action_volume))
     if limits:

@@ -22,6 +22,7 @@ almost nothing.
 
 from __future__ import annotations
 
+import logging
 import math
 import random
 import re
@@ -31,9 +32,11 @@ from fnmatch import fnmatchcase
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import OperationalError
 
 from .schema import ATTRIBUTES, Condition, Group, Kind, PolicyDoc, duration_seconds, size_bytes
 
+log = logging.getLogger("lamplighter_webui.policyeditor.impact")
 KB, MB, GB, TB = 1 << 10, 1 << 20, 1 << 30, 1 << 40
 DAY = 86400
 SIZE_EDGES = [0, KB, 4 * KB, 32 * KB, 64 * KB, MB, 16 * MB, 100 * MB, 128 * MB, 512 * MB,
@@ -41,6 +44,7 @@ SIZE_EDGES = [0, KB, 4 * KB, 32 * KB, 64 * KB, MB, 16 * MB, 100 * MB, 128 * MB, 
 AGE_EDGES = [0, DAY, 7 * DAY, 14 * DAY, 30 * DAY, 60 * DAY, 90 * DAY, 182 * DAY,
              365 * DAY, 2 * 365 * DAY, 3 * 365 * DAY, 5 * 365 * DAY]
 NO_VALUE = 255          # band of a NULL attribute (the core cannot match it)
+DIRCOUNT_SECONDS = 10.0  # at most this long counting sampled directories' entries
 NARROW = 255            # fileclass lists are grouped on their first 255 bytes
 
 # The core's entry type names in config vs. in ENTRIES.type
@@ -156,6 +160,11 @@ def scope_types(doc: PolicyDoc) -> set[str]:
     return {CONFIG_TO_DB_TYPE[t] for t in doc.policy_type.scope_types}
 
 
+def scope_conditions(doc: PolicyDoc) -> list[Condition]:
+    """The rest of the type's scope (e.g. dircount == 0), as conditions."""
+    return [Condition(attr=a, op=o, value=v) for a, o, v in doc.policy_type.scope_conditions]
+
+
 # --- tier 1: the histogram --------------------------------------------------------
 
 HIST_ATTRS = {"size", "last_access", "last_mod", "type"}
@@ -193,8 +202,9 @@ class Estimate:
     high_entries: int = 0
     low_bytes: int = 0
     high_bytes: int = 0
-    scope_entries: int = 0      # entries in the policy's scope (all its types)
+    scope_entries: int = 0      # entries of the policy's types that may be in its scope
     scope_bytes: int = 0
+    scope_exact: bool = True    # False: part of the scope (e.g. dircount == 0) is unknown here
     rules: dict[str, list[int]] = field(default_factory=dict)   # name -> [low_n, high_n, low_b, high_b]
     unevaluated: list[str] = field(default_factory=list)
     truncated_lists: int = 0    # entries whose fileclass list was too long to read
@@ -206,7 +216,8 @@ class Estimate:
     def as_dict(self) -> dict:
         return {"low": {"entries": self.low_entries, "bytes": self.low_bytes},
                 "high": {"entries": self.high_entries, "bytes": self.high_bytes},
-                "exact": self.exact, "scope": {"entries": self.scope_entries, "bytes": self.scope_bytes},
+                "exact": self.exact, "scope": {"entries": self.scope_entries, "bytes": self.scope_bytes,
+                                               "exact": self.scope_exact},
                 "rules": [{"rule": k, "low": {"entries": v[0], "bytes": v[2]},
                            "high": {"entries": v[1], "bytes": v[3]}} for k, v in self.rules.items()],
                 "unevaluated": self.unevaluated, "truncated_lists": self.truncated_lists}
@@ -216,10 +227,16 @@ def estimate(doc: PolicyDoc, cells: list[Cell]) -> Estimate:
     """Tier 1: the policy on every histogram cell."""
     est = Estimate(rules={r.name: [0, 0, 0, 0] for r in doc.rules})
     types = scope_types(doc)
+    scope = scope_conditions(doc)
     unevaluated: set[str] = set()
     for cell in cells:
         if cell.type not in types:
             continue
+        in_scope = k_and(hist_atom(c, cell, unevaluated) for c in scope)
+        if in_scope is False:
+            continue
+        if in_scope is None:
+            est.scope_exact = False
         est.scope_entries += cell.entries
         est.scope_bytes += cell.bytes
         rule = rule_for(doc, None if cell.cut else classes_of(cell.fileclass))
@@ -230,7 +247,7 @@ def estimate(doc: PolicyDoc, cells: list[Cell]) -> Estimate:
             est.high_entries += cell.entries
             est.high_bytes += cell.bytes
             continue
-        v = eval_group(rule.condition, lambda c: hist_atom(c, cell, unevaluated))
+        v = k_and([in_scope, eval_group(rule.condition, lambda c: hist_atom(c, cell, unevaluated))])
         tally = est.rules[rule.name]
         if v is True:
             est.low_entries += cell.entries
@@ -322,8 +339,8 @@ def load_cells(store: Engine) -> tuple[int, int, list[Cell]] | None:
 # --- tier 2: sampling ---------------------------------------------------------------
 
 PATH_ATTRS = {"path", "tree", "name", "iname"}
-SAMPLE_UNSUPPORTED = {"depth", "dircount", "ost_pool", "ost_index"}
-_COLUMNS = {"owner": "uid", "group": "gid", "nlink": "nlink", "projid": "projid"}
+SAMPLE_UNSUPPORTED = {"depth", "ost_pool", "ost_index"}
+_COLUMNS = {"owner": "uid", "group": "gid", "nlink": "nlink", "projid": "projid", "dircount": "dircount"}
 _TIME_COLUMNS = {"last_access": "last_access", "last_mod": "last_mod", "creation": "creation_time",
                  "last_mdchange": "last_mdchange"}
 
@@ -368,7 +385,7 @@ class Row:
 
 def row_atom(c: Condition, row: Row, now: int, unevaluated: set[str]) -> bool | None:
     a = ATTRIBUTES[c.attr]
-    if c.attr in SAMPLE_UNSUPPORTED:
+    if c.attr in SAMPLE_UNSUPPORTED or (c.attr == "dircount" and "dircount" not in row.values):
         unevaluated.add(a.label)
         return None
     if c.attr == "type":
@@ -401,6 +418,61 @@ def row_atom(c: Condition, row: Row, now: int, unevaluated: set[str]) -> bool | 
     if x is None:
         return False
     return compare(c.op, x, x, v)
+
+
+def needs_dircount(doc: PolicyDoc) -> bool:
+    from .schema import _conditions
+    return (any(a == "dircount" for a, _, _ in doc.policy_type.scope_conditions)
+            or any(c.attr == "dircount" for r in doc.rules for c in _conditions(r.condition)))
+
+
+def _row_of(r, named: tuple[str | None, str | None]) -> "Row":
+    row = Row(_s(r[1]), _s(r[2]), None if r[3] is None else int(r[3]),
+              {"uid": _s(r[4]), "gid": _s(r[5]), "last_access": r[6], "last_mod": r[7],
+               "creation_time": r[8], "last_mdchange": r[9], "nlink": r[10], "projid": r[11]})
+    row.name, row.path = named
+    return row
+
+
+def _dircounts(c: Connection, dir_ids: list, cap: int, deadline: float) -> dict:
+    """Entries per sampled directory, counted up to ``cap`` at most: one
+    indexed range read of NAMES (parent_id) with a LIMIT per directory, so a
+    directory with millions of children costs no more than a small one.
+    cap 1 answers "empty?"; otherwise cap is one more than the largest number
+    a rule compares dircount with, which keeps every comparison exact.
+    Directories not done by ``deadline``, or whose statement hits its time
+    cap, are left out (unevaluated); the others keep their result.
+    """
+    out: dict = {}
+    q = text(f"SELECT COUNT(*) FROM (SELECT 1 FROM NAMES WHERE parent_id = :p LIMIT {int(cap)}) t")
+    for d in dir_ids:
+        if time.monotonic() > deadline:
+            log.warning("impact sample: %d directories left uncounted (time budget)", len(dir_ids) - len(out))
+            break
+        try:
+            out[d] = int(c.execute(q, {"p": d}).scalar())
+        except OperationalError as e:
+            if not _statement_timeout(e):
+                raise
+            log.warning("impact sample: counting a directory's entries timed out")
+    return out
+
+
+def _statement_timeout(e: OperationalError) -> bool:
+    """MariaDB's max_statement_time (error 1969)."""
+    return bool(getattr(e, "orig", None) and getattr(e.orig, "args", (None,))[0] == 1969)
+
+
+def _dircount_cap(doc: PolicyDoc) -> int:
+    """How many entries to read per directory at most: 1 when the scope
+    requires an empty directory (one entry decides; rules then only ever see
+    0), else one more than the largest number a rule compares dircount with."""
+    from .schema import _conditions
+    if any(a == "dircount" and o == "==" and int(v) == 0 for a, o, v in doc.policy_type.scope_conditions):
+        return 1
+    values = [int(v) for a, _, v in doc.policy_type.scope_conditions if a == "dircount"]
+    values += [int(c.value) for r in doc.rules for c in _conditions(r.condition) if c.attr == "dircount"]
+    return max(values, default=0) + 1
 
 
 def needs_paths(doc: PolicyDoc) -> bool:
@@ -485,7 +557,9 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
     rng = rng or random.Random()
     out = Sample(total_entries=total_entries)
     types = scope_types(doc)
+    scope = scope_conditions(doc)
     paths = needs_paths(doc)
+    counts = needs_dircount(doc)
     unevaluated: set[str] = set()
     with source.connect() as c:
         c.execute(text(f"SET SESSION max_statement_time = {float(statement_seconds)}"))
@@ -514,22 +588,43 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
                     params["b"] = b
                 groups.append(_rows(c, " AND ".join(conds) or "TRUE", params, per))
         named = _attach_paths(c, [r for g in groups for r in g], fs_root) if paths else {}
+        rows = [[_row_of(r, named.get(r[0], (None, None)) if paths else (None, None)) for r in g] for g in groups]
+        if counts:
+            # Count entries only where it can change the answer: directories a
+            # rule targets whose other conditions do not already rule them out.
+            todo = []
+            for g, rs in zip(groups, rows):
+                for r, row in zip(g, rs):
+                    if row.type != "dir" or row.type not in types:
+                        continue
+                    rule = rule_for(doc, classes_of(row.fileclass))
+                    if rule is None:
+                        continue
+                    scratch: set[str] = set()
+                    pre = k_and([k_and(row_atom(x, row, now, scratch) for x in scope),
+                                 eval_group(rule.condition, lambda x: row_atom(x, row, now, scratch))])
+                    if pre is not False:
+                        todo.append((r[0], row))
+            counted = _dircounts(c, [i for i, _ in todo], _dircount_cap(doc), time.monotonic() + DIRCOUNT_SECONDS)
+            for i, row in todo:
+                if i in counted:
+                    row.values["dircount"] = counted[i]          # absent: unevaluated
 
     per_stratum = []
-    for g in groups:
+    for g, rs in zip(groups, rows):
         acc = [len(g), 0, 0, 0, 0, 0]     # rows, low n, high n, low bytes, high bytes, high bytes^2
-        for r in g:
-            row = Row(_s(r[1]), _s(r[2]), None if r[3] is None else int(r[3]),
-                      {"uid": _s(r[4]), "gid": _s(r[5]), "last_access": r[6], "last_mod": r[7],
-                       "creation_time": r[8], "last_mdchange": r[9], "nlink": r[10], "projid": r[11]})
+        for row in rs:
             if row.type not in types:
                 continue
-            if paths:
-                row.name, row.path = named.get(r[0], (None, None))
+            # the rule first: the scope is looked at only where it can matter,
+            # so an uncounted directory no rule selects is not "unevaluated"
             rule = rule_for(doc, classes_of(row.fileclass))
             if rule is None:
                 continue
-            v = eval_group(rule.condition, lambda cnd: row_atom(cnd, row, now, unevaluated))
+            rv = eval_group(rule.condition, lambda cnd: row_atom(cnd, row, now, unevaluated))
+            if rv is False:
+                continue
+            v = k_and([k_and(row_atom(cnd, row, now, unevaluated) for cnd in scope), rv])
             size = row.size or 0
             if v is True:
                 acc[1] += 1

@@ -19,10 +19,11 @@ without editing configuration files by hand. Design and test plan:
   engine's own parser (`lamplighter --test-syntax`) against the whole
   configuration, on a scratch copy in which every `password_file` points at
   a dummy: the web UI never needs Robinhood's database password.
-- **Types:** `report` (logs what matches, changes nothing) and `purge`
-  (Robinhood's `cleanup` template: `common.unlink`; each rule needs a
-  condition).
-- **Two-person approval for purges.** A saved purge is a draft; the files
+- **Types:** `report` (logs what matches, changes nothing), `purge`
+  (Robinhood's `cleanup` template: `common.unlink`) and `rmdir` (Robinhood's
+  `rmdir_empty`: `common.rmdir` on empty directories, never recursive). A
+  rule of a destructive type needs at least one condition.
+- **Two-person approval for purges and rmdir.** A saved one is a draft; the files
   keep the last approved revision until someone with `policy.approve` who
   wrote no part of the change reviews its diff and approves it. Disabling
   or deleting one takes effect at once.
