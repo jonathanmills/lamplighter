@@ -163,3 +163,25 @@ def test_large_policy(checker):
     r = checker.validate(Editor.files_for([d]))
     assert r.ok, r.output
     del rng
+
+
+def test_password_file_in_an_included_file(tmp_path):
+    """The ListManager block lives in an included file, and its password file
+    is out of reach (here: missing). The check must still pass: every
+    password_file in the include tree is redirected to a dummy."""
+    base = Path("/devenv/engine/lamplighter.conf").read_text()
+    shared = tmp_path / "includes" / "site.inc"
+    shared.parent.mkdir()
+    shared.write_text(base.replace("password_file = /devenv/engine/db.password",
+                                   "password_file = /etc/lamplighter.d/.no-such-password"))
+    main = tmp_path / "lustre1.conf"
+    main.write_text('%include "includes/site.inc"\n%include "/var/lib/lamplighter/policies.d/index.conf"\n')
+    c = CoreSyntaxChecker(binary=BINARY, main_config=str(main), managed_dir="/var/lib/lamplighter/policies.d",
+                          extra_env={"LD_LIBRARY_PATH": LIBS})
+    r = c.validate(Editor.files_for(golden("good_minimal")))
+    assert r.ok, r.output
+    # and a real error in the included file names that file, not a scratch copy
+    shared.write_text(shared.read_text() + "@\n")         # the lexer names the file and line
+    r = c.validate(Editor.files_for([]))
+    assert not r.ok and "lamplighter-pe-" not in r.output
+    assert any(str(shared) in e.message or e.file == str(shared) for e in r.errors), r.output

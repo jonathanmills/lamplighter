@@ -19,13 +19,13 @@ exits; it does not connect to the database). The spike on 2026-12-05
 - lexer errors name the file and line; policy errors give only a line;
 - it opens the ListManager password_file, and fails if it cannot.
 
-So the checker builds a scratch copy: the managed files, and a copy of the
-main config in which exactly two things are redirected: the %include of the
-managed index (to the scratch copy) and password_file (to an empty dummy,
-so the web UI never needs Robinhood's database password). Relative
-%include names in the main config are made absolute, as the copy lives
-elsewhere. The site's other files are read in place. Nothing is ever
-written outside the scratch directory.
+So the checker builds a scratch copy: the managed files, and copies of the
+site's config and every file it includes, in which exactly two things are
+redirected: the %include of the managed index (to the candidate set) and
+every password_file (to an empty dummy, so the web UI never needs
+Robinhood's database password, wherever the ListManager block lives).
+Nothing is ever written outside the scratch directory, and at most two
+checker processes run at once.
 
 The checker is run with an argument list (never a shell), a minimal
 environment, a timeout, and as the (unprivileged) web UI user.
@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -76,46 +77,92 @@ _WARNING = re.compile(r"\bWARNING:\s*(?P<msg>.*)$")
 _LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[[^]]*\] [^|]*\| ")
 
 
-def prepare_main_config(text: str, config_dir: str, managed_index: str, scratch_index: str,
-                        dummy_password: str) -> tuple[str, int]:
-    """The scratch copy of the main config. Returns (text, index includes found)."""
-    out, found = [], 0
-    for line in text.splitlines():
-        m = _INCLUDE.match(line)
-        if m:
-            path = m.group("path")
-            if path.startswith("$"):
-                pass                               # environment variable: left alone
-            elif os.path.normpath(os.path.join(config_dir, path)) == os.path.normpath(managed_index):
-                line, found = m.group("pre") + scratch_index + m.group("post"), found + 1
-            elif not path.startswith("/"):
-                line = m.group("pre") + os.path.join(config_dir, path) + m.group("post")
-        else:
-            m = _PASSWORD_FILE.match(line)
-            if m:
-                line = m.group("pre") + dummy_password + m.group("post")
-        out.append(line)
-    return "\n".join(out) + "\n", found
+MAX_INCLUDE_DEPTH = 10          # the core's own limit (conf_lex.l)
+MAX_SITE_FILES = 200
 
 
-def parse_output(output: str, rc: int, scratch: str, managed_dir: str) -> tuple[CheckError, ...]:
+def _rewrite(line: str, base_dir: str, include, dummy_password: str) -> str:
+    """One line of a site config file in the scratch copy."""
+    m = _INCLUDE.match(line)
+    if m:
+        path = m.group("path")
+        if path.startswith("$"):
+            return line                            # environment variable: left alone
+        target = os.path.normpath(path if path.startswith("/") else os.path.join(base_dir, path))
+        return m.group("pre") + include(target) + m.group("post")
+    m = _PASSWORD_FILE.match(line)
+    if m:
+        return m.group("pre") + dummy_password + m.group("post")
+    return line
+
+
+def copy_site_config(main_config: str, scratch: str, managed_index: str, scratch_index: str,
+                     dummy_password: str) -> tuple[str, int, dict[str, str]]:
+    """Copy the site's config, and every file it includes, into ``scratch``.
+
+    In the copies, the %include of the managed index points at the
+    candidate set, every password_file at an empty dummy (wherever the
+    ListManager block lives), and every other %include at the copy of its
+    file. Relative names resolve against the including file, as in the
+    core. A file that cannot be read is left included by its own path, so
+    the core reports it. Returns (copy of the main config, managed index
+    includes found, copy path -> original path).
+    """
+    site = os.path.join(scratch, "site")
+    os.makedirs(site, exist_ok=True)
+    managed_index = os.path.normpath(managed_index)
+    originals: dict[str, str] = {}
+    found = 0
+
+    def copy(path: str, depth: int) -> str:
+        nonlocal found
+        if depth > MAX_INCLUDE_DEPTH or len(originals) >= MAX_SITE_FILES:
+            return path                            # the core reports nesting itself
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return path
+        dest = os.path.join(scratch, "main.conf") if depth == 0 else \
+            os.path.join(site, f"{len(originals)}-{os.path.basename(path)}")
+        originals[dest] = path
+
+        def include(target: str) -> str:
+            nonlocal found
+            if target == managed_index:
+                found += 1
+                return scratch_index
+            return copy(target, depth + 1)
+
+        base = os.path.dirname(path)
+        Path(dest).write_text("\n".join(_rewrite(line, base, include, dummy_password)
+                                        for line in text.splitlines()) + "\n", encoding="utf-8")
+        return dest
+
+    main_copy = copy(os.path.abspath(main_config), 0)
+    return main_copy, found, originals
+
+
+def parse_output(output: str, rc: int, scratch: str, managed_dir: str,
+                 originals: dict[str, str] | None = None) -> tuple[CheckError, ...]:
     """Errors from the checker's output (warnings count as errors)."""
+    originals = originals or {}
     def where(msg: str) -> tuple[str | None, int | None]:
         m = _IN_FILE_LINE.search(msg) or _LINE_IN_FILE.search(msg)
         if m:
             f = m.group("file")
             if f.startswith(scratch + "/policies.d/"):
                 f = f[len(scratch) + len("/policies.d/"):]
+            elif f in originals:
+                f = originals[f]                   # a site config file
             elif f.startswith(scratch):
-                f = None                           # the main config copy
+                f = None
             return f, int(m.group("line"))
         m = _LINE.search(msg)
         return None, (int(m.group("line")) if m else None)
 
     def clean(msg: str) -> str:
         msg = re.sub(r"^Error \d+ reading [a-z ]+configuration:\s*", "", msg)
-        msg = msg.replace(scratch + "/policies.d", managed_dir)
-        return msg.replace(scratch + "/main.conf", "<main config>").strip()
+        return _unscratch(msg, scratch, managed_dir, originals).strip()
 
     errors: list[CheckError] = []
     fatal = False
@@ -139,6 +186,18 @@ def parse_output(output: str, rc: int, scratch: str, managed_dir: str) -> tuple[
     return tuple(errors)
 
 
+def _unscratch(text: str, scratch: str, managed_dir: str, originals: dict[str, str]) -> str:
+    """Scratch paths in checker output back to the site's own paths."""
+    for dest in sorted(originals, key=len, reverse=True):
+        text = text.replace(dest, originals[dest])
+    return text.replace(scratch + "/policies.d", managed_dir)
+
+
+# At most this many checker processes at once, process-wide: a slow or
+# hanging checker (e.g. an %include on a stalled mount) must not pile up.
+_RUNS = threading.BoundedSemaphore(2)
+
+
 @dataclass
 class CoreSyntaxChecker:
     binary: str                    # /usr/sbin/lamplighter
@@ -152,11 +211,17 @@ class CoreSyntaxChecker:
         if not os.access(self.binary, os.X_OK):
             return CheckResult(False, (CheckError(f"syntax checker {self.binary} not found"),),
                                available=False)
+        if not os.access(self.main_config, os.R_OK):
+            return CheckResult(False, (CheckError(f"cannot read {self.main_config}"),), available=False)
+        if not _RUNS.acquire(timeout=self.timeout):
+            return CheckResult(False, (CheckError("the syntax checker is busy; try again"),), available=False)
         try:
-            main = Path(self.main_config).read_text(encoding="utf-8")
-        except OSError as e:
-            return CheckResult(False, (CheckError(f"cannot read {self.main_config}: {e.strerror}"),),
-                               available=False)
+            return self._run(files)
+        finally:
+            _RUNS.release()
+
+    def _run(self, files: dict[str, str]) -> CheckResult:
+        index = os.path.join(self.managed_dir, INDEX_NAME)
         with tempfile.TemporaryDirectory(prefix="lamplighter-pe-", dir=self.scratch_parent) as scratch:
             pdir = Path(scratch, "policies.d")
             pdir.mkdir()
@@ -166,29 +231,26 @@ class CoreSyntaxChecker:
                 Path(pdir, name).write_text(text, encoding="utf-8")
             dummy = Path(scratch, "dummy-password")
             dummy.write_text("x\n", encoding="utf-8")
-            text, found = prepare_main_config(
-                main, os.path.dirname(os.path.abspath(self.main_config)),
-                os.path.join(self.managed_dir, INDEX_NAME), str(pdir / INDEX_NAME), str(dummy))
+            main_copy, found, originals = copy_site_config(
+                self.main_config, scratch, index, str(pdir / INDEX_NAME), str(dummy))
             if found == 0:
                 return CheckResult(False, (CheckError(
-                    f'{self.main_config} has no line %include "{os.path.join(self.managed_dir, INDEX_NAME)}": '
+                    f'neither {self.main_config} nor a file it includes has the line %include "{index}": '
                     "add it so the core reads the editor's policies"),), available=False)
-            Path(scratch, "main.conf").write_text(text, encoding="utf-8")
             env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C", **self.extra_env}
             try:
-                p = subprocess.run([self.binary, "-f", str(Path(scratch, "main.conf")), "--test-syntax"],
+                p = subprocess.run([self.binary, "-f", main_copy, "--test-syntax"],
                                    cwd=scratch, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                    text=True, timeout=self.timeout, check=False)
             except subprocess.TimeoutExpired:
                 return CheckResult(False, (CheckError(f"the syntax checker took longer than {self.timeout:g}s"),),
                                    available=False)
             output = (p.stdout + p.stderr).strip()
-            errors = parse_output(output, p.returncode, scratch, self.managed_dir)
+            errors = parse_output(output, p.returncode, scratch, self.managed_dir, originals)
             ok = p.returncode == 0 and not errors and "has been read successfully" in output
             if not ok and not errors:
                 errors = (CheckError(f"unexpected checker output (exit {p.returncode})"),)
-            return CheckResult(ok, errors, output.replace(scratch + "/policies.d", self.managed_dir)
-                               .replace(scratch + "/main.conf", "<main config>"))
+            return CheckResult(ok, errors, _unscratch(output, scratch, self.managed_dir, originals))
 
 
 @dataclass

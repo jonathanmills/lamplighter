@@ -8,10 +8,11 @@ Every file operation goes through here:
   and every path is confirmed to sit directly in its directory;
 - symbolic links are never followed (O_NOFOLLOW; lstat);
 - writes go to a temp file in the same directory, are fsynced, then
-  renamed over the target, and the directory is fsynced;
-- a file is never deleted: before it is overwritten or removed it is moved
-  to the history directory (or quarantine, for files with no policy row),
-  under a name carrying a UTC timestamp and the reason.
+  renamed over the target, and the directory is fsynced: a file being
+  replaced is never missing, even for a moment;
+- a file is never deleted: before it is replaced it is copied to the
+  history directory (or quarantine), and a file that is removed is moved
+  there, under a name carrying a UTC timestamp and the reason.
 """
 
 from __future__ import annotations
@@ -136,6 +137,46 @@ class ManagedDir:
         if "/" in name or name in (".", "..") or "\0" in name:
             raise UnsafePath(f"refusing name {name!r}")
         src = self.root / name
+        dest = self._dest(dest_dir, name, reason)
+        os.rename(src, dest)
+        self._sync_dir(self.root)
+        self._sync_dir(dest_dir)
+        return dest
+
+    def backup(self, name: str, to: str, reason: str) -> Path:
+        """Keep a copy of an entry before it is replaced (atomically) by write().
+
+        The entry stays in place, so a failed write leaves the old file, never
+        a gap. A regular file is copied byte for byte; a symbolic link is
+        recreated (never followed). Anything else raises UnsafePath: the
+        caller moves it aside instead.
+        """
+        dest_dir = {"history": self.history, "quarantine": self.quarantine}[to]
+        if not re.fullmatch(r"[a-z-]{1,32}", reason):
+            raise ValueError("bad reason")
+        src = self._path(self.root, name)
+        st = os.lstat(src)
+        dest = self._dest(dest_dir, name, reason)
+        if stat.S_ISLNK(st.st_mode):
+            os.symlink(os.readlink(src), dest)
+        elif stat.S_ISREG(st.st_mode):
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+                try:
+                    while chunk := os.read(fd, 1 << 20):
+                        os.write(out, chunk)
+                    os.fsync(out)
+                finally:
+                    os.close(out)
+            finally:
+                os.close(fd)
+        else:
+            raise UnsafePath(f"{src} is neither a file nor a link")
+        self._sync_dir(dest_dir)
+        return dest
+
+    def _dest(self, dest_dir: Path, name: str, reason: str) -> Path:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:80]
         dest = dest_dir / f"{safe}.{stamp}.{reason}"
@@ -143,10 +184,10 @@ class ManagedDir:
         while os.path.lexists(dest):
             n += 1
             dest = dest_dir / f"{safe}.{stamp}.{reason}.{n}"
-        os.rename(src, dest)
-        self._sync_dir(self.root)
-        self._sync_dir(dest_dir)
         return dest
+
+    def exists(self, name: str) -> bool:
+        return os.path.lexists(self._path(self.root, name))
 
     @staticmethod
     def _sync_dir(d: Path) -> None:

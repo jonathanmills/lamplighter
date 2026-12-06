@@ -375,3 +375,115 @@ def test_file_failure_after_save_keeps_the_row(env, monkeypatch):
     r = ed.save(mk("p1"), None, "alice")
     assert r["saved"] and not r["files"]["written"] and "read-only" in r["files"]["reason"]
     assert repo.get("p1") is not None
+
+
+# --- review fixes (2026-12-05 cloud review) -----------------------------------
+
+def test_index_created_in_every_mode(env):
+    ed, repo, managed, _ = env
+    ed.write_enabled = False
+    assert ed.ensure_index() is True
+    assert disk(managed) == {INDEX_NAME: render_index([])}
+    assert ed.ensure_index() is False
+
+
+def test_adopt_pending_survives_a_save(env):
+    """Editor files waiting for adoption are never quarantined by a save."""
+    ed, repo, managed, _ = env
+    old = render(mk("p1")).text
+    managed.write("p1.conf", old)
+    managed.write(INDEX_NAME, render_index(["p1"]))
+    assert ed.reconcile(apply=True).status == "adopt-pending"
+    r = ed.save(mk("p2", fc="genomics"), None, "bob")          # rows now exist
+    assert r["saved"] and not r["files"]["written"] and "adopt" in r["files"]["reason"]
+    assert disk(managed) == {"p1.conf": old, INDEX_NAME: render_index(["p1"])}
+    assert moved(managed.quarantine) == []
+    rep = ed.reconcile(apply=True, adopt=True)
+    assert rep.status == "ok" and set(disk(managed)) == {"p1.conf", "p2.conf", INDEX_NAME}
+
+
+def test_replace_never_leaves_a_gap(env, monkeypatch):
+    """A failed write during a replace leaves the old file in place."""
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    (managed.root / "p1.conf").write_text("# hand edited\n")
+
+    def boom(name, text):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(managed, "write", boom)
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "error"
+    assert disk(managed)["p1.conf"] == "# hand edited\n"         # still there for the index
+    assert [(managed.history / n).read_text() for n in moved(managed.history)] == ["# hand edited\n"]
+
+
+@pytest.mark.parametrize("kind", ["latin1", "symlink", "directory"])
+def test_unreadable_wanted_file_is_replaced_not_lost(env, tmp_path, kind):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    target = managed.root / "p1.conf"
+    target.unlink()
+    if kind == "latin1":
+        target.write_bytes(b"# caf\xe9\n")
+    elif kind == "symlink":
+        (tmp_path / "elsewhere.conf").write_text("x")
+        os.symlink(tmp_path / "elsewhere.conf", target)
+    else:
+        target.mkdir()
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "ok", rep
+    assert [(a.kind, a.reason) for a in rep.actions] == [("replace", "unreadable")]
+    assert disk(managed)["p1.conf"] == render(mk("p1")).text   # present, correct, a plain file
+    assert not os.path.islink(target)
+    assert len(moved(managed.quarantine)) == 1
+    if kind == "symlink":
+        assert (tmp_path / "elsewhere.conf").read_text() == "x"   # never followed
+
+
+def test_unreadable_index_is_replaced(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    (managed.root / INDEX_NAME).write_bytes(b"\xff\xfe")
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "ok"
+    assert disk(managed)[INDEX_NAME] == render_index(["p1"])
+
+
+def test_checker_timeout_blames_no_policy(env):
+    """A per-policy check that cannot run must not remove that policy."""
+    ed, repo, managed, checker = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    bad = mk("p2", fc="no_such_class")
+    repo.rows["p2"] = StoredPolicy("p2", ID.fs_name, ID.db_name, json.loads(canonical_json(bad)), 1, True, 0, "x")
+    real = checker.validate
+
+    def flaky(files):
+        if set(files) == {"p1.conf", INDEX_NAME}:          # p1 checked on its own: times out
+            return CheckResult(False, (CheckError("took longer than 30s"),), available=False)
+        return real(files)
+    checker.validate = flaky
+    before = disk(managed)
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "checker-unavailable"
+    assert disk(managed) == before and moved(managed.history) == []
+
+
+def test_busy_lock_is_a_conflict(env):
+    ed, repo, managed, _ = env
+    repo.locked = True
+    with pytest.raises(Conflict):
+        ed.save(mk("p1"), None, "alice")
+
+
+def test_save_clears_stale_problems(env):
+    ed, repo, managed, _ = env
+    ed.write_enabled = False
+    bad = mk("p1", fc="no_such_class")
+    repo.rows["p1"] = StoredPolicy("p1", ID.fs_name, ID.db_name, json.loads(canonical_json(bad)), 1, True, 0, "x")
+    assert "p1" in ed.reconcile().invalid
+    assert ed.save(mk("p1"), 1, "bob")["saved"]
+    assert "p1" not in ed.last_report.invalid

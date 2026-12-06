@@ -140,10 +140,14 @@ monitoring:
 # The Policy Editor (doc/policy-editor.md): policies made in the web UI,
 # stored in lamplighter_webui and written one file each to managed_dir.
 # Off by default. To enable it:
-#   1. add ONE line to the filesystem's hand-written config (core_config):
+#   1. add ONE line to the filesystem's hand-written config (core_config),
+#      or to a file it includes:
 #        %include "/var/lib/lamplighter/policies.d/index.conf"
+#      The package creates that file empty (no policies), and the web UI
+#      keeps it there in every mode, so the daemon always finds it.
 #   2. let this service read that config and the files it includes (not the
-#      database password file, which the editor never needs), e.g.
+#      database password file, which the editor never needs, wherever the
+#      ListManager block lives), e.g.
 #        chgrp lamplighter-webui /etc/lamplighter.d/lustre1.conf
 #        chmod 0640 /etc/lamplighter.d/lustre1.conf
 #   3. start with write_enabled: false: saving updates the stored policies

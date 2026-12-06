@@ -264,6 +264,7 @@ export function PolicyEditorForm() {
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string; files?: PeFiles } | null>(null);
   const seq = useRef(0);
+  const [retry, setRetry] = useState(0);   // bumped when the checker was busy (503)
 
   useEffect(() => {
     if (!id) return;
@@ -283,11 +284,16 @@ export function PolicyEditorForm() {
     const mine = ++seq.current;
     setChecking(true);
     const t = setTimeout(() => {
-      api.pePreview(clean(doc)).then((p) => { if (mine === seq.current) setPreview(p); })
-        .catch(() => {}).finally(() => { if (mine === seq.current) setChecking(false); });
+      api.pePreview(clean(doc)).then((p) => { if (mine === seq.current) { setPreview(p); setChecking(false); } })
+        .catch((e) => {
+          if (mine !== seq.current) return;
+          // busy checker: ask again shortly (the newest form state only)
+          if (e instanceof ApiError && e.status === 503) setTimeout(() => { if (mine === seq.current) setRetry((n) => n + 1); }, 2000);
+          else setChecking(false);
+        });
     }, 450);
     return () => clearTimeout(t);
-  }, [doc, stored, mayEdit]);
+  }, [doc, stored, mayEdit, retry]);
 
   if (err) return <LoadError err={err} what="The policy editor" />;
   if (loadErr) return <LoadError err={loadErr} what="This policy" />;

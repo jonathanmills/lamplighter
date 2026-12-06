@@ -231,6 +231,10 @@ export class PeRejected extends Error {
 async function peSend(method: string, path: string, body: unknown): Promise<PeSaved> {
   const r = await fetch("/api/v1/policy-editor" + path, { method, credentials: "same-origin",
     headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (r.status === 401) {
+    window.location.assign("/auth/login");
+    throw new ApiError(401, "Not signed in.");
+  }
   if (r.status === 422) {
     const b = await r.json();
     throw new PeRejected({ saved: false, valid: false, text: null, summary: null, check: null, errors: [], ...b });

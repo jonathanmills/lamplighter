@@ -18,8 +18,8 @@ The rules (doc/policy-editor.md, "State and reconciliation"):
 7. A stored policy that fails validation is NOT written (its file, if any,
    is moved to history and dropped from the index); it is flagged and
    start-up continues. A missing policy is safe; a wrong one is not.
-8. First run (empty table, editor-written files present): nothing is
-   touched until an operator adopts the files into the table.
+8. Editor-written files with no row (first run, or rows lost to a
+   restore): nothing is touched until an operator adopts them.
 
 Writes happen only in "apply" mode, which needs policy_editor.write_enabled.
 Otherwise the same plan is computed and returned as a report ("would
@@ -30,6 +30,7 @@ change reports that a restart of lamplighter@<fs> is needed.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -38,12 +39,13 @@ from dataclasses import asdict, dataclass, field
 from pydantic import ValidationError
 
 from .checker import CheckError, CheckResult, SyntaxChecker
-from .managed import ManagedDir, policy_file
+from .managed import ManagedDir, UnsafePath, policy_file
 from .render import INDEX_NAME, canonical_json, embedded_doc, render, render_index
 from .schema import PolicyDoc
 from .state import Conflict, PolicyRepo
 
 log = logging.getLogger("lamplighter_webui.policyeditor")
+LOCK_WAIT = 5        # seconds; below the store connection's 10 s read timeout
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,9 @@ class Editor:
                 good.append(d)
                 continue
             r = self.checker.validate(self.files_for([d]))
+            if not r.available:
+                # a timeout or a busy checker blames no policy: stop here
+                return [], {}, r
             if r.ok:
                 good.append(d)
             else:
@@ -207,9 +212,7 @@ class Editor:
         atomic rename. If the file step fails the row still holds the truth
         and the next reconcile repairs the disk.
         """
-        with self._mutex, self.repo.lock(timeout=10) as got:
-            if not got:
-                raise Conflict("another change to the policy files is in progress; try again")
+        with self._change_lock():
             preview = self.preview(doc)
             if not preview["check"]["ok"]:
                 return {"saved": False, **preview}
@@ -224,19 +227,55 @@ class Editor:
             else:
                 row = self.repo.update(doc.id, revision, payload, user, text_before,
                                        preview["text"] if doc.enabled else None)
+            self._forget_problems(doc.id)
             files = self._sync_files(changed={doc.id})
             return {"saved": True, "revision": row.revision, **preview, "files": files}
 
     def delete(self, policy_id: str, revision: int, user: str) -> dict:
-        with self._mutex, self.repo.lock(timeout=10) as got:
-            if not got:
-                raise Conflict("another change to the policy files is in progress; try again")
+        with self._change_lock():
             old = self.repo.get(policy_id)
             if old is None:
                 raise Conflict(f"no policy {policy_id}")
             text_before = render(parse_doc(old.doc)).text if _parses(old.doc) else None
             self.repo.delete(policy_id, revision, user, text_before)
+            self._forget_problems(policy_id)
             return {"deleted": True, "files": self._sync_files(deleted={policy_id})}
+
+    @contextlib.contextmanager
+    def _change_lock(self):
+        """This process's mutex, then the database lock shared by instances.
+
+        Both waits are bounded, and the database wait stays well under the
+        store connection's 10 s read timeout, so a busy lock is a 409
+        ("try again"), never a dropped connection.
+        """
+        if not self._mutex.acquire(timeout=LOCK_WAIT * 3):
+            raise Conflict("another change to the policy files is in progress; try again")
+        try:
+            with self.repo.lock(timeout=LOCK_WAIT) as got:
+                if not got:
+                    raise Conflict("another change to the policy files is in progress; try again")
+                yield
+        finally:
+            self._mutex.release()
+
+    def _forget_problems(self, policy_id: str) -> None:
+        """A save or delete supersedes what the last reconcile said about it."""
+        if self.last_report is not None:
+            self.last_report.invalid.pop(policy_id, None)
+
+    def ensure_index(self) -> bool:
+        """Create an empty index.conf if there is none, in any mode.
+
+        The hand-written config %includes it, and the core refuses to start
+        when an included file is missing. An empty include list loads no
+        policy, so it is always safe, even with writes off. True if created.
+        """
+        if self.managed.exists(INDEX_NAME):
+            return False
+        self.managed.write(INDEX_NAME, render_index([]))
+        log.info("policy editor: created an empty %s", self.managed.root / INDEX_NAME)
+        return True
 
     def _sync_files(self, changed: set[str] = frozenset(), deleted: set[str] = frozenset()) -> dict:
         """After a row change: bring that file and the index in line (if allowed)."""
@@ -260,12 +299,16 @@ class Editor:
 
     def reconcile(self, apply: bool = False, adopt: bool = False) -> Report:
         apply = apply and self.write_enabled
-        with self._mutex:
-            try:
-                report = self._reconcile(apply=apply, adopt=adopt)
-            except Exception as e:      # noqa: BLE001 - report, never crash start-up
-                log.exception("policy reconcile failed")
-                report = Report(mode="apply" if apply else "report", status="error", message=str(e))
+        if not self._mutex.acquire(timeout=LOCK_WAIT * 3):
+            return Report(mode="apply" if apply else "report", status="locked",
+                          message="another change to the policy files is in progress")
+        try:
+            report = self._reconcile(apply=apply, adopt=adopt)
+        except Exception as e:      # noqa: BLE001 - report, never crash start-up
+            log.exception("policy reconcile failed")
+            report = Report(mode="apply" if apply else "report", status="error", message=str(e))
+        finally:
+            self._mutex.release()
         self.last_report = report
         self._log(report)
         return report
@@ -313,10 +356,13 @@ class Editor:
                 if d is not None and d.id == pid and render(d).text == text:
                     adoptable[pid] = d
             rep.adoptable = sorted(adoptable)
-            if adoptable and not rows and not adopt:
+            if adoptable and not adopt:
+                # First run, or rows lost (e.g. an older lamplighter_webui
+                # restored): never quarantine editor files a person may still
+                # want. A save or another policy's change waits here too.
                 rep.status = "adopt-pending"
-                rep.message = (f"first run: {len(adoptable)} policy files written by the editor have no "
-                               "row; nothing is changed until an operator adopts them")
+                rep.message = (f"{len(adoptable)} policy files written by the editor have no stored policy; "
+                               "nothing is changed until an operator adopts them (or moves them away)")
                 return rep
             if adopt:
                 docs += list(adoptable.values())
@@ -346,7 +392,9 @@ class Editor:
             for name, text in sorted(desired.items()):
                 if name == INDEX_NAME:
                     continue
-                if name not in files:
+                if name in other:
+                    writes.append(Action("replace", name, "unreadable"))
+                elif name not in files:
                     writes.append(Action("write", name, "missing"))
                 elif files[name] != text:
                     writes.append(Action("replace", name,
@@ -356,7 +404,8 @@ class Editor:
             index_action = None
             if files.get(INDEX_NAME) != desired[INDEX_NAME]:
                 index_action = Action("write-index", INDEX_NAME,
-                                      "missing" if INDEX_NAME not in files
+                                      "unreadable" if INDEX_NAME in other
+                                      else "missing" if INDEX_NAME not in files
                                       else "updated" if held else "diverged")
             for name in sorted(files):
                 if name == INDEX_NAME or name in desired:
@@ -373,7 +422,8 @@ class Editor:
                 else:
                     removals.append(Action("quarantine", name, "orphan"))
             for name in other:
-                removals.append(Action("quarantine", name, "unexpected"))
+                if name not in desired:         # unreadable wanted names are replaced above
+                    removals.append(Action("quarantine", name, "unexpected"))
             rep.actions = writes + ([index_action] if index_action else []) + removals
             if rep.invalid:
                 rep.message = f"{len(rep.invalid)} stored policies fail validation and are not written"
@@ -410,16 +460,26 @@ class Editor:
                              "reconcile", files[a.target], action="adopt")
             return
         if a.kind == "replace":
-            a.moved_to = str(self.managed.move_aside(a.target, "history", a.reason))
+            self._keep(a)
             if a.reason == "diverged":
-                log.warning("policy file %s differed from the stored policy: moved to %s and rewritten",
+                log.warning("policy file %s differed from the stored policy: copied to %s and rewritten",
                             a.target, a.moved_to)
         self.managed.write(a.target, desired[a.target])
 
     def _write_index(self, a: Action, files, desired) -> None:
-        if INDEX_NAME in files:
-            a.moved_to = str(self.managed.move_aside(INDEX_NAME, "history", a.reason))
+        if a.reason != "missing":
+            self._keep(a)
         self.managed.write(INDEX_NAME, desired[INDEX_NAME])
+
+    def _keep(self, a: Action) -> None:
+        """Copy the file about to be replaced; write() then renames over it,
+        so the name never goes missing. What cannot be copied (e.g. a
+        directory in its place) is moved aside first."""
+        to = "quarantine" if a.reason == "unreadable" else "history"
+        try:
+            a.moved_to = str(self.managed.backup(a.target, to, a.reason))
+        except UnsafePath:
+            a.moved_to = str(self.managed.move_aside(a.target, to, a.reason))
 
     @staticmethod
     def _do(a: Action, fn) -> None:

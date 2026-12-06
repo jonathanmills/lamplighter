@@ -55,11 +55,14 @@ def make_editor(settings: Settings, store_engine) -> Editor | None:
 def start_reconcile(editor: Editor) -> threading.Thread:
     """Start-up reconcile, in the background (the checker may take seconds)."""
     def run():
-        if editor.write_enabled:
-            try:
-                editor.managed.ensure()
-            except OSError as e:
-                log.error("policy editor: cannot prepare %s: %s", editor.managed.root, e)
+        # The directories and an empty index.conf, even with writes off: the
+        # hand-written config includes index.conf, and the core does not
+        # start without it. An empty index loads no policy.
+        try:
+            editor.managed.ensure()
+            editor.ensure_index()
+        except OSError as e:
+            log.error("policy editor: cannot prepare %s: %s", editor.managed.root, e)
         editor.reconcile(apply=editor.write_enabled)
     t = threading.Thread(target=run, name="policy-reconcile", daemon=True)
     t.start()
@@ -145,9 +148,14 @@ def get_policy(request: Request, policy_id: str = PolicyIdPath,
                         for h in ed.repo.history(policy_id, limit=20)]}
 
 
+# Previews run the checker (seconds, possibly) in the shared worker threads:
+# at most this many at once, the rest are refused (503) and the page retries.
+_PREVIEW_SLOTS = threading.BoundedSemaphore(2)
+
+
 @router.post("/preview")
 def preview(request: Request, body: dict = Body(...),
-            p: Principal = Depends(require(Perm.POLICY_EDIT))) -> dict:
+            p: Principal = Depends(require(Perm.POLICY_EDIT))) -> Any:
     """Realtime: Tier 1 always; Tier 2 (the core's parser) unless ``tier2`` is false."""
     ed = _editor(request)
     doc, errors = _tier1(body.get("doc"))
@@ -155,7 +163,13 @@ def preview(request: Request, body: dict = Body(...),
         return {"valid": False, "errors": errors, "text": None, "summary": None, "check": None}
     out = {"valid": True, "errors": [], "summary": summary(doc), "text": render(doc).text, "check": None}
     if body.get("tier2", True):
-        out.update(ed.preview(doc))
+        if not _PREVIEW_SLOTS.acquire(blocking=False):
+            return JSONResponse({"detail": "The syntax checker is busy; try again."}, status_code=503,
+                                headers={"Retry-After": "2"})
+        try:
+            out.update(ed.preview(doc))
+        finally:
+            _PREVIEW_SLOTS.release()
         out["valid"] = out["check"]["ok"]
     return out
 

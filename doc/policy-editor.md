@@ -214,8 +214,19 @@ Reconcile on webui startup:
    syntax): do NOT write it, flag it prominently in the UI, and keep starting
    up. A missing purge policy is safe (it simply does not run); a wrongly
    regenerated one is not.
-8. One-time first-run "adopt existing files" step, so existing policies are
-   imported into the table instead of being quarantined.
+8. Editor-written files with no row (the first run, or rows lost to a restore
+   of `lamplighter_webui`) are never quarantined automatically: nothing in the
+   directory changes, saves included, until an operator adopts them into the
+   table (or moves them away).
+9. `index.conf` always exists: the package creates it empty, and the web UI
+   recreates it if missing, in every mode (writes off included). The core does
+   not start when an included file is missing, and an empty index loads no
+   policy.
+10. Replacing a file never leaves a gap: the old file is copied to history, then
+   the new one is renamed over it. A file with a wanted name that cannot be
+   read (a symlink, non-UTF-8 bytes, too large) is quarantined and rewritten.
+11. A checker run that cannot complete (timeout, busy) blames no policy: the
+   reconcile stops with "checker unavailable" and changes nothing.
 
 Other triggers: a periodic or on-demand drift check (to catch `rm -f` while the
 webui is running). If the daemon is running when files are regenerated, it
@@ -301,8 +312,8 @@ confirms them on a real node with the deployed build.
   deep. So the editor maintains `index.conf` in the managed directory, with one
   relative `%include` per enabled policy, and the hand-written config needs
   exactly one line: `%include "/var/lib/lamplighter/policies.d/index.conf"`.
-  An index with no includes is valid. The checker requires this line in the
-  main config file itself (not in a file it includes).
+  An index with no includes is valid. The line may be in the main config or
+  in any file it includes.
 - **Comments:** `#` and `//` both work, anywhere outside quoted strings. The
   generated header uses `#`. Each file also carries its document as one
   base64 comment line, which makes a file adoptable and shows whether it was
@@ -320,11 +331,13 @@ confirms them on a real node with the deployed build.
 - **No database connection is needed**, but **it opens the ListManager
   `password_file` and fails if it cannot.** The web UI must never be able to
   read Robinhood's database password. So the checker runs on a scratch copy
-  of the main config in which two things are redirected: the managed index
-  include (to the candidate set) and `password_file` (to an empty dummy).
-  Relative includes are made absolute. The site's other config files are read
-  in place, so the web UI user needs read access to them (not to the password
-  file).
+  of the site's config and every file it includes, in which two things are
+  redirected: the managed index include (to the candidate set) and every
+  `password_file` (to an empty dummy), wherever the ListManager block lives.
+  Errors name the site's own files, not the copies. The web UI user needs
+  read access to the config files (not to the password file). At most two
+  checker processes run at once, and previews beyond that are refused (the
+  page retries).
 - **Input:** a file name (`-f`). `/dev/stdin` works for a single file, but not
   with `%include`, so v1 uses a scratch directory. It runs as an unprivileged
   user and writes no log file.

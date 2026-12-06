@@ -64,6 +64,9 @@ su -s /bin/bash lamplighter-webui -c "LAMPLIGHTER_WEBUI_CONFIG=/etc/lamplighter.
 su -s /bin/bash lamplighter-webui -c "touch /var/lib/lamplighter/policies.d/.probe && rm /var/lib/lamplighter/policies.d/.probe" \
    && ! su -s /bin/bash lamplighter-webui -c "touch /var/lib/lamplighter/.probe" 2>/dev/null \
    && ok "lamplighter-webui writes policies.d only, not /var/lib/lamplighter itself"
+[[ $(stat -c "%a %U" /var/lib/lamplighter/policies.d/index.conf) == "644 lamplighter-webui" ]] \
+   && ! grep -q "^%include" /var/lib/lamplighter/policies.d/index.conf \
+   && ok "an empty policies.d/index.conf exists from install (a config can include it at once)"
 # A delivering account (the account a Lustre server delivers snapshots with) joins lamplighter-jobstats only.
 useradd -r -G lamplighter-jobstats -s /bin/bash jsdeliver
 su -s /bin/bash jsdeliver -c "/opt/lamplighter-webui/bin/python /devenv/tools/gen_jobstats.py /var/spool/lamplighter-jobstats" >/dev/null 2>&1 \

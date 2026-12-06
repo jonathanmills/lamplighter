@@ -91,6 +91,14 @@ id -nG lamplighter-webui | grep -qw lamplighter-jobstats || usermod -a -G lampli
 exit 0
 
 %post
+# An empty Policy Editor index, so a hand-written config can %%include it at
+# once (the core does not start if an included file is missing). Left on
+# erase: the core may still include it. The web UI keeps it up to date.
+idx=%{_localstatedir}/lib/lamplighter/policies.d/index.conf
+if [ ! -e "$idx" ]; then
+    /opt/lamplighter-webui/bin/python -c 'import sys; from lamplighter_webui.policyeditor.render import render_index; open(sys.argv[1], "x").write(render_index([]))' "$idx" \
+        && chown lamplighter-webui:lamplighter-webui "$idx" && chmod 0644 "$idx" || :
+fi
 %systemd_post lamplighter-webui.service lamplighter-collector.timer lamplighter-jobstats.timer lamplighter-reports.timer
 
 %preun
