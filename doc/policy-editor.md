@@ -439,7 +439,20 @@ them. Self-service deletion is therefore **done as the user**: a helper
 takes the user's uid, gid and supplementary groups before each `unlink`
 (or `rmdir`), so the kernel (and Lustre) decides, exactly as for `rm`.
 Nothing is granted beyond what the user already has, so no approval is
-involved. Open questions for its design: where the helper runs (a Lustre
+involved.
+
+This honours an uncomfortable fact of POSIX, which the design acknowledges
+rather than hides: owning a file does not guarantee being able to delete it.
+Deleting removes a name from a directory, so the directory decides, not the
+file's own mode. A user's file may sit in a directory owned by someone else
+(a PI, a project account, root) that they cannot write, under a sticky bit,
+or be marked immutable (`chattr +i`, root's doing). In each case the owner
+of the namespace overrides the owner of the file, which can feel like losing
+ownership of one's own data. Lamplighter follows the filesystem's rules all
+the same, as `rm` would, and owes the user an explanation: a refused
+deletion says why (for example "you own this file, but `/proj/x/results`
+belongs to `pi_smith` and is not writable by you") and whom to ask (the
+directory's owner, or a data manager). Open questions for its design: where the helper runs (a Lustre
 client, under the user's identity), how the user's identity reaches it
 from a web session, one-off deletions of a listed set (for example from
 Cold data) versus a standing policy, and the audit trail.
