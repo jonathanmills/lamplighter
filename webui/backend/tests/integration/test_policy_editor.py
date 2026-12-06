@@ -52,7 +52,7 @@ def test_permissions(client, clean):
     oidc_login(client, "alice", "password")                      # viewer: no policy permissions
     assert client.get(f"{API}/policies").status_code == 403
     client.cookies.clear()
-    oidc_login(client, "carol", "password")                      # data manager: view only
+    oidc_login(client, "grace", "password")                      # manager: view only
     assert client.get(f"{API}/policies").status_code == 200
     assert client.get(f"{API}/schema").status_code == 200
     assert send(client, "POST", f"{API}/policies", {"doc": DOC}).status_code == 403
@@ -176,22 +176,26 @@ PURGE = {"id": "it_purge", "type": "purge", "description": "integration test",
                     "condition": {"items": [{"attr": "last_access", "op": ">", "value": "3y"}]}}]}
 
 
+def _as(client, uid):
+    client.cookies.clear()
+    oidc_login(client, uid, "password")
+
+
 def test_purge_two_person_rule(client, clean, settings):
-    oidc_login(client, "dave", "password")                       # drafts (admin: has policy.approve too)
-    r = send(client, "POST", f"{API}/policies", {"doc": PURGE}).json()
+    bounded = {**PURGE, "params": {"max_action_count": 1000, "max_action_volume": "1TB"}}
+    _as(client, "dave")                                           # admin: drafts, never approves
+    r = send(client, "POST", f"{API}/policies", {"doc": bounded}).json()
     assert r["saved"] and r["pending_approval"]
     assert not (MANAGED / "it_purge.conf").exists()
     got = client.get(f"{API}/policies/it_purge").json()
     assert got["pending_approval"] and got["author"] == "dave" and got["approved_revision"] is None
+    assert got["approval"] == {"level": "peer", "reasons": []}
     assert "+    default_action = common.unlink;" in got["diff"]
     assert "lamplighter-policy-doc" not in got["diff"]
-    r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
-    assert r.status_code == 403 and "another person" in r.json()["detail"]
-    client.cookies.clear()
-    oidc_login(client, "alice", "password")                      # viewer: no approve permission
     assert send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1}).status_code == 403
-    client.cookies.clear()
-    oidc_login(client, "carol", "password")                      # policy-approver
+    _as(client, "alice")                                          # viewer: no approve permission
+    assert send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1}).status_code == 403
+    _as(client, "carol")                                          # approver
     r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
     assert r.status_code == 200 and r.json()["approved"], r.text
     assert "common.unlink" in (MANAGED / "it_purge.conf").read_text()
@@ -202,4 +206,19 @@ def test_purge_two_person_rule(client, clean, settings):
     with make_engine(settings.store).connect() as c:
         ev = c.execute(text("SELECT user, outcome FROM audit_log WHERE event = 'policy.approve' "
                             "ORDER BY id DESC LIMIT 3")).all()
-    assert ("carol", "ok") in ev and ("dave", "denied") in ev
+    assert ("carol", "ok") in ev
+
+
+def test_large_purge_needs_management(client, clean):
+    _as(client, "dave")
+    r = send(client, "POST", f"{API}/policies", {"doc": PURGE}).json()      # no per-run limit
+    assert r["saved"] and r["approval"]["level"] == "management"
+    _as(client, "carol")                                          # an approver, not management
+    r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
+    assert r.status_code == 403 and "management" in r.json()["detail"]
+    assert not (MANAGED / "it_purge.conf").exists()
+    _as(client, "grace")                                          # manager + management-approver
+    assert client.get("/api/v1/usage/users").status_code == 200        # sees everything...
+    assert send(client, "POST", f"{API}/policies", {"doc": {**PURGE, "id": "it_x"}}).status_code == 403  # ...edits nothing
+    r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
+    assert r.status_code == 200 and r.json()["approved"], r.text

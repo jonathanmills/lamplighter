@@ -104,7 +104,7 @@ def test_api(client, run, settings):
     r = send(client, "POST", f"{API}/impact/sample", {"doc": OWNER}).json()
     assert r["rows"] > 0 and r["high"]["entries"] > 0
     client.cookies.clear()
-    oidc_login(client, "carol", "password")                 # view only
+    oidc_login(client, "grace", "password")                 # manager: view only
     assert send(client, "POST", f"{API}/impact", {"doc": ALIGNED}).status_code == 403
     assert send(client, "POST", f"{API}/impact/sample", {"doc": ALIGNED}).status_code == 403
 

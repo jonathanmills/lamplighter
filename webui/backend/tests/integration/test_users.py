@@ -22,7 +22,7 @@ def fresh_snapshot(settings):
 
 def test_all_people_from_one_paged_search(directory):
     people = directory.all_people()
-    assert set(people) == {"alice", "bob", "carol", "dave", "erin", "frank"}
+    assert set(people) == {"alice", "bob", "carol", "dave", "erin", "frank", "grace"}
     assert people["frank"].mail == "frank@lamplighter.test" and people["frank"].uid_number == 20006
 
 
@@ -37,7 +37,7 @@ def test_paged_search_survives_small_pages(directory, monkeypatch):
     monkeypatch.setattr(directory, "_paged",
                         lambda conn, base, scope, flt, attrs, page=500: real(conn, base, scope, flt, attrs, page=2))
     directory._bulk.clear()
-    assert len(directory.all_people()) == 6   # 3 pages of 2
+    assert len(directory.all_people()) == 7   # 4 pages of 2
 
 
 # --- users list --------------------------------------------------------------

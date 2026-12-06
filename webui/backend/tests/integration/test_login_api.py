@@ -14,7 +14,7 @@ pytestmark = pytest.mark.integration
 # --- OIDC single sign-on ------------------------------------------------
 
 @pytest.mark.parametrize("user, roles", [
-    ("dave", ["admin"]), ("carol", ["data-manager", "policy-approver"]), ("alice", ["viewer"]),
+    ("dave", ["admin"]), ("carol", ["approver", "data-manager"]), ("grace", ["management-approver", "manager"]), ("alice", ["viewer"]),
 ])
 def test_oidc_login_maps_ldap_groups_to_roles(client, user, roles):
     r = oidc_login(client, user, "password")

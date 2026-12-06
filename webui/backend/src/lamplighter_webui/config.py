@@ -251,6 +251,33 @@ class ReportsConfig(BaseModel):
     smtp: SmtpConfig | None = None
 
 
+class ApprovalConfig(BaseModel):
+    """Who approves a destructive policy (doc/policy-editor.md, "Who approves").
+
+    "Large" is judged by what a policy can do in one run, not by the impact
+    estimate: a policy with no per-run limit, or a limit above these, is
+    large. Large ones need policy.approve_large (role management-approver)
+    while ``management_for_large`` is on; the rest any approver. Above
+    ``max_count``/``max_volume`` (unset: no ceiling) nothing is accepted."""
+    management_for_large: bool = True
+    large_count: int = Field(100_000, ge=0)
+    large_volume: str = "10TB"
+    max_count: int | None = Field(None, ge=1)
+    max_volume: str | None = None
+
+    @model_validator(mode="after")
+    def _sizes(self):
+        from .policyeditor.schema import size_bytes
+        for name in ("large_volume", "max_volume"):
+            v = getattr(self, name)
+            if v is not None:
+                try:
+                    size_bytes(v)
+                except ValueError:
+                    raise ValueError(f"{name}: a size like 10TB (B, KB, MB, GB, TB, PB)")
+        return self
+
+
 class PolicyEditorConfig(BaseModel):
     """The Policy Editor (doc/policy-editor.md). Off unless enabled.
 
@@ -272,6 +299,7 @@ class PolicyEditorConfig(BaseModel):
     # Extra environment for the syntax checker (dev: LD_LIBRARY_PATH).
     checker_env: dict[str, str] = {}
     lustre: bool = True                # offer Lustre-only attributes (ost_pool...)
+    approval: ApprovalConfig = ApprovalConfig()
     # History copies of replaced or removed policy files (history_dir): kept
     # while younger than history_keep_days, and always the newest
     # history_keep_min of each file. policy_history in the table keeps the

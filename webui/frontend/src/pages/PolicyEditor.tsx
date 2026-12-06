@@ -14,7 +14,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api, ApiError, PeRejected, PeSchemaChange, type PeAttribute, type PeCheck, type PeCondition, type PeDoc, type PeFieldError,
-  type PeFiles, type PeGroup, type PeImpact, type PeSaved, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
+  type PeFiles, type PeLevel, type PeGroup, type PeImpact, type PeSaved, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
   type PeSample, type PeSchema, type PeTrigger, type PeType,
 } from "../api";
 import { useMe, can } from "../App";
@@ -379,8 +379,8 @@ export function PolicyEditorForm() {
     const files = r.pending_approval && r.files?.written && !r.files.actions?.length ? undefined : r.files;
     setSaveMsg({ ok: true, files,
       text: (!r.pending_approval ? `Saved as revision ${r.revision}.`
-        : r.approved_revision ? `Saved as revision ${r.revision}, a draft. Revision ${r.approved_revision} stays in force (and keeps deleting what it matches) until another person with policy.approve approves this one.`
-        : `Saved as revision ${r.revision}, a draft. It deletes nothing until another person with policy.approve approves it.`)
+        : r.approved_revision ? `Saved as revision ${r.revision}, a draft. Revision ${r.approved_revision} stays in force (and keeps deleting what it matches) until ${approverOf(r.approval)} approves this one.`
+        : `Saved as revision ${r.revision}, a draft. It deletes nothing until ${approverOf(r.approval)} approves it.`)
         + (extra ? ` ${extra}` : "") });
   };
   const confirmSchema = (e: PeSchemaChange, id: string) => {
@@ -808,11 +808,20 @@ function SchemaPanel({ p, onChange }: { p: PePolicy; onChange: () => void }) {
 
 // ---- two-person approval ---------------------------------------------------
 
+// who must approve, in words (doc/policy-editor.md, "Who approves")
+function approverOf(level?: PeLevel | null): string {
+  return level?.level === "management"
+    ? `management (someone with policy.approve_large: ${level.reasons.join(", ")})`
+    : "another person with policy.approve";
+}
+
 function ApprovalPanel({ p, onApproved }: { p: PePolicy; onApproved: (files: PeFiles) => void }) {
   const me = useMe();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const mayApprove = can(me, "policy.approve");
+  const large = p.approval?.level === "management";
+  const refused = p.approval?.level === "refused";
+  const mayApprove = can(me, "policy.approve") && (!large || can(me, "policy.approve_large")) && !refused;
   // everyone who wrote part of the draft (the server's rule); null: unknown
   const own = p.draft_authors === null || (p.draft_authors ?? [p.author]).includes(me.uid);
   const approve = () => {
@@ -829,6 +838,9 @@ function ApprovalPanel({ p, onApproved }: { p: PePolicy; onApproved: (files: PeF
           ? <> · revision {p.approved_revision} (approved by <code>{p.approved_by}</code>) stays in force until then</>
           : " · nothing is in force until then"}</span></div>
       <div className="panel-body">
+        {large && <p className="pe-small"><b>A large deletion</b> ({p.approval!.reasons.join(", ")}): management approves it
+          (<code>policy.approve_large</code>).</p>}
+        {refused && <p className="error-line">Above the site's ceiling ({p.approval!.reasons.join("; ")}): it must be edited first.</p>}
         <p className="muted pe-small">The change to review, from the revision in force to this draft:</p>
         <pre className="pe-code pe-diff" aria-label="Change to review">{(p.diff ?? "").split("\n").map((l, i) => (
           <div key={i} className={l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : ""}>{l || " "}</div>))}</pre>
@@ -837,7 +849,7 @@ function ApprovalPanel({ p, onApproved }: { p: PePolicy; onApproved: (files: PeF
           {mayApprove && own && <span className="muted">{p.draft_authors === null
             ? "Who wrote this change cannot be established, so it cannot be approved."
             : "You wrote part of this change: another person must approve it."}</span>}
-          {!mayApprove && <span className="muted">Approving needs the <code>policy.approve</code> permission.</span>}
+          {!mayApprove && !refused && <span className="muted">Approving needs the <code>{large ? "policy.approve_large" : "policy.approve"}</code> permission.</span>}
         </div>
         {msg && <p className={msg.ok ? "" : "error-line"}>{msg.text}</p>}
       </div>

@@ -50,8 +50,15 @@ without editing configuration files by hand. Design and test plan:
   (`policy_editor.enabled`, `policy_editor.write_enabled`). SIGHUP does not
   reload policies in the engine, so after a change the daemon is restarted.
 - **Permissions:** `policy.view`, `policy.edit`, `policy.reconcile`,
-  `policy.approve`; roles `policy-editor` and `policy-approver`; data
-  managers may view policies.
+  `policy.approve`, `policy.approve_large`; roles `policy-editor`,
+  `approver` and `management-approver`; data managers draft policies.
+- **Who approves:** a new read-only `manager` role sees everything and
+  changes nothing; approval is its own role mapped alongside. A large
+  deletion (no per-run limit, or limits above `policy_editor.approval`'s
+  thresholds, 100,000 entries or 10 TB by default) needs a
+  `management-approver`, unless the site turns that off; an optional
+  ceiling refuses anything above it. Admins no longer approve unless mapped
+  to an approver role.
 - **Packaging:** the `lamplighter-webui` RPM owns
   `/var/lib/lamplighter/policies.d` (and its history and quarantine
   directories), and the service may write only there.

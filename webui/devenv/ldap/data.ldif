@@ -130,6 +130,20 @@ homeDirectory: /home/frank
 loginShell: /bin/bash
 userPassword: password
 
+dn: uid=grace,ou=people,dc=lamplighter,dc=test
+objectClass: inetOrgPerson
+objectClass: posixAccount
+uid: grace
+cn: Grace Director
+givenName: Grace
+sn: Director
+mail: grace@lamplighter.test
+uidNumber: 20007
+gidNumber: 30004
+homeDirectory: /home/grace
+loginShell: /bin/bash
+userPassword: password
+
 # --- Unix project groups (groupOfNames + posixGroup) ---
 
 dn: cn=proj-astro,ou=groups,dc=lamplighter,dc=test
@@ -180,6 +194,12 @@ objectClass: groupOfNames
 cn: lamplighter-data-managers
 description: Data managers (cold-data explorer, exports)
 member: uid=carol,ou=people,dc=lamplighter,dc=test
+
+dn: cn=lamplighter-managers,ou=groups,dc=lamplighter,dc=test
+objectClass: groupOfNames
+cn: lamplighter-managers
+description: Management: sees everything, approves large deletions
+member: uid=grace,ou=people,dc=lamplighter,dc=test
 
 dn: cn=lamplighter-viewers,ou=groups,dc=lamplighter,dc=test
 objectClass: groupOfNames

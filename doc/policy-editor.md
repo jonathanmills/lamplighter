@@ -335,7 +335,8 @@ for ACLs. The editor must use the same model:
   policy (purge) is written to disk only as a second person approved it:
   - Saving one stores a draft (a new revision); the files keep the last
     approved revision, or nothing for a policy never approved.
-  - Someone with `policy.approve` (role `policy-approver`) approves exactly
+  - Someone with `policy.approve` (role `approver`; for large deletions
+    `policy.approve_large`, see "Who approves") approves exactly
     the newest revision, after reviewing the diff from the revision in force
     (the encoded document line is left out) and the impact preview. The core's
     parser must still accept it.
@@ -357,6 +358,59 @@ for ACLs. The editor must use the same model:
   - Approvals are in `policy_history` (`approve`) and the audit log
     (`policy.approve`, with denials).
 - Audit log for every create/update/delete: who, when, and before/after config.
+
+### Who approves (decided 2026-12-06; branch `policyeditor/6-approval-roles`)
+
+Approving a deletion is a judgement about the data, not about the systems,
+and at many sites (US federal agencies in particular) a large deletion is
+for management to sign off. The roles follow the people:
+
+| Role | For | Policy Editor |
+|---|---|---|
+| `user` | everyone with an account | nothing (their own files elsewhere in the UI) |
+| `viewer` | read-only staff | nothing |
+| `manager` | the data managers' own managers | sees everything (all users, paths, cold data, every policy with its impact and history), read only: no edits, no exports, no approval |
+| `data-manager` | the experts in the data sets | sees everything, and drafts policies (`policy.edit`) |
+| `policy-editor` | sites that keep drafting apart | drafts policies |
+| `approver` | the second person | approves bounded destructive policies (`policy.approve`) |
+| `management-approver` | management | also approves large ones (`policy.approve_large`) |
+| `admin` | system administrators | everything technical, **not approval** (`policy.approve`, `policy.approve_large`); a site may map its admins to an approver role on purpose |
+
+Approval is a role of its own, mapped alongside the reader role: one LDAP
+group may carry several roles (for example `[manager, management-approver]`,
+or `[data-manager, approver]` for peer review among data managers).
+
+**"Large" is judged by what a policy can do in one run** (its parameters),
+not by the impact estimate, which is a guess, while a policy keeps running
+run after run. A destructive policy is large when it has no per-run count
+limit (`max_action_count`), or one above `large_count`; or, for types that
+delete files, no per-run volume limit (`max_action_volume`), or one above
+`large_volume`. The approval panel says which and why; the impact estimate
+is shown to the approver as information, not as the trigger.
+
+```yaml
+policy_editor:
+  approval:
+    management_for_large: true   # off: any approver approves large ones too
+    large_count: 100000          # files or directories per run
+    large_volume: 10TB           # per run (types that delete files)
+    max_count: null              # a ceiling: above it, nothing is saved enabled or approved
+    max_volume: null
+```
+
+- A site that wants management on every deletion sets `large_count: 0`.
+- The ceiling (`max_count`, `max_volume`) is checked when a destructive
+  policy is saved enabled, previewed and approved; a disabled one may be
+  saved, to be fixed before it is enabled.
+- The level is decided when the approval is given: changing these settings
+  later does not revoke an approval in force (disable the policy to stop it).
+- The two-person rule still holds at every level: nobody approves a change
+  they wrote any part of.
+- Out of scope for now: end users deleting their own files through a
+  policy (a policy runs as root, so it would need to be locked to
+  `owner == self`; a separate design), and approvals that a process outside
+  the web UI can verify (a signed approval, against a compromised web UI
+  host; deferred).
 
 ## Security rules
 - NEVER build config text by concatenating user strings. Always generate it
@@ -767,10 +821,15 @@ Sign in through the real Keycloak/LDAP path with accounts in each group.
 2. An editor (role `policy-editor`) can create and edit non-destructive types,
    and can save purge drafts that change nothing on disk.
 3. Creating or changing a destructive type (purge) does not take effect until
-   an approver (role `policy-approver`) approves it; nobody who wrote any part
-   of the change can approve it, admins included, and the approval panel hides
-   its button for them. Disabling or deleting a purge takes effect at once.
-4. Every create, update and delete appears in the audit log with who, when and
+   an approver (role `approver`) approves it; nobody who wrote any part of the
+   change can approve it, and admins cannot approve at all unless mapped to an
+   approver role; the approval panel hides its button for them. Disabling or
+   deleting a purge takes effect at once.
+4. A purge with no per-run limit (or limits above `policy_editor.approval`'s
+   thresholds) is refused to an `approver` and approved by a
+   `management-approver`; a `manager` sees it all and cannot change or
+   approve anything. Map the site's real groups this way and check each.
+5. Every create, update and delete appears in the audit log with who, when and
    the before/after config.
 Report back: screenshots or output per role, and the audit log entries.
 

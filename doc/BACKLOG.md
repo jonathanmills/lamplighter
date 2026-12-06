@@ -98,8 +98,10 @@ all merged):
 
 **Changed from the first design (2026-12-02):** the web UI writes the
 files itself (no root helper on the daemon host), permissions are
-`policy.*` with roles `policy-editor` and `policy-approver` (not a
-`manager` role, and not admin-only approval), and the preview shows
+`policy.*` with roles `policy-editor`, `approver` and
+`management-approver`, plus a read-only `manager` role (2026-12-06: large
+deletions need management's approval by default; admins do not approve),
+and the preview shows
 counts from the collector's histogram instead of example files.
 
 **Still open:**

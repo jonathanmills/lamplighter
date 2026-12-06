@@ -30,7 +30,7 @@ def test_unmapped_group_means_no_access():
 
 def test_bootstrap_group_is_admin_with_every_permission():
     g = policy().grants_for([ADMINS])
-    assert g.roles == {"admin"} and g.permissions == frozenset(Perm)
+    assert g.roles == {"admin"} and g.permissions == BUILTIN_ROLES["admin"]
 
 
 def test_roles_union_across_groups():
@@ -55,8 +55,22 @@ def test_unknown_role_in_mapping_is_rejected():
         AccessPolicy(AccessConfig(role_mappings=[RoleMapping(group=VIEW, roles=["superuser"])]))
 
 
-def test_admin_role_holds_all_permissions():
-    assert BUILTIN_ROLES["admin"] == frozenset(Perm)
+def test_admin_role_holds_all_permissions_but_approval():
+    # system administrators know the systems, not the data: approval is a role a site maps on purpose
+    assert BUILTIN_ROLES["admin"] == frozenset(Perm) - {Perm.POLICY_APPROVE, Perm.POLICY_APPROVE_LARGE}
+
+
+def test_oversight_and_approval_roles():
+    m = BUILTIN_ROLES["manager"]
+    assert Perm.PATHS_VIEW_ALL in m and Perm.USAGE_VIEW_ALL_USERS in m and Perm.POLICY_VIEW in m
+    writes = {Perm.POLICY_EDIT, Perm.POLICY_RECONCILE, Perm.POLICY_APPROVE, Perm.POLICY_APPROVE_LARGE,
+              Perm.COLD_EXPORT, Perm.REPORTS_MANAGE, Perm.ADMIN_LDAP, Perm.ADMIN_ACL}
+    assert not m & writes                                            # sees everything, changes nothing
+    assert Perm.POLICY_APPROVE in BUILTIN_ROLES["approver"]
+    assert Perm.POLICY_APPROVE_LARGE not in BUILTIN_ROLES["approver"]
+    assert BUILTIN_ROLES["management-approver"] >= {Perm.POLICY_APPROVE, Perm.POLICY_APPROVE_LARGE}
+    assert Perm.POLICY_EDIT in BUILTIN_ROLES["data-manager"]
+    assert Perm.POLICY_APPROVE not in BUILTIN_ROLES["data-manager"]
 
 
 def _ldap(**kw):

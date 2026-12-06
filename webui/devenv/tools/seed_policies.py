@@ -34,7 +34,7 @@ PURGE = {
     "rules": [{"name": "old_small", "fileclasses": ["genomics"], "condition": {"items": [
         {"attr": "last_access", "op": ">", "value": "3y"}, {"attr": "size", "op": "<", "value": "1GB"}]}}],
     "triggers": [{"kind": "global_usage", "check_interval": "15min", "high_pct": 90, "low_pct": 80}],
-    "params": {"max_action_count": 50000},
+    "params": {"max_action_count": 50000, "max_action_volume": "1TB"},   # bounded: any approver
 }
 
 settings = load_settings()

@@ -155,6 +155,7 @@ PERM_TEXT = {
     "policy.edit": "Create, change and delete editor-managed policies",
     "policy.reconcile": "Reconcile the policy files: apply, adopt files, confirm the identity",
     "policy.approve": "Approve destructive policies (purge, rmdir) drafted by someone else",
+    "policy.approve_large": "Also approve large ones (no per-run limit, or above the site's threshold)",
     "admin.ldap": "Directory settings, connection test, user lookup",
     "admin.acl": "See roles, permissions and who holds them",
     "admin.audit.view": "Read the audit log",

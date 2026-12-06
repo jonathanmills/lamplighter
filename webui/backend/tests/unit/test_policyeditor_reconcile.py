@@ -18,6 +18,7 @@ import pytest
 
 from lamplighter_webui.policyeditor.checker import CheckError, CheckResult
 from lamplighter_webui.policyeditor.managed import ManagedDir
+from lamplighter_webui.policyeditor import approval
 from lamplighter_webui.policyeditor.reconcile import Editor, Identity, SelfApproval
 from lamplighter_webui.policyeditor.render import INDEX_NAME, canonical_json, render, render_index
 from lamplighter_webui.policyeditor.schema import PolicyDoc
@@ -166,7 +167,9 @@ def env(tmp_path):
     managed.ensure()
     repo = MemoryRepo()
     checker = StubChecker()
-    ed = Editor(repo, managed, checker, ID, write_enabled=True)
+    # these tests are about the two-person rule: any approver may approve
+    ed = Editor(repo, managed, checker, ID, write_enabled=True,
+                approval_rules=approval.Rules(management_for_large=False))
     return ed, repo, managed, checker
 
 
@@ -1117,3 +1120,57 @@ def test_the_sites_own_hsm_policies_keep_the_columns(schema_env):
     ed.checker.site_uses_manager = lambda m: m == "lhsm"  # e.g. a hand-written lhsm_release
     ed.delete("arch", 1, "dave")
     assert repo.get("arch") is None
+
+
+# --- who approves: large deletions need management (approval.py) ---------------------
+
+def bigpurge(pid="big", **params) -> PolicyDoc:
+    return PolicyDoc.model_validate({"id": pid, "type": "purge", "params": params, "rules": [
+        {"name": "default", "condition": {"items": [{"attr": "last_access", "op": ">", "value": "90d"}]}}]})
+
+
+def test_large_purges_need_management(env):
+    from lamplighter_webui.policyeditor.reconcile import NeedsManagement
+    ed, repo, managed, _ = env
+    ed.approval_rules = approval.Rules()                          # the defaults
+    ed.save(bigpurge(), None, "carol")                               # no per-run limit: large
+    with pytest.raises(NeedsManagement, match="no per-run count limit"):
+        ed.approve("big", 1, "bob")
+    assert "big.conf" not in disk(managed)
+    assert ed.approve("big", 1, "grace", may_approve_large=True)["approved"]
+    ed.save(bigpurge("small", max_action_count=1000, max_action_volume="1TB"), None, "carol")
+    assert ed.approve("small", 1, "bob")["approved"]              # bounded: any other approver
+
+
+def test_the_site_can_let_any_approver_approve_large(env):
+    ed, repo, managed, _ = env
+    ed.approval_rules = approval.Rules(management_for_large=False)
+    ed.save(bigpurge(), None, "carol")
+    assert ed.approve("big", 1, "bob")["approved"]
+
+
+def test_the_ceiling_refuses_saving_and_approving(env):
+    from lamplighter_webui.policyeditor.reconcile import OverCeiling
+    ed, repo, managed, _ = env
+    ed.save(bigpurge(max_action_count=10**6), None, "carol")         # saved under the old rules
+    ed.approval_rules = approval.Rules(max_count=500_000)
+    with pytest.raises(OverCeiling, match="at most 500,000 files"):
+        ed.approve("big", 1, "grace", may_approve_large=True)
+    with pytest.raises(OverCeiling, match="set a per-run count limit"):
+        ed.save(bigpurge("other"), None, "carol")
+    ed.save(bigpurge("other").model_copy(update={"enabled": False}), None, "carol")   # disabled: fine
+
+
+def test_classify():
+    r = approval.Rules(large_count=100, large_volume=10 * 1024 ** 4)
+    lvl = lambda **p: approval.classify(bigpurge(**p), r)
+    assert lvl().level == approval.MANAGEMENT
+    assert lvl(max_action_count=100).level == approval.MANAGEMENT           # no volume limit
+    assert lvl(max_action_count=100, max_action_volume="10TB").level == approval.PEER
+    assert lvl(max_action_count=101, max_action_volume="1TB").reasons == ["more than 100 files per run"]
+    rmdir = PolicyDoc.model_validate({"id": "r", "type": "rmdir", "params": {"max_action_count": 50},
+                                      "rules": [{"name": "default", "condition": {"items": [
+                                          {"attr": "last_mod", "op": ">", "value": "30d"}]}}]})
+    assert approval.classify(rmdir, r).level == approval.PEER               # no volume for directories
+    rep = PolicyDoc.model_validate({"id": "x", "type": "report", "rules": [{"name": "default"}]})
+    assert approval.classify(rep, r).level == approval.NONE

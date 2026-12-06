@@ -61,7 +61,7 @@ def test_connection_test_explains_an_untrusted_certificate(settings, tmp_path):
 
 
 @pytest.mark.parametrize("user, roles, can", [
-    ("dave", ["admin"], True), ("carol", ["data-manager", "policy-approver"], True), ("frank", [], False),
+    ("dave", ["admin"], True), ("carol", ["approver", "data-manager"], True), ("frank", [], False),
 ])
 def test_lookup_explains_roles(client, user, roles, can):
     oidc_login(client, "dave", "password")

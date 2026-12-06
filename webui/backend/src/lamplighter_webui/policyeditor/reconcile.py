@@ -43,6 +43,7 @@ from pydantic import ValidationError
 from .checker import CheckError, CheckResult, SyntaxChecker
 from .managed import ManagedDir, UnsafePath, policy_file
 from .render import INDEX_NAME, canonical_json, embedded_doc, render, render_definition, render_index
+from . import approval
 from .schema import PolicyDoc
 from .state import Conflict, PolicyRepo
 
@@ -115,8 +116,10 @@ class Editor:
     def __init__(self, repo: PolicyRepo, managed: ManagedDir, checker: SyntaxChecker,
                  identity: Identity, write_enabled: bool = False,
                  history_keep_days: int = 90, history_keep_min: int = 5,
-                 schema_probe: Callable[[], set[str]] | None = None):
+                 schema_probe: Callable[[], set[str]] | None = None,
+                 approval_rules: "approval.Rules | None" = None):
         self.repo = repo
+        self.approval_rules = approval_rules or approval.Rules()
         self.managed = managed
         self.checker = checker
         self.identity = identity
@@ -311,6 +314,9 @@ class Editor:
         atomic rename. If the file step fails the row still holds the truth
         and the next reconcile repairs the disk.
         """
+        level = approval.classify(doc, self.approval_rules)
+        if level.level == approval.REFUSED:
+            raise OverCeiling(level.reasons)
         with self._change_lock():
             preview = self.preview(doc)
             if not preview["check"]["ok"]:
@@ -348,12 +354,13 @@ class Editor:
             return {"saved": True, "revision": row.revision, **preview, "files": files,
                     "pending_approval": _needs_approval(doc), "approved_revision": row.approved_revision}
 
-    def approve(self, policy_id: str, revision: int, user: str) -> dict:
+    def approve(self, policy_id: str, revision: int, user: str, may_approve_large: bool = False) -> dict:
         """A second person approves exactly ``revision`` of a destructive policy.
 
         Refused for the person who made that revision (admins included), for
         a revision that is not the newest, and unless the core's parser still
-        accepts it. Then the files are brought in line.
+        accepts it; a large one (see approval.py) only with may_approve_large,
+        and nothing above the site's ceiling. Then the files are brought in line.
         """
         with self._change_lock():
             row = self.repo.get(policy_id)
@@ -368,6 +375,11 @@ class Editor:
                 raise Conflict(f"this revision needs no approval ({'disabled' if not doc.enabled else doc.policy_type.title})")
             if row.approved_revision == revision:
                 raise Conflict(f"revision {revision} is already approved")
+            level = approval.classify(doc, self.approval_rules)
+            if level.level == approval.REFUSED:
+                raise OverCeiling(level.reasons)
+            if level.level == approval.MANAGEMENT and not may_approve_large:
+                raise NeedsManagement(level.reasons)
             authors = self.draft_authors(row)
             if user in authors:
                 raise SelfApproval(f"you wrote part of the change being approved (revisions by "
@@ -844,6 +856,20 @@ def _status_manager_of(text: str) -> str | None:
     if not m or not sm or sm.group(1) == "none":
         return None
     return sm.group(1) if sm.group(1) in SHARED_MANAGERS else m.group(1)
+
+
+class OverCeiling(Exception):
+    """Per-run limits above the site's ceiling (policy_editor.approval)."""
+    def __init__(self, reasons: list[str]):
+        super().__init__("; ".join(reasons))
+        self.reasons = reasons
+
+
+class NeedsManagement(Exception):
+    """A large destructive policy: management (policy.approve_large) approves it."""
+    def __init__(self, reasons: list[str]):
+        super().__init__("; ".join(reasons))
+        self.reasons = reasons
 
 
 class SelfApproval(Exception):

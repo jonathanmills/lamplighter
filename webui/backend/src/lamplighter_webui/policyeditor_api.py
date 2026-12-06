@@ -33,7 +33,9 @@ from .policyeditor.checker import CoreSyntaxChecker
 from .policyeditor.impact import estimate, load_cells, sample
 from .policyeditor.managed import ManagedDir
 from .db import make_engine
-from .policyeditor.reconcile import Editor, Identity, SchemaChange, SelfApproval, parse_doc, schema_errors
+from .policyeditor import approval
+from .policyeditor.reconcile import (Editor, Identity, NeedsManagement, OverCeiling, SchemaChange, SelfApproval,
+                                     parse_doc, schema_errors)
 from sqlalchemy import text
 from .policyeditor.render import DOC_PREFIX, render, summary
 from .policyeditor.schema import ID_RE, catalog
@@ -64,7 +66,7 @@ def make_editor(settings: Settings, store_engine, source_engine=None) -> Editor 
     return Editor(SqlPolicyRepo(store_engine), managed, checker,
                   Identity(pe.fs_name, settings.database.name), write_enabled=pe.write_enabled,
                   history_keep_days=pe.history_keep_days, history_keep_min=pe.history_keep_min,
-                  schema_probe=entries_columns)
+                  schema_probe=entries_columns, approval_rules=approval.Rules.from_config(pe.approval))
 
 
 def start_reconcile(editor: Editor) -> threading.Thread:
@@ -124,6 +126,7 @@ def schema(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) 
                    if counts else [])
     return {**catalog(lustre=pe.lustre), "maintenance": _maintenance(request),
             "fileclasses": fileclasses, "fileclasses_as_of": counts["as_of"] if counts else None,
+            "approval_rules": ed.approval_rules.describe(),
             "editor": {"write_enabled": ed.write_enabled, "fs_name": ed.identity.fs_name,
                        "db_name": ed.identity.db_name, "managed_dir": pe.managed_dir,
                        "index_include": f'%include "{pe.managed_dir.rstrip("/")}/index.conf"'}}
@@ -146,11 +149,16 @@ def _maintenance(request: Request) -> list[str]:
             f"systemctl start {unit}"]
 
 
-def _approval(row, latest) -> dict:
+def _ceiling_errors(reasons: list[str]) -> list[dict]:
+    return [{"field": "params.max_action_count", "message": r} for r in reasons]
+
+
+def _approval(ed: Editor, row, latest) -> dict:
     """Two-person state of a policy, for the list and the page."""
     destructive = bool(latest and latest.policy_type.destructive)
     pending = bool(destructive and latest.enabled and row.approved_revision != row.revision)
-    return {"destructive": destructive, "pending_approval": pending, "author": row.modified_by,
+    level = approval.classify(latest, ed.approval_rules).as_dict() if latest else None
+    return {"destructive": destructive, "pending_approval": pending, "approval": level, "author": row.modified_by,
             "approved_revision": row.approved_revision, "approved_by": row.approved_by,
             "approved_at": row.approved_at}
 
@@ -171,7 +179,7 @@ def list_policies(request: Request, p: Principal = Depends(require(Perm.POLICY_V
             problems = [f"{e['field']}: {e['message']}" for e in errors]
         out.append({"id": row.id, "type": row.doc.get("type"), "description": row.doc.get("description", ""),
                     "enabled": row.enabled, "revision": row.revision, "modified_at": row.modified_at,
-                    "modified_by": row.modified_by, **_approval(row, d), **_schema(ed, row, d, columns),
+                    "modified_by": row.modified_by, **_approval(ed, row, d), **_schema(ed, row, d, columns),
                     "summary": summary(d) if d else None, "problems": problems})
     return {"policies": out, "write_enabled": ed.write_enabled,
             "restart_required": bool(rep and rep.restart_required)}
@@ -187,7 +195,7 @@ def get_policy(request: Request, policy_id: str = PolicyIdPath,
     doc, errors = _tier1(row.doc)
     text = render(doc).text if doc else None
     out = {"id": row.id, "revision": row.revision, "doc": row.doc, "modified_at": row.modified_at,
-           "modified_by": row.modified_by, "errors": errors, **_approval(row, doc),
+           "modified_by": row.modified_by, "errors": errors, **_approval(ed, row, doc),
            **_schema(ed, row, doc, ed._columns() if doc and doc.policy_type.changes_schema else None),
            "maintenance": _maintenance(request),
            "text": text, "summary": summary(doc) if doc else None,
@@ -222,7 +230,17 @@ def approve_policy(request: Request, policy_id: str = PolicyIdPath, body: dict =
     if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
         return _invalid([{"field": "revision", "message": "the revision you reviewed is required"}])
     try:
-        result = ed.approve(policy_id, rev, p.user.uid)
+        result = ed.approve(policy_id, rev, p.user.uid,
+                            may_approve_large=p.grants.allows(Perm.POLICY_APPROVE_LARGE))
+    except NeedsManagement as e:
+        audit("policy.approve", user=p.user.uid, outcome="denied", client=_client(request), policy=policy_id,
+              revision=rev, reason="large: " + str(e))
+        raise HTTPException(403, f"This policy needs management's approval ({e}): someone with "
+                                 "policy.approve_large must approve it.")
+    except OverCeiling as e:
+        audit("policy.approve", user=p.user.uid, outcome="denied", client=_client(request), policy=policy_id,
+              revision=rev, reason="over ceiling: " + str(e))
+        raise HTTPException(409, f"Above the site's ceiling ({e}): it must be edited first.")
     except SelfApproval as e:
         audit("policy.approve", user=p.user.uid, outcome="denied", client=_client(request), policy=policy_id,
               revision=rev, reason="own change")
@@ -256,7 +274,12 @@ def preview(request: Request, body: dict = Body(...),
     doc, errors = _tier1(body.get("doc"))
     if doc is None:
         return {"valid": False, "errors": errors, "text": None, "summary": None, "check": None}
-    out = {"valid": True, "errors": [], "summary": summary(doc), "text": render(doc).text, "check": None}
+    level = approval.classify(doc, ed.approval_rules)
+    if level.level == approval.REFUSED:
+        return {"valid": False, "errors": _ceiling_errors(level.reasons), "text": render(doc).text,
+                "summary": summary(doc), "check": None, "approval": level.as_dict()}
+    out = {"valid": True, "errors": [], "summary": summary(doc), "text": render(doc).text, "check": None,
+           "approval": level.as_dict()}
     if body.get("tier2", True):
         if not _PREVIEW_SLOTS.acquire(blocking=False):
             return JSONResponse({"detail": "The syntax checker is busy; try again."}, status_code=503,
@@ -297,6 +320,10 @@ def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_i
         result = ed.save(doc, revision, p.user.uid, confirm_schema_change=confirm)
     except SchemaChange as e:
         return _schema_conflict(request, p, doc.id, e)
+    except OverCeiling as e:
+        audit(event, user=p.user.uid, outcome="rejected", client=_client(request), policy=doc.id,
+              errors=e.reasons)
+        return _invalid(_ceiling_errors(e.reasons))
     except Conflict as e:
         audit(event, user=p.user.uid, outcome="conflict", client=_client(request), policy=doc.id)
         raise HTTPException(409, str(e))
@@ -307,7 +334,7 @@ def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_i
     audit(event, user=p.user.uid, client=_client(request), policy=doc.id, type=doc.type,
           revision=result["revision"], written=result["files"].get("written"),
           pending_approval=result.get("pending_approval", False))
-    return result
+    return {**result, "approval": approval.classify(doc, ed.approval_rules).as_dict()}
 
 
 @router.post("/policies")

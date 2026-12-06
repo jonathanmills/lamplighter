@@ -73,11 +73,12 @@ def test_access_shows_roles_and_resolved_members(client):
     oidc_login(client, "dave", "password")
     a = client.get("/api/v1/admin/access").json()
     roles = {r["name"]: set(r["permissions"]) for r in a["roles"]}
-    assert len(roles["admin"]) == len(a["permissions"]) == 17
+    assert len(a["permissions"]) == 18 and len(roles["admin"]) == 16      # admins do not approve
+    assert "policy.approve_large" in roles["management-approver"]
     assert roles["policy-editor"] >= {"policy.view", "policy.edit"} and "policy.view" in roles["data-manager"]
     assert "reports.manage" in roles["data-manager"] and "reports.manage" not in roles["viewer"]
     assert "cold.export" in roles["data-manager"] and "cold.export" not in roles["viewer"]
     members = {g["group"].split(",")[0]: g["members"] for g in a["groups"]}
     assert members == {"cn=lamplighter-admins": ["dave"], "cn=lamplighter-data-managers": ["carol"],
-                       "cn=lamplighter-viewers": ["alice", "erin"]}
+                       "cn=lamplighter-viewers": ["alice", "erin"], "cn=lamplighter-managers": ["grace"]}
 
