@@ -219,7 +219,7 @@ export interface PeListItem { id: string; type: string; description: string; ena
   modified_at: number; modified_by: string; destructive: boolean | null; summary: string | null; problems: string[] }
 export interface PeReport { mode: "report" | "apply"; at: number; status: string; message: string; actions: PeAction[];
   invalid: Record<string, string[]>; identity_mismatch: { id: string; fs_name: string; db_name: string }[];
-  adoptable: string[]; restart_required: boolean }
+  adoptable: string[]; restart_required: boolean; pruned: string[] }
 export interface PePolicy { id: string; revision: number; doc: PeDoc; modified_at: number; modified_by: string;
   errors: PeFieldError[]; text: string | null; summary: string | null;
   history: { revision: number; action: string; at: number; by: string }[] }

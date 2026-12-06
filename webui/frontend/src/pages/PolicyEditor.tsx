@@ -183,6 +183,9 @@ function ReconcileReport({ report }: { report: PeReport }) {
         <div><b>Not written (fail validation):</b>
           <ul className="pe-list">{Object.entries(report.invalid).map(([id, why]) =>
             <li key={id}><Link to={`/policy-editor/edit/${id}`}><code>{id}</code></Link>: {why.join("; ")}</li>)}</ul></div>)}
+      {report.pruned.length > 0 && (
+        <p className="muted pe-small">History: {report.pruned.length} old cop{report.pruned.length === 1 ? "y" : "ies"} past
+          retention {report.mode === "report" ? "would be" : "were"} deleted (the stored history keeps their text).</p>)}
       {report.identity_mismatch.length > 0 && (
         <p className="muted">Written for: {[...new Set(report.identity_mismatch.map((m) => `${m.fs_name} / ${m.db_name}`))].join(", ")}</p>)}
     </div>

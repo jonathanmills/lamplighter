@@ -487,3 +487,60 @@ def test_save_clears_stale_problems(env):
     assert "p1" in ed.reconcile().invalid
     assert ed.save(mk("p1"), 1, "bob")["saved"]
     assert "p1" not in ed.last_report.invalid
+
+
+# --- history retention ----------------------------------------------------------
+
+def _old_copy(managed, name, days_ago, reason="updated", n=None):
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() - days_ago * 86400))
+    p = managed.history / (f"{name}.{stamp}.{reason}" + (f".{n}" if n else ""))
+    p.write_text(f"{days_ago}\n")
+    return p.name
+
+
+def test_history_retention_rules(env):
+    ed, repo, managed, _ = env
+    old = [_old_copy(managed, "p1.conf", d) for d in (200, 150, 120, 100, 95, 91)]
+    newer = [_old_copy(managed, "p1.conf", d) for d in (10, 5)]
+    _old_copy(managed, "p2.conf", 400)                       # p2's only copy: kept (keep_min)
+    (managed.history / "notes.txt").write_text("not ours")   # never touched
+    (managed.history / "p3.conf.2026bogus.updated").write_text("x")
+    got = {p.name for p in managed.history_to_prune(keep_days=90, keep_min=5)}
+    # p1: 8 copies; the newest 5 are kept whatever their age (10d, 5d, 91d, 95d, 100d)
+    assert got == {old[0], old[1], old[2]}
+
+
+def test_reconcile_reports_then_prunes(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    for d in (400, 300, 200, 100, 95, 92, 91):
+        _old_copy(managed, "p1.conf", d)
+    ed.history_keep_min = 3
+    ed.write_enabled = False
+    rep = ed.reconcile()
+    assert len(rep.pruned) == 4 and len(moved(managed.history)) == 7     # report only
+    ed.write_enabled = True
+    rep = ed.reconcile(apply=True)
+    assert len(rep.pruned) == 4 and len(moved(managed.history)) == 3
+    assert not rep.restart_required                                     # pruning changes no policy file
+
+
+def test_quarantine_is_never_pruned(env):
+    ed, repo, managed, _ = env
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() - 1000 * 86400))
+    (managed.quarantine / f"x.conf.{stamp}.orphan").write_text("x")
+    store(repo, mk("p1"))
+    ed.history_keep_min = 1
+    ed.reconcile(apply=True)
+    assert moved(managed.quarantine) == [f"x.conf.{stamp}.orphan"]
+
+
+def test_prune_refuses_paths_outside_history(env, tmp_path):
+    ed, repo, managed, _ = env
+    from lamplighter_webui.policyeditor.managed import UnsafePath
+    victim = tmp_path / "victim"
+    victim.write_text("x")
+    with pytest.raises(UnsafePath):
+        managed.prune([victim])
+    assert victim.exists()

@@ -75,6 +75,7 @@ class Report:
     identity_mismatch: list[dict] = field(default_factory=list)
     adoptable: list[str] = field(default_factory=list)
     restart_required: bool = False
+    pruned: list[str] = field(default_factory=list)    # history copies past retention (pruned, or would be)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -107,12 +108,15 @@ class Editor:
     """Everything that reads or changes editor-managed policies."""
 
     def __init__(self, repo: PolicyRepo, managed: ManagedDir, checker: SyntaxChecker,
-                 identity: Identity, write_enabled: bool = False):
+                 identity: Identity, write_enabled: bool = False,
+                 history_keep_days: int = 90, history_keep_min: int = 5):
         self.repo = repo
         self.managed = managed
         self.checker = checker
         self.identity = identity
         self.write_enabled = write_enabled
+        self.history_keep_days = history_keep_days
+        self.history_keep_min = history_keep_min
         self.last_report: Report | None = None
         self._mutex = threading.Lock()       # within this process; the DB lock covers instances
 
@@ -427,6 +431,8 @@ class Editor:
             rep.actions = writes + ([index_action] if index_action else []) + removals
             if rep.invalid:
                 rep.message = f"{len(rep.invalid)} stored policies fail validation and are not written"
+            to_prune = self.managed.history_to_prune(self.history_keep_days, self.history_keep_min)
+            rep.pruned = [p.name for p in to_prune]
             if not apply:
                 return rep
 
@@ -451,6 +457,12 @@ class Editor:
             rep.restart_required = any(a.done for a in rep.actions)
             if any(a.error for a in rep.actions):
                 rep.status = "error"
+            elif to_prune:
+                try:
+                    self.managed.prune(to_prune)
+                except OSError as e:
+                    log.error("pruning the policy history failed: %s", e)
+                    rep.pruned = []
         return rep
 
     def _write_policy(self, a: Action, files, desired, adoptable) -> None:

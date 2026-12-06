@@ -228,6 +228,13 @@ Reconcile on webui startup:
    read (a symlink, non-UTF-8 bytes, too large) is quarantined and rewritten.
 11. A checker run that cannot complete (timeout, busy) blames no policy: the
    reconcile stops with "checker unavailable" and changes nothing.
+12. History retention: a copy in the history directory is deleted once it is
+   older than `policy_editor.history_keep_days` (default 90) and is not among
+   the newest `history_keep_min` (default 5) copies of the same file. Ages
+   come from the UTC stamp in the copy's name; names the editor did not write
+   are never touched, and the quarantine directory is never pruned (a person
+   should look at it). Report mode lists what would be deleted. The table's
+   `policy_history` keeps the same text.
 
 Other triggers: a periodic or on-demand drift check (to catch `rm -f` while the
 webui is running). If the daemon is running when files are regenerated, it
@@ -434,10 +441,6 @@ confirms them on a real node with the deployed build.
   `periodic`, `scheduled` and `global_usage`. Purge, archive and the other
   types come on their own branches, and need the approver role (two-person
   rule) before they are written.
-
-Still open:
-- Pruning of the history directory (one file per change; the table's
-  `policy_history` keeps the same text).
 
 ---
 

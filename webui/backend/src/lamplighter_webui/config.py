@@ -272,6 +272,12 @@ class PolicyEditorConfig(BaseModel):
     # Extra environment for the syntax checker (dev: LD_LIBRARY_PATH).
     checker_env: dict[str, str] = {}
     lustre: bool = True                # offer Lustre-only attributes (ost_pool...)
+    # History copies of replaced or removed policy files (history_dir): kept
+    # while younger than history_keep_days, and always the newest
+    # history_keep_min of each file. policy_history in the table keeps the
+    # same text. Quarantined files are never pruned.
+    history_keep_days: int = Field(90, ge=1, le=36500)
+    history_keep_min: int = Field(5, ge=1, le=1000)
     # "Count by sampling" (impact preview, tier 2): rows read from ENTRIES
     # per sample, each statement capped at 2 s. The cost does not grow with
     # the filesystem.

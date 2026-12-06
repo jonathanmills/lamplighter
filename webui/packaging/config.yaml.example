@@ -163,4 +163,7 @@ monitoring:
 #  write_enabled: false
 #  check_timeout_seconds: 30
 #  lustre: true                          # offer Lustre-only attributes
+#  history_keep_days: 90                 # copies of replaced/removed policy files...
+#  history_keep_min: 5                   # ...and always the newest 5 of each (quarantine: never pruned)
+#  sample_rows: 20000                    # "Count by sampling": rows read per sample
 

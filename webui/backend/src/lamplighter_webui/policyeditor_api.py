@@ -50,7 +50,8 @@ def make_editor(settings: Settings, store_engine) -> Editor | None:
                                 extra_env=dict(pe.checker_env))
     managed = ManagedDir.at(pe.managed_dir, pe.history_dir, pe.quarantine_dir)
     return Editor(SqlPolicyRepo(store_engine), managed, checker,
-                  Identity(pe.fs_name, settings.database.name), write_enabled=pe.write_enabled)
+                  Identity(pe.fs_name, settings.database.name), write_enabled=pe.write_enabled,
+                  history_keep_days=pe.history_keep_days, history_keep_min=pe.history_keep_min)
 
 
 def start_reconcile(editor: Editor) -> threading.Thread:

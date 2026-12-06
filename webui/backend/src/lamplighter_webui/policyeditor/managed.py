@@ -12,11 +12,14 @@ Every file operation goes through here:
   replaced is never missing, even for a moment;
 - a file is never deleted: before it is replaced it is copied to the
   history directory (or quarantine), and a file that is removed is moved
-  there, under a name carrying a UTC timestamp and the reason.
+  there, under a name carrying a UTC timestamp and the reason. Only history
+  copies past their retention are ever deleted (prune); policy_history in
+  the table keeps the same text.
 """
 
 from __future__ import annotations
 
+import calendar
 import os
 import re
 import stat
@@ -28,6 +31,8 @@ from pathlib import Path
 from .render import INDEX_NAME
 
 FILE_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}\.conf$")
+# what _dest() writes: <safe name>.<UTC stamp>.<reason>[.<n>]
+_HISTORY_NAME = re.compile(r"(?P<file>[A-Za-z0-9_.-]{1,80}?)\.(?P<stamp>\d{8}T\d{6}Z)\.(?P<reason>[a-z-]{1,32})(\.\d+)?")
 _MAX_FILE = 1 << 20
 
 
@@ -185,6 +190,45 @@ class ManagedDir:
             n += 1
             dest = dest_dir / f"{safe}.{stamp}.{reason}.{n}"
         return dest
+
+    def history_to_prune(self, keep_days: int, keep_min: int, now: float | None = None) -> list[Path]:
+        """History copies past retention: older than ``keep_days`` and not
+        among the newest ``keep_min`` copies of the same file. Only names this
+        class wrote (<name>.<UTC stamp>.<reason>[.n]) are considered, and the
+        age comes from the stamp in the name, never from file times. The
+        quarantine directory is never pruned: a person should look at it."""
+        now = time.time() if now is None else now
+        by_file: dict[str, list[tuple[float, Path]]] = {}
+        if not self.history.is_dir():
+            return []
+        for entry in os.listdir(self.history):
+            m = _HISTORY_NAME.fullmatch(entry)
+            if not m:
+                continue
+            try:
+                stamp = calendar.timegm(time.strptime(m.group("stamp"), "%Y%m%dT%H%M%SZ"))
+            except ValueError:
+                continue
+            by_file.setdefault(m.group("file"), []).append((stamp, self.history / entry))
+        out = []
+        for copies in by_file.values():
+            copies.sort(reverse=True)                      # newest first
+            for stamp, path in copies[keep_min:]:
+                if now - stamp > keep_days * 86400:
+                    out.append(path)
+        return sorted(out)
+
+    def prune(self, paths: list[Path]) -> int:
+        """Delete history copies chosen by history_to_prune (links never followed)."""
+        n = 0
+        for p in paths:
+            if p.parent != self.history:
+                raise UnsafePath(f"refusing to prune {p}")
+            os.unlink(p)                                   # removes a link itself, never its target
+            n += 1
+        if n:
+            self._sync_dir(self.history)
+        return n
 
     def exists(self, name: str) -> bool:
         return os.path.lexists(self._path(self.root, name))
