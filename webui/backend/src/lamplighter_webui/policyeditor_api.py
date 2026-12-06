@@ -28,6 +28,7 @@ from .audit import audit
 from .auth import Principal, require
 from .config import Settings
 from .policyeditor.checker import CoreSyntaxChecker
+from .policyeditor.impact import estimate, load_cells, sample
 from .policyeditor.managed import ManagedDir
 from .policyeditor.reconcile import Editor, Identity, parse_doc, schema_errors
 from .policyeditor.render import render, summary
@@ -223,6 +224,76 @@ def delete_policy(request: Request, policy_id: str = PolicyIdPath, revision: int
     audit("policy.delete", user=p.user.uid, client=_client(request), policy=policy_id,
           revision=revision, written=result["files"].get("written"))
     return result
+
+
+def _impact(request: Request, doc) -> dict:
+    loaded = load_cells(request.app.state.store_engine)
+    if loaded is None:
+        return {"available": False, "reason": "No collector run has made the impact histogram yet "
+                "(lamplighter-collector, with collector.impact_hist on)."}
+    run_id, as_of, cells = loaded
+    return {"available": True, "run_id": run_id, "as_of": as_of,
+            "total_entries": sum(c.entries for c in cells), **estimate(doc, cells).as_dict()}
+
+
+@router.post("/impact")
+def impact(request: Request, body: dict = Body(...),
+           p: Principal = Depends(require(Perm.POLICY_EDIT))) -> Any:
+    """Tier 1: what the policy would select, from the collector's histogram
+    (no ENTRIES scan). A range; exact when every condition falls on a band
+    edge of a histogram attribute."""
+    _editor(request)
+    doc, errors = _tier1(body.get("doc"))
+    if doc is None:
+        return _invalid(errors)
+    return _impact(request, doc)
+
+
+@router.get("/policies/{policy_id}/impact")
+def stored_impact(request: Request, policy_id: str = PolicyIdPath,
+                  p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
+    ed = _editor(request)
+    row = ed.repo.get(policy_id)
+    if row is None:
+        raise HTTPException(404, f"No policy {policy_id}.")
+    doc, errors = _tier1(row.doc)
+    if doc is None:
+        raise HTTPException(409, "The stored policy does not match the schema.")
+    return _impact(request, doc)
+
+
+# One sample at a time per process: it reads ENTRIES (bounded rows, 2 s per statement).
+_SAMPLE_SLOT = threading.BoundedSemaphore(1)
+
+
+@router.post("/impact/sample")
+def impact_sample(request: Request, body: dict = Body(...),
+                  p: Principal = Depends(require(Perm.POLICY_EDIT))) -> Any:
+    """Tier 2: the whole policy on a bounded, stratified sample of ENTRIES."""
+    _editor(request)
+    doc, errors = _tier1(body.get("doc"))
+    if doc is None:
+        return _invalid(errors)
+    loaded = load_cells(request.app.state.store_engine)
+    if loaded is None:
+        raise HTTPException(409, "No collector run yet: the sample needs its entry count.")
+    if not _SAMPLE_SLOT.acquire(blocking=False):
+        return JSONResponse({"detail": "Another sample is running; try again."}, status_code=503,
+                            headers={"Retry-After": "5"})
+    try:
+        run_id, as_of, cells = loaded
+        total = sum(c.entries for c in cells)
+        budget = request.app.state.settings.policy_editor.sample_rows
+        try:
+            res = sample(request.app.state.engine, doc, total, budget=budget)
+        except Exception as e:      # noqa: BLE001 - e.g. a statement over its 2 s
+            log.warning("impact sample failed: %s", e)
+            raise HTTPException(503, "The sample could not be read in time; try again later.")
+    finally:
+        _SAMPLE_SLOT.release()
+    audit("policy.impact_sample", user=p.user.uid, client=_client(request), policy=doc.id,
+          rows=res.rows, seconds=round(res.seconds, 2))
+    return {"run_id": run_id, "as_of": as_of, **res.as_dict()}
 
 
 @router.get("/reconcile")

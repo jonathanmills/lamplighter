@@ -224,6 +224,15 @@ export interface PePolicy { id: string; revision: number; doc: PeDoc; modified_a
   errors: PeFieldError[]; text: string | null; summary: string | null;
   history: { revision: number; action: string; at: number; by: string }[] }
 
+export interface PeAmount { entries: number; bytes: number }
+export type PeImpact = { available: false; reason: string } | {
+  available: true; run_id: number; as_of: number; total_entries: number;
+  low: PeAmount; high: PeAmount; exact: boolean; scope: PeAmount;
+  rules: { rule: string; low: PeAmount; high: PeAmount }[]; unevaluated: string[]; truncated_lists: number;
+};
+export interface PeSample { run_id: number; as_of: number; rows: number; strata: number; exact: boolean; seconds: number;
+  low: PeAmount; high: PeAmount; margin: PeAmount; unevaluated: string[]; total_entries: number }
+
 /** A save refused with 422 carries the preview (or the schema errors). */
 export class PeRejected extends Error {
   constructor(public body: PeSaved & { detail: string }) { super(body.detail); }
@@ -286,6 +295,9 @@ export const api = {
   peUpdate: (doc: PeDoc, revision: number) => peSend("PUT", `/policies/${encodeURIComponent(doc.id)}`, { doc, revision }),
   peDelete: (id: string, revision: number) =>
     send<{ deleted: boolean; files: PeFiles }>("DELETE", `/policy-editor/policies/${encodeURIComponent(id)}?revision=${revision}`),
+  peImpact: (doc: PeDoc) => send<PeImpact>("POST", "/policy-editor/impact", { doc }),
+  peStoredImpact: (id: string) => get<PeImpact>(`/policy-editor/policies/${encodeURIComponent(id)}/impact`),
+  peSample: (doc: PeDoc) => send<PeSample>("POST", "/policy-editor/impact/sample", { doc }),
   peReport: () => get<{ report: PeReport | null }>("/policy-editor/reconcile"),
   peReconcile: (apply: boolean, adopt = false) => send<{ report: PeReport }>("POST", "/policy-editor/reconcile", { apply, adopt }),
   peConfirmIdentity: (fs_name: string, db_name: string) =>

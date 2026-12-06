@@ -18,7 +18,9 @@ Run from a timer (nightly), never from a web request. One run:
    and a directory holding only a file's other link does not include it.
    Stale NAMES rows follow the same rule and are logged; they do not stop
    the run.
-4. A run record, and deletion of runs older than ``keep_runs``.
+4. The impact histogram for the Policy Editor's preview
+   (policyeditor/impact.py): one more parallel GROUP BY pass.
+5. A run record, and deletion of runs older than ``keep_runs``.
 
 Usage: lamplighter-collector [run|migrate] [--config FILE]
 """
@@ -36,6 +38,7 @@ from sqlalchemy.engine import Connection, Engine
 from .config import Settings, load_settings
 from .db import bulk_insert, make_engine
 from .policies import collect_counts_parallel
+from .policyeditor.impact import collect as collect_impact
 from .rollup import compute as compute_rollups
 from .store import migrate
 
@@ -171,6 +174,7 @@ def _run_locked(settings: Settings, source: Engine, store: Engine) -> int:
         workers = max(1, cfg.workers)
         hist = timed("age", _age_histogram, source, now, workers, setup)
         classes = (timed("classes", collect_counts_parallel, source, workers, setup) if cfg.policy_counts else [])
+        impact = (timed("impact", collect_impact, source, now, workers, setup) if cfg.impact_hist else [])
         with source.connect() as src:
             setup(src)
             acct = timed("acct", _acct_snapshot, src)
@@ -203,6 +207,13 @@ def _run_locked(settings: Settings, source: Engine, store: Engine) -> int:
                     f"cold_3y_bytes) VALUES ({run_id}, :dir_id, :parent_dir, :depth, :path, :owner, "
                     ":top_owner, :top_owner_bytes, :subdirs, :files, :bytes, :newest_access, "
                     ":oldest_access, :cold_1y_bytes, :cold_3y_bytes)"), dirs)
+            if impact:
+                # the preview reads the newest run only: older cells go
+                c.execute(text("DELETE FROM impact_hist WHERE run_id < :r"), {"r": run_id})
+                bulk_insert(c, "impact_hist", (
+                    "run_id", "fileclass", "cut", "type", "size_band", "access_band", "modify_band", "entries",
+                    "bytes"), [(run_id, x["fileclass"], x["cut"], x["type"], x["sb"], x["ab"], x["mb"],
+                                x["entries"], x["bytes"]) for x in impact])
             if classes:
                 c.execute(text(
                     "INSERT INTO policy_counts (run_id, fileclass, status_field, status_value, entries, bytes) "
@@ -213,8 +224,8 @@ def _run_locked(settings: Settings, source: Engine, store: Engine) -> int:
         LAST_TIMINGS.clear()
         LAST_TIMINGS.update(timings, total=round(time.monotonic() - t0, 2))
         log.info("run %d ok: %d files in %d age rows, %d acct rows, %d directories, "
-                 "%d fileclass/status rows, %.1fs (%s)",
-                 run_id, files, len(hist), len(acct), len(dirs), len(classes), time.monotonic() - t0,
+                 "%d fileclass/status rows, %d impact cells, %.1fs (%s)",
+                 run_id, files, len(hist), len(acct), len(dirs), len(classes), len(impact), time.monotonic() - t0,
                  ", ".join(f"{k} {v}s" for k, v in timings.items()))
     except Exception as exc:
         with store.begin() as c:

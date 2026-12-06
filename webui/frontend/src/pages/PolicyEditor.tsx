@@ -14,8 +14,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api, ApiError, PeRejected, type PeAttribute, type PeCheck, type PeCondition, type PeDoc, type PeFieldError,
-  type PeFiles, type PeGroup, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
-  type PeSchema, type PeTrigger, type PeType,
+  type PeFiles, type PeGroup, type PeImpact, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
+  type PeSample, type PeSchema, type PeTrigger, type PeType,
 } from "../api";
 import { useMe, can } from "../App";
 import { ago, bytes, int } from "../format";
@@ -265,6 +265,7 @@ export function PolicyEditorForm() {
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string; files?: PeFiles } | null>(null);
   const seq = useRef(0);
   const [retry, setRetry] = useState(0);   // bumped when the checker was busy (503)
+  const [impact, setImpact] = useState<PeImpact | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -294,6 +295,19 @@ export function PolicyEditorForm() {
     }, 450);
     return () => clearTimeout(t);
   }, [doc, stored, mayEdit, retry]);
+
+  // tier 1 impact: cheap (the collector's histogram), debounced with the preview
+  useEffect(() => {
+    if (!doc) return;
+    if (!mayEdit) {
+      if (id) api.peStoredImpact(id).then(setImpact).catch(() => setImpact(null));
+      return;
+    }
+    const t = setTimeout(() => {
+      api.peImpact(clean(doc)).then(setImpact).catch(() => setImpact(null));
+    }, 450);
+    return () => clearTimeout(t);
+  }, [doc, mayEdit, id]);
 
   if (err) return <LoadError err={err} what="The policy editor" />;
   if (loadErr) return <LoadError err={loadErr} what="This policy" />;
@@ -461,6 +475,7 @@ export function PolicyEditorForm() {
 
         <div className="span-5 pe-col">
           <Results preview={preview} checking={checking} />
+          <ImpactPanel impact={impact} doc={doc} mayEdit={mayEdit} />
           {stored && <History p={stored} />}
         </div>
       </div>
@@ -669,6 +684,65 @@ function Results({ preview, checking }: { preview: PePreview | null; checking: b
                 </div>))}</pre>
             ) : <p className="muted">No config yet: fix the errors above.</p>}
           </div>)}
+      </div>
+    </section>
+  );
+}
+
+// ---- impact preview (doc/policy-editor.md, "Impact preview") -------------
+
+const pct = (n: number, of: number) => (of ? `${((100 * n) / of).toLocaleString(undefined, { maximumFractionDigits: 1 })} %` : "–");
+
+function Amount({ low, high }: { low: { entries: number; bytes: number }; high: { entries: number; bytes: number } }) {
+  return low.entries === high.entries && low.bytes === high.bytes
+    ? <><b className="num">{int(low.entries)}</b> files · <b className="num">{bytes(low.bytes)}</b></>
+    : <>between <b className="num">{int(low.entries)}</b> and <b className="num">{int(high.entries)}</b> files ·{" "}
+        <b className="num">{bytes(low.bytes)}</b>–<b className="num">{bytes(high.bytes)}</b></>;
+}
+
+function ImpactPanel({ impact, doc, mayEdit }: { impact: PeImpact | null; doc: PeDoc; mayEdit: boolean }) {
+  const [sample, setSample] = useState<PeSample | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => { setSample(null); setErr(""); }, [doc]);       // a sample is for one version of the form
+  const run = () => {
+    setBusy(true); setErr("");
+    api.peSample(clean(doc)).then(setSample).catch((e) => setErr(String(e.message ?? e))).finally(() => setBusy(false));
+  };
+  return (
+    <section className="panel" aria-label="Impact">
+      <div className="panel-head"><h2>Impact</h2>
+        {impact?.available && <span className="meta">as of the collector run {ago(now() - impact.as_of)}</span>}</div>
+      <div className="panel-body pe-results">
+        {!impact ? <p className="muted">Fix the form to see what it selects.</p>
+          : !impact.available ? <p className="muted">{impact.reason}</p> : (
+          <>
+            <p className="pe-impact"><Amount low={impact.low} high={impact.high} /></p>
+            <p className="muted pe-small">{impact.exact ? "Exact" : "A range"}, out of {int(impact.scope.entries)} files in the policy's scope
+              ({impact.exact ? pct(impact.low.entries, impact.scope.entries) : `${pct(impact.low.entries, impact.scope.entries)} to ${pct(impact.high.entries, impact.scope.entries)}`}).
+              {!impact.exact && impact.unevaluated.length === 0 && " Some thresholds fall between the histogram's bands."}</p>
+            {impact.unevaluated.length > 0 && <p className="note pe-small">Not in the histogram: {impact.unevaluated.join(", ")}. Count by sampling to include them.</p>}
+            {impact.truncated_lists > 0 && <p className="muted pe-small">{int(impact.truncated_lists)} files have fileclass lists too long to read here; they widen the range.</p>}
+            {impact.rules.length > 1 && (
+              <table className="data-table">
+                <thead><tr><th>Rule</th><th>Files</th><th>Size</th></tr></thead>
+                <tbody>{impact.rules.map((r) => (
+                  <tr key={r.rule}><td><code>{r.rule}</code></td>
+                    <td>{r.low.entries === r.high.entries ? int(r.low.entries) : `${int(r.low.entries)}–${int(r.high.entries)}`}</td>
+                    <td>{r.low.bytes === r.high.bytes ? bytes(r.low.bytes) : `${bytes(r.low.bytes)}–${bytes(r.high.bytes)}`}</td></tr>))}</tbody>
+              </table>)}
+          </>)}
+        {mayEdit && impact?.available && (
+          <div className="pe-sample">
+            <button className="btn btn-ghost pe-small-btn" type="button" onClick={run} disabled={busy}>{busy ? "Sampling…" : "Count by sampling"}</button>
+            {sample && (sample.exact
+              ? <p><Amount low={sample.low} high={sample.high} /> <span className="muted pe-small">· every entry read ({int(sample.rows)}), {sample.seconds} s</span></p>
+              : <p>≈ <Amount low={sample.low} high={sample.high} /> <span className="muted pe-small">± {int(sample.margin.entries)} files, ± {bytes(sample.margin.bytes)} (95 %) ·
+                  sample of {int(sample.rows)} entries in {sample.strata} parts, {sample.seconds} s</span></p>)}
+            {sample && sample.unevaluated.length > 0 && <p className="muted pe-small">Not evaluated by the sample: {sample.unevaluated.join(", ")}.</p>}
+            {err && <p className="error-line pe-small">{err}</p>}
+          </div>)}
+        <p className="muted pe-small">Estimates. The engine's own count (<code>lamplighter-report --status-info</code>, or a log-only run) is the reference.</p>
       </div>
     </section>
   );

@@ -47,8 +47,9 @@ hand-written config.
 - `policyeditor/0-foundation`: everything not specific to one policy type:
   schema mechanism, config generator, validator interface, state table and
   reconcile, atomic write path, group-based authorization, audit log.
-- One branch per supported policy type afterwards (`policyeditor/1-purge`,
-  `policyeditor/2-archive`, ...), mostly adding schema entries and small UI
+- `policyeditor/1-impact`: the impact preview (see "Impact preview").
+- One branch per supported policy type afterwards (`policyeditor/2-purge`,
+  `policyeditor/3-archive`, ...), mostly adding schema entries and small UI
   details.
 - Editor and Rust conversion should be able to proceed in parallel with few
   merge conflicts. Likely friction points: shared build files (Makefile.am,
@@ -234,6 +235,77 @@ also needs a reload.
 
 Until the first live test, reconcile runs in report-only mode by default.
 
+## Impact preview (branch `policyeditor/1-impact`)
+What a policy would select (files and bytes), shown while it is edited. At
+5 to 20 billion entries no request may scan `ENTRIES`, so the preview never
+runs the rule against the database. It has two tiers.
+
+**Tier 1, instant: a histogram kept by the collector.** The collector's
+nightly pass adds one more parallel `GROUP BY` over `ENTRIES`, the same
+pattern as its age histogram. It counts entries and bytes per cell of:
+- the entry's fileclass list, exactly as stored (`+a+b+`, first 255 bytes),
+- the entry type,
+- a size band, with edges at 0, 1 KB, 4 KB, 32 KB, 64 KB, 1 MB, 16 MB,
+  100 MB, 128 MB, 512 MB, 1 GB, 4 GB, 10 GB, 16 GB, 100 GB and 1 TB,
+- an age band for last access, and another for last modification, with edges
+  at 0, 1, 7, 14, 30, 60 and 90 days, 182 days, and 1, 2, 3 and 5 years.
+
+Each edge is a band of its own (values exactly equal to it), and so is each
+interval between edges, so `>` and `>=` are both exact at an edge; a missing
+value has its own band (the core cannot match it, so it counts as unknown).
+Only non-empty cells are stored, and only the newest run's (table
+`impact_hist`). The cell count depends on the number of distinct fileclass
+lists and on how files spread over the bands, not on the number of entries.
+Its theoretical bound (lists × 7 types × 34 × 26 × 26 bands) is far above
+what files occupy; the real count is to be recorded on a real site (Part 2,
+Phase C). The preview evaluates every cell in Python, about a microsecond
+each.
+
+The preview evaluates the policy on every cell with three-valued logic. Each
+condition is *true* for the whole cell, *false* for the whole cell, or
+*unknown* (the cell straddles the threshold, or the attribute is not in the
+histogram: owner, group, path, tree, name, depth, links, creation time,
+metadata change, Lustre attributes). As in the engine (`policy_case()`),
+an entry is handled by the first rule that targets one of its fileclasses,
+otherwise by the `default` rule, and only entries in the policy type's
+scope count. The result is a range: *at least* the cells where the policy is
+true, *at most* those where it is true or unknown. When every condition
+falls on band edges and uses histogram attributes, the two are equal and the
+count is exact (as of the collector run). The preview names the conditions
+it could not evaluate. Ages are as of the collector run, not of the moment
+of editing. Fileclasses are as last stored by the engine.
+
+**Tier 2, on request: a sampled count.** "Count by sampling" evaluates the
+whole policy, owner, group, path and name included, on a sample of
+`ENTRIES`: the table is split into strata of about equal size with the
+collector's key-range method (`parallel.split`, InnoDB estimates only), and
+from a random key in each stratum a short run of consecutive rows is read
+by primary key. The start of each run is chosen at random by rank (halving
+the key range, picking a half in proportion to InnoDB's row estimates), not
+by key, because text ids leave gaps. Paths are resolved by walking `NAMES`
+upward in batched, indexed lookups (no stored function). The row budget is
+fixed (`policy_editor.sample_rows`, default 20,000 rows, 100 strata, each
+statement capped at 2 s), so the cost does not grow with the filesystem.
+Strata are weighted by InnoDB's estimate of their size and the result is
+scaled to the entry count of the newest collector run. The margin comes
+from differences between neighbouring strata (collapsed strata), because
+each stratum is one cluster of correlated rows. A table smaller than the
+budget is read whole, and the count is exact. One sample runs at a time per
+web UI process.
+
+Measured (dev environment, synthetic 10 million entries, 4 workers): the
+collector's impact pass took 4.8 s (age histogram 6.1 s, fileclass counts
+3.5 s, whole collector 88 s); a tier 1 estimate took under 1 ms (65 cells:
+the synthetic data has few fileclass lists) and was exact against SQL
+(636,180 files); a sample took 0.5 to 0.9 s, or 2 to 5 s with path or name
+conditions. Over 10 seeds, sampling an owner pattern holding 0.5 % of the
+files gave a mean within 1.2 % of the truth, but its margin covered the truth
+9 times in 10, not 19 in 20: rare owners clustered in id order are hard to
+sample. Read the margin as a guide, not a guarantee.
+
+Both tiers are estimates. Phase C of Part 2 compares them with the core's
+own count (`lamplighter-report --status-info`, or a log-only run).
+
 ## Authorization and audit
 Lamplighter authenticates via Keycloak (OIDC) and uses LDAP group membership
 for ACLs. The editor must use the same model:
@@ -364,10 +436,6 @@ confirms them on a real node with the deployed build.
   rule) before they are written.
 
 Still open:
-- The live impact preview (matching count and size) must not scan `ENTRIES`
-  on a request (the web UI's scale rule). It needs a bounded design, for
-  example counts from the collector's fileclass totals, or an estimate. Not
-  built yet.
 - Pruning of the history directory (one file per change; the table's
   `policy_history` keeps the same text).
 
@@ -459,8 +527,11 @@ Gate: a generated file placed in the UI-managed directory is seen by the core.
    rendering the same policy twice gives byte-identical files (`diff`).
 4. `--test-syntax` on the copy. Then confirm the policy is actually known:
    `lamplighter-report --status-info <policy>` and the daemon's own log.
-5. Compare the editor's live impact preview for the same condition with the
-   `--status-info` count. They should agree. If not, the preview is wrong.
+5. Compare the editor's impact preview (the histogram range, and "Count by
+   sampling") for the same policy with the `--status-info` count, or with the
+   count of a log-only run. The count must lie in the histogram's range, and
+   near the sample. If not, the preview is wrong. Also record the number of
+   `impact_hist` rows and the collector's "impact" time from its log.
 6. Boot-order check: with the web UI stopped, start only the daemon (or reboot
    the node) and confirm the editor-managed policy is loaded without the web UI
    having run. This is why the files live in a persistent location.

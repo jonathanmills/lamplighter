@@ -307,6 +307,7 @@ class PolicyType:
     sort_attrs: tuple[str, ...]  # allowed lru_sort_attr values, first = default
     attributes: tuple[str, ...]  # condition attributes offered
     triggers: tuple[str, ...]
+    scope_types: tuple[str, ...] = ("file",)   # entry types in scope (config names), for the impact preview
 
 
 _COMMON_ATTRS = tuple(ATTRIBUTES)
