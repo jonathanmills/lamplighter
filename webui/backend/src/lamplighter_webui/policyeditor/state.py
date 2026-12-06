@@ -50,7 +50,8 @@ class PolicyRepo(Protocol):
     def create(self, policy_id: str, doc: str, fs: str, db: str, user: str, text_after: str | None,
                action: str = "create") -> StoredPolicy: ...
     def update(self, policy_id: str, revision: int, doc: str, user: str,
-               text_before: str | None, text_after: str | None, clear_approval: bool = False) -> StoredPolicy: ...
+               text_before: str | None, text_after: str | None, clear_approval: bool = False,
+               reset_schema_staged: bool = False) -> StoredPolicy: ...
     def delete(self, policy_id: str, revision: int, user: str, text_before: str | None) -> None: ...
     def confirm_identity(self, fs: str, db: str, user: str) -> int: ...
     def approve(self, policy_id: str, revision: int, user: str, rendered: str | None) -> StoredPolicy: ...
@@ -110,7 +111,8 @@ class SqlPolicyRepo:
             raise Conflict(f"policy {policy_id} already exists") from e
         return self.get(policy_id)
 
-    def update(self, policy_id, revision, doc, user, text_before, text_after, clear_approval=False) -> StoredPolicy:
+    def update(self, policy_id, revision, doc, user, text_before, text_after, clear_approval=False,
+               reset_schema_staged=False) -> StoredPolicy:
         with self.engine.begin() as c:
             old = c.execute(text("SELECT doc, revision FROM policies WHERE id = :i FOR UPDATE"),
                             {"i": policy_id}).first()
@@ -121,6 +123,8 @@ class SqlPolicyRepo:
             # up out of force yet still approved
             extra = (", approved_doc = NULL, approved_revision = NULL, approved_by = NULL, approved_at = NULL"
                      if clear_approval else "")
+            if reset_schema_staged:             # a staging belongs to the type it was made for
+                extra += ", schema_staged = 0"
             c.execute(text("UPDATE policies SET doc = :doc, enabled = :e, revision = revision + 1, "
                            f"modified_by = :u{extra} WHERE id = :i"),
                       {"doc": doc, "e": _enabled(doc), "u": user, "i": policy_id})

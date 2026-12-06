@@ -526,9 +526,20 @@ confirms them on a real node with the deployed build.
      `schema-change`) unless confirmed by someone with `policy.reconcile`,
      with the same maintenance steps to drop them.
   6. **Reconcile never takes away the definition** of a policy whose columns
-     exist (an orphan file, an invalid stored policy): it keeps the file and
-     reports it. If Robinhood's schema cannot be read and a policy changes
-     it, reconcile writes nothing.
+     exist (an orphan file, an invalid stored policy): it keeps the file, and
+     keeps it in `index.conf`, and reports it. If Robinhood's schema cannot be
+     read and a policy changes it, reconcile writes nothing.
+  7. **One rule for "its columns exist":** any one of the policy's columns
+     (an interrupted `--alter-db` can leave some), so removing its definition
+     always needs a confirmation then. A delete is checked against the file on
+     disk too, even if the stored policy no longer matches the schema.
+  8. **The parser checks exactly what is written:** when the files on disk
+     differ from the full set checked first (a definition alone, a protected
+     file, a policy awaiting its schema change), that set is checked again
+     before anything is written.
+  9. **A staging is used once:** it is cleared when the columns appear, and
+     when the policy's type changes, so an old staging never writes a file
+     years later.
 - **Checksum, end to end in the dev environment (2026-12-05):** saved
   (pending, nothing written); staging refused until the name was typed, then
   written, after which the daemon refused to start (4 columns to add); the

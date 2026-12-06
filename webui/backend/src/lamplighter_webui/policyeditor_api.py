@@ -157,10 +157,13 @@ def _approval(row, latest) -> dict:
 def list_policies(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
     ed = _editor(request)
     rep = ed.last_report
-    columns = ed._columns()
+    rows = ed.repo.all()
+    parsed = {row.id: _tier1(row.doc) for row in rows}   # one read, one parse per policy
+    # Robinhood's columns only if a policy changes the schema (cached briefly)
+    columns = (ed._columns() if any(d and d.policy_type.changes_schema for d, _ in parsed.values()) else None)
     out = []
-    for row in ed.repo.all():                       # one read, one parse per policy
-        d, errors = _tier1(row.doc)
+    for row in rows:
+        d, errors = parsed[row.id]
         problems = list((rep.invalid if rep else {}).get(row.id, []))
         if d is None:
             problems = [f"{e['field']}: {e['message']}" for e in errors]
@@ -183,7 +186,8 @@ def get_policy(request: Request, policy_id: str = PolicyIdPath,
     text = render(doc).text if doc else None
     out = {"id": row.id, "revision": row.revision, "doc": row.doc, "modified_at": row.modified_at,
            "modified_by": row.modified_by, "errors": errors, **_approval(row, doc),
-           **_schema(ed, row, doc, ed._columns()), "maintenance": _maintenance(request, row.id),
+           **_schema(ed, row, doc, ed._columns() if doc and doc.policy_type.changes_schema else None),
+           "maintenance": _maintenance(request, row.id),
            "text": text, "summary": summary(doc) if doc else None,
            "history": [{k: v for k, v in h.items() if k not in ("text_before", "text_after")}
                        for h in ed.repo.history(policy_id, limit=20)]}

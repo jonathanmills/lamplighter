@@ -127,7 +127,7 @@ export function PolicyEditorList() {
                       ? <span className="status bad pe-pending" title={`Revision ${p.revision} by ${p.author} waits for a second person`}>
                           <span className="badge-dot pe-warn-dot" aria-hidden="true">?</span>awaiting approval
                           {p.approved_revision ? ` · rev. ${p.approved_revision} in force` : " · not in force"}</span>
-                    : p.changes_schema && p.schema !== "ready"
+                    : p.changes_schema && p.enabled && p.schema !== "ready"
                       ? <span className="status bad pe-pending" title="Its columns are not in Robinhood's database yet">
                           <span className="badge-dot pe-warn-dot" aria-hidden="true">⚙</span>{p.schema === "staged"
                             ? "schema change staged: run --alter-db" : p.schema === "pending" ? "needs a schema change" : "schema unknown"}</span>
