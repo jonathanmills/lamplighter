@@ -63,7 +63,8 @@ def test_permissions(client, clean):
 def test_schema_endpoint(client, clean):
     oidc_login(client, "dave", "password")
     s = client.get(f"{API}/schema").json()
-    assert [t["key"] for t in s["types"]] == ["report"]
+    assert [t["key"] for t in s["types"]] == ["report", "purge"]
+    assert [t["destructive"] for t in s["types"]] == [False, True]
     assert "ost_pool" not in {a["name"] for a in s["attributes"]}        # lustre: false in dev
     assert s["editor"]["index_include"] == '%include "/var/lib/lamplighter/policies.d/index.conf"'
 
@@ -166,3 +167,37 @@ def test_confirm_identity_needs_the_names(client, clean):
     assert send(client, "POST", f"{API}/confirm-identity", {"fs_name": "x"}).status_code == 422
     r = send(client, "POST", f"{API}/confirm-identity", {"fs_name": "dev", "db_name": "robinhood_dev"})
     assert r.status_code == 200
+
+
+PURGE = {"id": "it_purge", "type": "purge", "description": "integration test",
+         "rules": [{"name": "old", "fileclasses": ["scratch"],
+                    "condition": {"items": [{"attr": "last_access", "op": ">", "value": "3y"}]}}]}
+
+
+def test_purge_two_person_rule(client, clean, settings):
+    oidc_login(client, "dave", "password")                       # drafts (admin: has policy.approve too)
+    r = send(client, "POST", f"{API}/policies", {"doc": PURGE}).json()
+    assert r["saved"] and r["pending_approval"]
+    assert not (MANAGED / "it_purge.conf").exists()
+    got = client.get(f"{API}/policies/it_purge").json()
+    assert got["pending_approval"] and got["author"] == "dave" and got["approved_revision"] is None
+    assert "+    default_action = common.unlink;" in got["diff"]
+    assert "lamplighter-policy-doc" not in got["diff"]
+    r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
+    assert r.status_code == 403 and "another person" in r.json()["detail"]
+    client.cookies.clear()
+    oidc_login(client, "alice", "password")                      # viewer: no approve permission
+    assert send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1}).status_code == 403
+    client.cookies.clear()
+    oidc_login(client, "carol", "password")                      # policy-approver
+    r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
+    assert r.status_code == 200 and r.json()["approved"], r.text
+    assert "common.unlink" in (MANAGED / "it_purge.conf").read_text()
+    got = client.get(f"{API}/policies/it_purge").json()
+    assert not got["pending_approval"] and got["approved_by"] == "carol"
+    import time
+    time.sleep(0.5)                                              # the audit writer is asynchronous
+    with make_engine(settings.store).connect() as c:
+        ev = c.execute(text("SELECT user, outcome FROM audit_log WHERE event = 'policy.approve' "
+                            "ORDER BY id DESC LIMIT 3")).all()
+    assert ("carol", "ok") in ev and ("dave", "denied") in ev

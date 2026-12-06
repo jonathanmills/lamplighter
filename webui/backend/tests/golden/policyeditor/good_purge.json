@@ -1,0 +1,13 @@
+{
+  "id": "purge_old_scratch",
+  "type": "purge",
+  "description": "Scratch files nobody has read for 60 days",
+  "rules": [
+    {"name": "old", "fileclasses": ["scratch"],
+     "condition": {"items": [{"attr": "last_access", "op": ">", "value": "60d"},
+                             {"attr": "last_mod", "op": ">", "value": "60d"}]}},
+    {"name": "default", "condition": {"items": [{"attr": "last_access", "op": ">", "value": "1y"}]}}
+  ],
+  "triggers": [{"kind": "global_usage", "check_interval": "15min", "high_pct": 90, "low_pct": 80}],
+  "params": {"max_action_count": 100000, "max_action_volume": "50TB"}
+}

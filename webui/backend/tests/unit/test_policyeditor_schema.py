@@ -155,7 +155,7 @@ def test_params():
 
 
 def test_unknown_type_and_version():
-    bad(doc(type="purge"), "unknown policy type")
+    bad(doc(type="archive"), "unknown policy type")
     bad(doc(schema_version=2))
 
 
@@ -164,7 +164,7 @@ def test_catalog_lists_only_declared_things():
     names = {a["name"] for a in c["attributes"]}
     assert "ost_pool" not in names and "size" in names
     assert "ost_pool" in {a["name"] for a in catalog(lustre=True)["attributes"]}
-    assert [t["key"] for t in c["types"]] == ["report"]
+    assert [t["key"] for t in c["types"]] == ["report", "purge"]
 
 
 def test_editor_config_paths():
@@ -178,3 +178,15 @@ def test_editor_config_paths():
         PolicyEditorConfig.model_validate({**ok, "managed_dir": "/var/lib/../etc"})
     with pytest.raises(ValidationError):
         PolicyEditorConfig.model_validate({**ok, "history_dir": "/var/lib/lamplighter/policies.d"})
+
+
+def test_purge_rules_need_a_condition():
+    base = {"id": "p", "type": "purge", "rules": [{"name": "r", "fileclasses": ["scratch"],
+                                                    "condition": {"items": []}}]}
+    bad(base, "needs at least one condition")
+    bad({**base, "rules": [{"name": "default"}]}, "needs at least one condition")
+    ok = {**base, "rules": [{"name": "r", "fileclasses": ["scratch"], "condition": {"items": [
+        {"attr": "last_access", "op": ">", "value": "30d"}]}}]}
+    d = PolicyDoc.model_validate(ok)
+    assert d.policy_type.destructive and "default_action = common.unlink;" in render(d).text
+    assert "scope { type != directory }" in render(d).text

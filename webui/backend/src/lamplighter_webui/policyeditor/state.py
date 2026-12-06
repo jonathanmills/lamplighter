@@ -37,6 +37,10 @@ class StoredPolicy:
     enabled: bool
     modified_at: int
     modified_by: str
+    approved_doc: dict | None = None      # what a second person approved (destructive types)
+    approved_revision: int | None = None
+    approved_by: str | None = None
+    approved_at: int | None = None
 
 
 class PolicyRepo(Protocol):
@@ -45,9 +49,11 @@ class PolicyRepo(Protocol):
     def create(self, policy_id: str, doc: str, fs: str, db: str, user: str, text_after: str | None,
                action: str = "create") -> StoredPolicy: ...
     def update(self, policy_id: str, revision: int, doc: str, user: str,
-               text_before: str | None, text_after: str | None) -> StoredPolicy: ...
+               text_before: str | None, text_after: str | None, clear_approval: bool = False) -> StoredPolicy: ...
     def delete(self, policy_id: str, revision: int, user: str, text_before: str | None) -> None: ...
     def confirm_identity(self, fs: str, db: str, user: str) -> int: ...
+    def approve(self, policy_id: str, revision: int, user: str, rendered: str | None) -> StoredPolicy: ...
+    def revisions(self, policy_id: str) -> list[tuple[int, str, str, dict | None]]: ...
     def history(self, policy_id: str, limit: int = 50) -> list[dict]: ...
     def lock(self, timeout: int = 0) -> contextlib.AbstractContextManager[bool]: ...
 
@@ -56,11 +62,15 @@ def _enabled(doc: str) -> bool:
     return bool(json.loads(doc).get("enabled", True))
 
 
-_COLS = "id, fs_name, db_name, doc, revision, enabled, UNIX_TIMESTAMP(modified_at), modified_by"
+_COLS = ("id, fs_name, db_name, doc, revision, enabled, UNIX_TIMESTAMP(modified_at), modified_by, "
+         "approved_doc, approved_revision, approved_by, UNIX_TIMESTAMP(approved_at)")
 
 
 def _row(r) -> StoredPolicy:
-    return StoredPolicy(r[0], r[1], r[2], json.loads(r[3]), int(r[4]), bool(r[5]), int(r[6]), r[7])
+    return StoredPolicy(r[0], r[1], r[2], json.loads(r[3]), int(r[4]), bool(r[5]), int(r[6]), r[7],
+                        json.loads(r[8]) if r[8] is not None else None,
+                        int(r[9]) if r[9] is not None else None, r[10],
+                        int(r[11]) if r[11] is not None else None)
 
 
 class SqlPolicyRepo:
@@ -83,25 +93,34 @@ class SqlPolicyRepo:
                    "da": doc_after, "tb": text_before, "ta": text_after})
 
     def create(self, policy_id, doc, fs, db, user, text_after, action="create") -> StoredPolicy:
+        # An adopted file was on disk already, so it was approved when written.
+        approved = action == "adopt"
         try:
             with self.engine.begin() as c:
-                c.execute(text("INSERT INTO policies (id, fs_name, db_name, doc, revision, enabled, modified_by) "
-                               "VALUES (:i, :f, :d, :doc, 1, :e, :u)"),
-                          {"i": policy_id, "f": fs, "d": db, "doc": doc, "e": _enabled(doc), "u": user})
+                c.execute(text("INSERT INTO policies (id, fs_name, db_name, doc, revision, enabled, modified_by, "
+                               "approved_doc, approved_revision, approved_by, approved_at) "
+                               "VALUES (:i, :f, :d, :doc, 1, :e, :u, :ad, :ar, :ab, IF(:ar IS NULL, NULL, NOW()))"),
+                          {"i": policy_id, "f": fs, "d": db, "doc": doc, "e": _enabled(doc), "u": user,
+                           "ad": doc if approved else None, "ar": 1 if approved else None,
+                           "ab": user if approved else None})
                 self._history(c, policy_id, 1, action, user, None, doc, None, text_after)
         except IntegrityError as e:
             raise Conflict(f"policy {policy_id} already exists") from e
         return self.get(policy_id)
 
-    def update(self, policy_id, revision, doc, user, text_before, text_after) -> StoredPolicy:
+    def update(self, policy_id, revision, doc, user, text_before, text_after, clear_approval=False) -> StoredPolicy:
         with self.engine.begin() as c:
             old = c.execute(text("SELECT doc, revision FROM policies WHERE id = :i FOR UPDATE"),
                             {"i": policy_id}).first()
             if old is None or int(old[1]) != revision:
                 raise Conflict(f"policy {policy_id} was changed by someone else (revision "
                                f"{old[1] if old else 'deleted'}, you had {revision})")
+            # clear_approval: in the same transaction, so a policy never ends
+            # up out of force yet still approved
+            extra = (", approved_doc = NULL, approved_revision = NULL, approved_by = NULL, approved_at = NULL"
+                     if clear_approval else "")
             c.execute(text("UPDATE policies SET doc = :doc, enabled = :e, revision = revision + 1, "
-                           "modified_by = :u WHERE id = :i"),
+                           f"modified_by = :u{extra} WHERE id = :i"),
                       {"doc": doc, "e": _enabled(doc), "u": user, "i": policy_id})
             self._history(c, policy_id, revision + 1, "update", user, old[0], doc, text_before, text_after)
         return self.get(policy_id)
@@ -125,6 +144,31 @@ class SqlPolicyRepo:
                           {"f": fs, "d": db, "i": pid})
                 self._history(c, pid, int(rev), "confirm-identity", user, None, None, None, None)
         return len(rows)
+
+    def approve(self, policy_id, revision, user, rendered) -> StoredPolicy:
+        """The second person's approval of exactly ``revision``."""
+        with self.engine.begin() as c:
+            row = c.execute(text("SELECT doc, revision, approved_doc FROM policies WHERE id = :i FOR UPDATE"),
+                            {"i": policy_id}).first()
+            if row is None or int(row[1]) != revision:
+                raise Conflict(f"policy {policy_id} changed since you read it (now revision "
+                               f"{row[1] if row else 'deleted'}, you approved {revision})")
+            # modified_at is kept: an approval is not an edit
+            c.execute(text("UPDATE policies SET approved_doc = doc, approved_revision = revision, "
+                           "approved_by = :u, approved_at = NOW(), modified_at = modified_at WHERE id = :i"),
+                      {"u": user, "i": policy_id})
+            self._history(c, policy_id, revision, "approve", user, row[2], row[0], None, rendered)
+        return self.get(policy_id)
+
+    def revisions(self, policy_id) -> list[tuple[int, str, str, dict | None]]:
+        """(revision, action, by, document after) per change and approval,
+        newest first: the whole history (the two-person check must reach the
+        last approval or the creation, however long the draft)."""
+        with self.engine.connect() as c:
+            rows = c.execute(text("SELECT revision, action, changed_by, doc_after FROM policy_history "
+                                  "WHERE policy_id = :p AND action IN ('create', 'update', 'adopt', 'approve') "
+                                  "ORDER BY id DESC"), {"p": policy_id}).all()
+        return [(int(r[0]), r[1], r[2], json.loads(r[3]) if r[3] else None) for r in rows]
 
     def history(self, policy_id, limit=50) -> list[dict]:
         with self.engine.connect() as c:

@@ -85,6 +85,7 @@ export function PolicyEditorList() {
   const mayEdit = can(me, "policy.edit");
   const mayReconcile = can(me, "policy.reconcile");
   const typeOf = (k: string) => schema.types.find((t) => t.key === k);
+  const waiting = list.policies.filter((p) => p.pending_approval);
   const run = (label: string, apply: boolean, adopt = false) => {
     if (apply && !confirm(adopt ? "Adopt the editor-written files into the stored policies?"
       : "Apply the reconcile: rewrite, move aside and quarantine files as listed?")) return;
@@ -102,6 +103,9 @@ export function PolicyEditorList() {
         {mayEdit && <div className="actions"><Link className="btn" to="/policy-editor/new">New policy</Link></div>}
       </div>
       <Banners writeEnabled={list.write_enabled} restart={list.restart_required} fsName={schema.editor.fs_name} />
+      {waiting.length > 0 && <p className="note pe-warn">{waiting.length} destructive polic{waiting.length === 1 ? "y waits" : "ies wait"} for
+        a second person's approval: {waiting.map((p, i) => <span key={p.id}>{i ? ", " : ""}<Link to={`/policy-editor/edit/${p.id}`}><code>{p.id}</code></Link></span>)}.
+        {can(me, "policy.approve") ? " Open one to review the change and approve it." : " Someone with policy.approve must review them."}</p>}
 
       <section className="panel" aria-label="Policies">
         <div className="panel-head"><h2>Policies</h2><span className="meta">{list.policies.length} stored · filesystem <code>{schema.editor.fs_name}</code></span></div>
@@ -119,6 +123,10 @@ export function PolicyEditorList() {
                   <td><TypeMark t={typeOf(p.type) ?? { title: p.type, destructive: !!p.destructive }} /></td>
                   <td>{p.problems.length
                     ? <span className="status bad" title={p.problems.join("\n")}><span className="badge-dot" aria-hidden="true">!</span>not written: {p.problems[0]}</span>
+                    : p.pending_approval
+                      ? <span className="status bad pe-pending" title={`Revision ${p.revision} by ${p.author} waits for a second person`}>
+                          <span className="badge-dot pe-warn-dot" aria-hidden="true">?</span>awaiting approval
+                          {p.approved_revision ? ` · rev. ${p.approved_revision} in force` : " · not in force"}</span>
                     : p.enabled ? <span className="status ok"><span className="badge-dot" aria-hidden="true">✓</span>enabled</span>
                       : <span className="muted">disabled</span>}</td>
                   <td className="num">{p.revision}</td>
@@ -338,7 +346,12 @@ export function PolicyEditorForm() {
     const body = clean(doc);
     (isNew ? api.peCreate(body) : api.peUpdate(body, stored!.revision))
       .then((r) => {
-        setSaveMsg({ ok: true, text: `Saved as revision ${r.revision}.`, files: r.files });
+        // a draft's own file is not written; show the file outcome only if it says something
+        const files = r.pending_approval && r.files?.written && !r.files.actions?.length ? undefined : r.files;
+        setSaveMsg({ ok: true, files,
+          text: !r.pending_approval ? `Saved as revision ${r.revision}.`
+            : r.approved_revision ? `Saved as revision ${r.revision}, a draft. Revision ${r.approved_revision} stays in force (and keeps deleting what it matches) until another person with policy.approve approves this one.`
+            : `Saved as revision ${r.revision}, a draft. It deletes nothing until another person with policy.approve approves it.` });
         if (isNew) nav(`/policy-editor/edit/${body.id}`, { replace: true });
         else api.pePolicy(body.id).then(setStored).catch(() => {});
       })
@@ -374,6 +387,16 @@ export function PolicyEditorForm() {
             ? <>Files written{saveMsg.files.restart_required ? <>: restart <code>lamplighter@{schema.editor.fs_name}</code> to load them.</> : "."}</>
             : <>Files not written: {saveMsg.files.reason}</>}</>}
         </div>)}
+
+      {ptype.destructive && (
+        <p className="note pe-bad"><b>This policy deletes files.</b> A saved change is a draft: nothing on disk changes until a second
+          person with <code>policy.approve</code> reviews and approves it (never the person who made it). Disabling or deleting it takes
+          effect at once.</p>)}
+      {stored?.pending_approval && <ApprovalPanel p={stored} onApproved={(files) => {
+        // the panel goes once the policy is approved: its outcome is shown here
+        setSaveMsg({ ok: true, text: `Revision ${stored.revision} approved.`, files });
+        api.pePolicy(stored.id).then(setStored).catch(() => {});
+      }} />}
 
       <div className="grid">
         <div className="span-7 pe-col">
@@ -687,6 +710,45 @@ function Results({ preview, checking }: { preview: PePreview | null; checking: b
                 </div>))}</pre>
             ) : <p className="muted">No config yet: fix the errors above.</p>}
           </div>)}
+      </div>
+    </section>
+  );
+}
+
+// ---- two-person approval ---------------------------------------------------
+
+function ApprovalPanel({ p, onApproved }: { p: PePolicy; onApproved: (files: PeFiles) => void }) {
+  const me = useMe();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const mayApprove = can(me, "policy.approve");
+  // everyone who wrote part of the draft (the server's rule); null: unknown
+  const own = p.draft_authors === null || (p.draft_authors ?? [p.author]).includes(me.uid);
+  const approve = () => {
+    if (!confirm(`Approve revision ${p.revision} of ${p.id}? Once the daemon reloads its configuration, it deletes the files this policy matches.`)) return;
+    setBusy(true); setMsg(null);
+    api.peApprove(p.id, p.revision)
+      .then((r) => onApproved(r.files))
+      .catch((e) => setMsg({ ok: false, text: String(e.message ?? e) })).finally(() => setBusy(false));
+  };
+  return (
+    <section className="panel pe-approval" aria-label="Approval">
+      <div className="panel-head"><h2>Awaiting approval</h2>
+        <span className="meta">revision {p.revision} by {(p.draft_authors ?? [p.author]).map((a, i) => <span key={a}>{i ? ", " : ""}<code>{a}</code></span>)}{p.approved_revision
+          ? <> · revision {p.approved_revision} (approved by <code>{p.approved_by}</code>) stays in force until then</>
+          : " · nothing is in force until then"}</span></div>
+      <div className="panel-body">
+        <p className="muted pe-small">The change to review, from the revision in force to this draft:</p>
+        <pre className="pe-code pe-diff" aria-label="Change to review">{(p.diff ?? "").split("\n").map((l, i) => (
+          <div key={i} className={l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : ""}>{l || " "}</div>))}</pre>
+        <div className="form-row" style={{ marginTop: 10 }}>
+          {mayApprove && !own && <button className="btn" type="button" onClick={approve} disabled={busy}>{busy ? "Approving…" : `Approve revision ${p.revision}`}</button>}
+          {mayApprove && own && <span className="muted">{p.draft_authors === null
+            ? "Who wrote this change cannot be established, so it cannot be approved."
+            : "You wrote part of this change: another person must approve it."}</span>}
+          {!mayApprove && <span className="muted">Approving needs the <code>policy.approve</code> permission.</span>}
+        </div>
+        {msg && <p className={msg.ok ? "" : "error-line"}>{msg.text}</p>}
       </div>
     </section>
   );

@@ -307,4 +307,9 @@ code, .code { font-family: var(--mono); }
 .pe-impact { font-size: 16px; }
 .pe-sample { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
 .pe-sample > .btn { justify-self: start; }
+.pe-approval { border-color: var(--warn); }
+.pe-diff > div { padding: 0 10px; }
+.pe-diff > .add { background: color-mix(in srgb, var(--ok) 22%, transparent); }
+.pe-diff > .del { background: color-mix(in srgb, var(--error) 22%, transparent); }
+.status.pe-pending { white-space: normal; }
 

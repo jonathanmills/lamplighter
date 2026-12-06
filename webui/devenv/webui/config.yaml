@@ -37,7 +37,7 @@ access:
     - cn=lamplighter-admins,ou=groups,dc=lamplighter,dc=test
   role_mappings:
     - group: cn=lamplighter-data-managers,ou=groups,dc=lamplighter,dc=test
-      roles: [data-manager]
+      roles: [data-manager, policy-approver]   # carol approves dave's purge drafts
     - group: cn=lamplighter-viewers,ou=groups,dc=lamplighter,dc=test
       roles: [viewer]
 

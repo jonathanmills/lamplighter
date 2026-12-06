@@ -18,7 +18,7 @@ import pytest
 
 from lamplighter_webui.policyeditor.checker import CheckError, CheckResult
 from lamplighter_webui.policyeditor.managed import ManagedDir
-from lamplighter_webui.policyeditor.reconcile import Editor, Identity
+from lamplighter_webui.policyeditor.reconcile import Editor, Identity, SelfApproval
 from lamplighter_webui.policyeditor.render import INDEX_NAME, canonical_json, render, render_index
 from lamplighter_webui.policyeditor.schema import PolicyDoc
 from lamplighter_webui.policyeditor.state import Conflict, StoredPolicy
@@ -38,23 +38,42 @@ class MemoryRepo:
     def get(self, pid):
         return self.rows.get(pid)
 
-    def _put(self, pid, doc, fs, db, rev, user):
+    def _put(self, pid, doc, fs, db, rev, user, approved=None):
+        old = self.rows.get(pid)
+        ad, ar, ab = approved if approved else ((old.approved_doc, old.approved_revision, old.approved_by)
+                                                 if old else (None, None, None))
         self.rows[pid] = StoredPolicy(pid, fs, db, json.loads(doc), rev, json.loads(doc).get("enabled", True),
-                                      int(time.time()), user)
+                                      int(time.time()), user, ad, ar, ab, int(time.time()) if ar else None)
         return self.rows[pid]
 
     def create(self, pid, doc, fs, db, user, text_after, action="create"):
         if pid in self.rows:
             raise Conflict("exists")
-        self.history_rows.append({"id": pid, "action": action, "text_after": text_after})
-        return self._put(pid, doc, fs, db, 1, user)
+        self.history_rows.append({"id": pid, "action": action, "text_after": text_after, "revision": 1,
+                                  "by": user, "doc_after": json.loads(doc)})
+        return self._put(pid, doc, fs, db, 1, user,
+                         (json.loads(doc), 1, user) if action == "adopt" else (None, None, None))
 
-    def update(self, pid, revision, doc, user, text_before, text_after):
+    def approve(self, pid, revision, user, text):
+        r = self.rows.get(pid)
+        if r is None or r.revision != revision:
+            raise Conflict("changed")
+        self.history_rows.append({"id": pid, "action": "approve", "text_after": text, "revision": revision,
+                                  "by": user, "doc_after": r.doc})
+        self.rows[pid] = StoredPolicy(r.id, r.fs_name, r.db_name, r.doc, r.revision, r.enabled, r.modified_at,
+                                      r.modified_by, r.doc, revision, user, int(time.time()))
+        return self.rows[pid]
+
+    def update(self, pid, revision, doc, user, text_before, text_after, clear_approval=False):
         old = self.rows.get(pid)
         if old is None or old.revision != revision:
             raise Conflict("changed")
+        if clear_approval:
+            self.rows[pid] = StoredPolicy(old.id, old.fs_name, old.db_name, old.doc, old.revision, old.enabled,
+                                          old.modified_at, old.modified_by)
         self.history_rows.append({"id": pid, "action": "update", "text_before": text_before,
-                                  "text_after": text_after})
+                                  "text_after": text_after, "revision": revision + 1, "by": user,
+                                  "doc_after": json.loads(doc)})
         return self._put(pid, doc, old.fs_name, old.db_name, revision + 1, user)
 
     def delete(self, pid, revision, user, text_before):
@@ -71,6 +90,10 @@ class MemoryRepo:
                 self.rows[pid] = StoredPolicy(r.id, fs, db, r.doc, r.revision, r.enabled, r.modified_at, r.modified_by)
                 n += 1
         return n
+
+    def revisions(self, pid):
+        return [(h["revision"], h["action"], h["by"], h["doc_after"]) for h in reversed(self.history_rows)
+                if h["id"] == pid and h["action"] in ("create", "update", "adopt", "approve")]
 
     def history(self, pid, limit=50):
         return [h for h in self.history_rows if h["id"] == pid][-limit:]
@@ -544,3 +567,220 @@ def test_prune_refuses_paths_outside_history(env, tmp_path):
     with pytest.raises(UnsafePath):
         managed.prune([victim])
     assert victim.exists()
+
+
+# --- two-person rule (purge) -----------------------------------------------------
+
+def purge(pid="old_scratch", days="30d", enabled=True) -> PolicyDoc:
+    return PolicyDoc.model_validate({"id": pid, "type": "purge", "enabled": enabled, "rules": [
+        {"name": "r", "fileclasses": ["scratch"], "condition": {"items": [
+            {"attr": "last_access", "op": ">", "value": days}]}}]})
+
+
+def test_purge_waits_for_a_second_person(env):
+    ed, repo, managed, _ = env
+    r = ed.save(purge(), None, "alice")
+    assert r["saved"] and r["pending_approval"]
+    assert disk(managed) == {INDEX_NAME: render_index([])}            # nothing deletes yet
+    assert ed.reconcile(apply=True).pending == {"old_scratch": None}
+    with pytest.raises(SelfApproval):
+        ed.approve("old_scratch", 1, "alice")                         # not even an admin
+    r = ed.approve("old_scratch", 1, "bob")
+    assert r["approved"] and r["files"]["written"]
+    assert disk(managed)["old_scratch.conf"] == render(purge()).text
+    assert repo.history("old_scratch")[-1]["action"] == "approve"
+
+
+def test_approved_revision_stays_until_the_draft_is_approved(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(days="30d"), None, "alice")
+    ed.approve("old_scratch", 1, "bob")
+    ed.save(purge(days="7d"), 1, "alice")                               # a more aggressive draft
+    assert "last_access > 30d" in disk(managed)["old_scratch.conf"]     # still the approved one
+    with pytest.raises(Conflict):
+        ed.approve("old_scratch", 1, "bob")                             # an old revision
+    with pytest.raises(SelfApproval):
+        ed.approve("old_scratch", 2, "alice")
+    ed.approve("old_scratch", 2, "carol")
+    assert "last_access > 7d" in disk(managed)["old_scratch.conf"]
+    with pytest.raises(Conflict):
+        ed.approve("old_scratch", 2, "dave")                            # already approved
+
+
+def test_disabling_or_deleting_a_purge_needs_no_approval(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(), None, "alice")
+    ed.approve("old_scratch", 1, "bob")
+    r = ed.save(purge(enabled=False), 1, "alice")
+    assert not r["pending_approval"] and "old_scratch.conf" not in disk(managed)
+    ed.save(purge(), 2, "alice")                                        # enabled again: a new draft
+    assert "old_scratch.conf" not in disk(managed)
+    ed.approve("old_scratch", 3, "bob")
+    assert "old_scratch.conf" in disk(managed)
+    ed.delete("old_scratch", 3, "alice")
+    assert "old_scratch.conf" not in disk(managed)
+
+
+def test_report_turned_purge_stops_until_approved(env):
+    ed, repo, managed, _ = env
+    ed.save(mk("p1"), None, "alice")
+    assert "p1.conf" in disk(managed)
+    doc = PolicyDoc.model_validate({**mk("p1").model_dump(mode="json"), "type": "purge"})
+    ed.save(doc, 1, "alice")
+    rep = ed.last_report
+    assert ("remove", "p1.conf", "awaiting-approval") in {(a.kind, a.target, a.reason) for a in rep.actions}
+    assert "p1.conf" not in disk(managed)
+
+
+def test_report_needs_no_approval(env):
+    ed, repo, managed, _ = env
+    ed.save(mk("p1"), None, "alice")
+    with pytest.raises(Conflict):
+        ed.approve("p1", 1, "bob")
+
+
+def test_adopted_purge_counts_as_approved(env):
+    ed, repo, managed, _ = env
+    managed.write("old_scratch.conf", render(purge()).text)
+    managed.write(INDEX_NAME, render_index(["old_scratch"]))
+    rep = ed.reconcile(apply=True, adopt=True)
+    assert rep.status == "ok" and rep.pending == {}
+    assert repo.get("old_scratch").approved_revision == 1
+    assert "old_scratch.conf" in disk(managed)
+
+
+# --- review findings (2026-12-05 /code-review high) ---------------------------------
+
+def test_reenabling_a_disabled_purge_is_reviewed_whole(env):
+    """A disabled save is not an approval: re-enabling shows the approver everything."""
+    ed, repo, managed, _ = env
+    ed.save(purge(enabled=False), None, "alice")
+    assert repo.get("old_scratch").approved_revision is None
+    r = ed.save(purge(), 1, "alice")
+    assert r["pending_approval"] and r["approved_revision"] is None
+    assert "old_scratch.conf" not in disk(managed)
+
+
+def test_type_round_trip_never_revives_an_old_approval(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(days="30d"), None, "alice")
+    ed.approve("old_scratch", 1, "bob")
+    assert "old_scratch.conf" in disk(managed)
+    as_report = PolicyDoc.model_validate({**purge().model_dump(mode="json"), "type": "report"})
+    ed.save(as_report, 1, "alice")                                   # out of force: approval cleared
+    assert repo.get("old_scratch").approved_revision is None
+    ed.save(purge(days="30d"), 2, "alice")                           # a purge again: a new draft
+    assert "old_scratch.conf" not in disk(managed)                   # the old purge did NOT come back
+    assert ed.reconcile(apply=True).pending == {"old_scratch": None}
+
+
+def test_nobody_who_wrote_the_draft_approves_it(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(days="30d"), None, "dave")
+    ed.approve("old_scratch", 1, "carol")                            # revision 1 in force
+    ed.save(purge(days="7d"), 1, "dave")                             # dave's aggressive draft
+    ed.save(PolicyDoc.model_validate({**purge(days="7d").model_dump(mode="json"), "description": "typo"}),
+            2, "erin")                                               # erin touches it up
+    for who in ("dave", "erin"):
+        with pytest.raises(SelfApproval):
+            ed.approve("old_scratch", 3, who)
+    assert ed.approve("old_scratch", 3, "carol")["approved"]         # carol wrote none of it
+
+
+def test_approval_authors_stop_at_the_approved_revision(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(days="30d"), None, "dave")
+    ed.approve("old_scratch", 1, "carol")
+    ed.save(purge(days="7d"), 1, "erin")
+    assert ed.draft_authors(repo.get("old_scratch")) == {"erin"}      # dave's approved revision is not the draft
+    assert ed.approve("old_scratch", 2, "dave")["approved"]
+
+
+def test_approving_a_stored_revision_that_fails_the_schema(env):
+    ed, repo, managed, _ = env
+    raw = purge().model_dump(mode="json")
+    raw["rules"][0]["condition"] = {"items": []}                     # now refused for a purge
+    repo.rows["old_scratch"] = StoredPolicy("old_scratch", ID.fs_name, ID.db_name, raw, 1, True, 0, "dave")
+    with pytest.raises(Conflict, match="no longer matches the schema"):
+        ed.approve("old_scratch", 1, "carol")
+
+
+def test_invalid_approved_revision_is_reported_as_invalid(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(), None, "dave")
+    ed.approve("old_scratch", 1, "carol")
+    ed.save(purge(days="7d"), 1, "dave")                             # pending; revision 1 in force
+    r = repo.rows["old_scratch"]
+    bad = purge(days="30d").model_dump(mode="json")
+    bad["rules"][0]["fileclasses"] = ["no_such_class"]
+    repo.rows["old_scratch"] = StoredPolicy(r.id, r.fs_name, r.db_name, r.doc, r.revision, r.enabled,
+                                            r.modified_at, r.modified_by, bad, 1, "carol", 0)
+    rep = ed.reconcile(apply=True)
+    assert ("remove", "old_scratch.conf", "invalid") in {(a.kind, a.target, a.reason) for a in rep.actions}
+
+
+# --- cloud review findings (2026-12-05) ----------------------------------------------
+
+def test_rules_written_while_disabled_still_count(env):
+    """Dave writes broad rules in a disabled purge; erin only enables it."""
+    ed, repo, managed, _ = env
+    ed.save(purge(days="1d", enabled=False), None, "dave")
+    ed.save(purge(days="1d"), 1, "erin")
+    assert ed.draft_authors(repo.get("old_scratch")) == {"dave", "erin"}
+    with pytest.raises(SelfApproval):
+        ed.approve("old_scratch", 2, "dave")
+    assert ed.approve("old_scratch", 2, "carol")["approved"]
+
+
+def test_rules_written_as_another_type_still_count(env):
+    ed, repo, managed, _ = env
+    ed.save(PolicyDoc.model_validate({**purge(days="1d").model_dump(mode="json"), "type": "report"}), None, "dave")
+    ed.save(purge(days="1d"), 1, "erin")                             # erin only makes it a purge
+    with pytest.raises(SelfApproval):
+        ed.approve("old_scratch", 2, "dave")
+
+
+def test_authors_since_a_cleared_approval(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(), None, "dave")
+    ed.approve("old_scratch", 1, "carol")                            # dave's content reviewed
+    ed.save(purge(enabled=False), 1, "erin")                         # disabled: approval cleared...
+    ed.save(purge(), 2, "erin")                                      # ...and enabled again
+    assert repo.get("old_scratch").approved_revision is None
+    assert ed.draft_authors(repo.get("old_scratch")) == {"erin"}     # dave's part was reviewed
+    assert ed.approve("old_scratch", 3, "dave")["approved"]
+
+
+def test_long_drafts_are_read_to_their_start(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(days="1d"), None, "dave")
+    rev = 1
+    for i in range(250):                                             # more than any page size
+        ed.save(PolicyDoc.model_validate({**purge(days="1d").model_dump(mode="json"), "description": f"e{i}"}),
+                rev, "erin")
+        rev += 1
+    with pytest.raises(SelfApproval):
+        ed.approve("old_scratch", rev, "dave")
+
+
+def test_unknown_authors_refuse_approval(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(), None, "dave")
+    repo.history_rows = [h for h in repo.history_rows if h["action"] != "create"]   # history lost
+    with pytest.raises(Conflict, match="cannot be approved"):
+        ed.approve("old_scratch", 1, "carol")
+
+
+def test_clearing_the_approval_is_atomic_with_the_save(env, monkeypatch):
+    ed, repo, managed, _ = env
+    ed.save(purge(), None, "dave")
+    ed.approve("old_scratch", 1, "carol")
+    seen = {}
+    real = repo.update
+
+    def spy(*a, **k):
+        seen.update(k)
+        return real(*a, **k)
+    monkeypatch.setattr(repo, "update", spy)
+    ed.save(purge(enabled=False), 1, "dave")
+    assert seen.get("clear_approval") is True
