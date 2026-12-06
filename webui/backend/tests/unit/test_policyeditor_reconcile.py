@@ -30,13 +30,32 @@ class MemoryRepo:
     def __init__(self):
         self.rows: dict[str, StoredPolicy] = {}
         self.history_rows: list[dict] = []
+        self.staged: dict[str, bool] = {}
         self.locked = False
 
+    def _view(self, r):
+        import dataclasses
+        return dataclasses.replace(r, schema_staged=self.staged.get(r.id, False)) if r else None
+
     def all(self):
-        return [self.rows[k] for k in sorted(self.rows)]
+        return [self._view(self.rows[k]) for k in sorted(self.rows)]
 
     def get(self, pid):
-        return self.rows.get(pid)
+        return self._view(self.rows.get(pid))
+
+    def set_schema_staged(self, pid, staged):
+        self.staged[pid] = staged
+
+    drops: set = set()
+
+    def add_schema_drop(self, pid, user):
+        self.drops = self.drops | {pid}
+
+    def schema_drops(self):
+        return set(self.drops)
+
+    def clear_schema_drop(self, pid):
+        self.drops = self.drops - {pid}
 
     def _put(self, pid, doc, fs, db, rev, user, approved=None):
         old = self.rows.get(pid)
@@ -64,10 +83,13 @@ class MemoryRepo:
                                       r.modified_by, r.doc, revision, user, int(time.time()))
         return self.rows[pid]
 
-    def update(self, pid, revision, doc, user, text_before, text_after, clear_approval=False):
+    def update(self, pid, revision, doc, user, text_before, text_after, clear_approval=False,
+               reset_schema_staged=False):
         old = self.rows.get(pid)
         if old is None or old.revision != revision:
             raise Conflict("changed")
+        if reset_schema_staged:
+            self.staged[pid] = False
         if clear_approval:
             self.rows[pid] = StoredPolicy(old.id, old.fs_name, old.db_name, old.doc, old.revision, old.enabled,
                                           old.modified_at, old.modified_by)
@@ -803,3 +825,237 @@ def test_saving_a_policy_deleted_meanwhile_is_a_conflict(env):
     ed.delete("old_scratch", 1, "erin")                       # someone else deletes it
     with pytest.raises(Conflict, match="deleted"):
         ed.save(purge(days="7d"), 1, "dave")                  # dave saves his open copy
+
+
+# --- schema-changing types (checksum) ------------------------------------------------
+
+CK_COLUMNS = {"ck_status", "ck_lstchk", "ck_lstsuc", "ck_out"}
+
+
+def ck(enabled=True, typ="checksum") -> PolicyDoc:
+    return PolicyDoc.model_validate({"id": "ck", "type": typ, "enabled": enabled, "rules": [
+        {"name": "default", "condition": {"match": "any", "items": [
+            {"attr": "last_mod", "op": ">", "value": "1d"}]}}]})
+
+
+@pytest.fixture()
+def schema_env(env):
+    ed, repo, managed, checker = env
+    cols = set()
+    ed.schema_probe = lambda: cols
+    return ed, repo, managed, cols
+
+
+def test_checksum_waits_for_staging_and_columns(schema_env):
+    ed, repo, managed, cols = schema_env
+    ed.save(ck(), None, "dave")
+    assert "ck.conf" not in disk(managed)                     # would stop the daemon at its next start
+    assert ed.last_report.schema == {"ck": "pending"}
+    ed.stage_schema("ck", True, "dave")
+    assert "ck.conf" in disk(managed) and ed.last_report.schema == {"ck": "staged"}
+    cols |= CK_COLUMNS                                        # the operator ran --alter-db
+    rep = ed.reconcile(apply=True)
+    assert rep.schema == {"ck": "ready"} and rep.actions == []
+    with pytest.raises(Conflict, match="exist already"):
+        ed.stage_schema("ck", True, "dave")
+
+
+def test_disabled_checksum_keeps_its_definition(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    ed.save(ck(enabled=False), 1, "dave")
+    text = disk(managed)["ck.conf"]
+    assert "define_policy ck {" in text and "ck_rules" not in text and "ck_trigger" not in text
+    assert '%include "ck.conf"' in disk(managed)[INDEX_NAME]
+
+
+def test_dropping_columns_needs_a_confirmed_schema_change(schema_env):
+    from lamplighter_webui.policyeditor.reconcile import SchemaChange
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    with pytest.raises(SchemaChange):
+        ed.delete("ck", 1, "dave")
+    with pytest.raises(SchemaChange):
+        ed.save(ck(typ="report"), 1, "dave")                  # another type: other columns
+    assert "ck.conf" in disk(managed)
+    ed.delete("ck", 1, "dave", confirm_schema_change=True)
+    assert "ck.conf" not in disk(managed)
+
+
+def test_pending_checksum_deletes_without_confirmation(schema_env):
+    ed, repo, managed, cols = schema_env
+    ed.save(ck(), None, "dave")                               # no columns: nothing to drop
+    ed.delete("ck", 1, "dave")
+    assert repo.get("ck") is None
+
+
+def test_files_defining_existing_columns_are_never_moved_away(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    store(repo, mk("p1"))
+    managed.write("ck.conf", render(ck()).text.replace("last_mod > 1d", "last_mod > 2d"))   # no row: orphan
+    rep = ed.reconcile(apply=True)
+    assert rep.protected == ["ck.conf"] and all(a.target != "ck.conf" for a in rep.actions)
+    assert "ck.conf" in disk(managed) and moved(managed.quarantine) == []
+    assert "schema change" in rep.message
+
+
+def test_unreadable_schema_stops_the_reconcile(schema_env):
+    ed, repo, managed, cols = schema_env
+    ed.save(ck(), None, "dave")
+
+    def broken():
+        raise OSError("replica down")
+    ed.schema_probe = broken
+    before = disk(managed)
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "schema-unknown" and disk(managed) == before
+
+
+# --- review findings on checksum (2026-12-05 /code-review high) ---------------------
+
+def test_protected_file_stays_in_the_index(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    store(repo, mk("p1"))
+    managed.write("ck.conf", render(ck()).text.replace("last_mod > 1d", "last_mod > 2d"))   # an orphan
+    managed.write(INDEX_NAME, render_index(["ck", "p1"]))
+    rep = ed.reconcile(apply=True)
+    assert '%include "ck.conf"' in disk(managed)[INDEX_NAME]        # the daemon still sees it
+    assert "ck.conf" in disk(managed)
+
+
+def test_staging_is_cleared_once_done_and_on_a_type_change(schema_env):
+    ed, repo, managed, cols = schema_env
+    ed.save(ck(), None, "dave")
+    ed.stage_schema("ck", True, "dave")
+    cols |= CK_COLUMNS
+    ed.reconcile(apply=True)
+    assert repo.get("ck").schema_staged is False                    # done: no stale staging
+    cols.clear()
+    repo.staged["ck"] = True                                        # suppose it was left staged
+    ed.save(ck(typ="report"), 1, "dave", confirm_schema_change=True)
+    assert repo.get("ck").schema_staged is False
+
+
+def test_delete_of_an_unparseable_policy_checks_the_file_on_disk(schema_env):
+    from lamplighter_webui.policyeditor.reconcile import SchemaChange
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    repo.rows["ck"] = StoredPolicy("ck", ID.fs_name, ID.db_name, {"id": "ck", "type": "gone"}, 1, True, 0, "dave")
+    with pytest.raises(SchemaChange):
+        ed.delete("ck", 1, "dave")
+    assert "ck.conf" in disk(managed)
+
+
+def test_any_existing_column_makes_a_drop_a_schema_change(schema_env):
+    from lamplighter_webui.policyeditor.reconcile import SchemaChange
+    ed, repo, managed, cols = schema_env
+    ed.save(ck(), None, "dave")
+    ed.stage_schema("ck", True, "dave")
+    cols.add("ck_status")                                           # an interrupted --alter-db
+    with pytest.raises(SchemaChange):
+        ed.delete("ck", 1, "dave")
+
+
+def test_definition_only_files_are_checked_before_writing(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    real = ed.checker.validate
+
+    def picky(files):                                               # e.g. a duplicate definition
+        if any("only the definition is kept" in t for t in files.values()):
+            return CheckResult(False, (CheckError("Duplicate definition of policy 'ck'."),))
+        return real(files)
+    ed.checker.validate = picky
+    before = disk(managed)
+    r = ed.save(ck(enabled=False), 1, "dave")
+    assert r["saved"] and not r["files"]["written"]
+    assert disk(managed) == before                                  # nothing unchecked was written
+
+
+def test_staging_an_unparseable_policy_is_a_conflict(schema_env):
+    ed, repo, managed, cols = schema_env
+    repo.rows["ck"] = StoredPolicy("ck", ID.fs_name, ID.db_name, {"id": "ck", "type": "gone"}, 1, True, 0, "dave")
+    with pytest.raises(Conflict, match="no longer matches"):
+        ed.stage_schema("ck", False, "dave")
+
+
+def test_both_notes_are_kept(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    bad = ck().model_dump(mode="json")
+    bad["rules"][0]["fileclasses"] = ["no_such_class"]
+    bad["rules"][0]["name"] = "r"
+    repo.rows["ck"] = StoredPolicy("ck", ID.fs_name, ID.db_name, bad, 2, True, 0, "dave")
+    rep = ed.reconcile(apply=True)
+    assert "fail validation" in rep.message and "schema change" in rep.message
+
+
+# --- second checksum review (2026-12-05 /code-review high) ---------------------------
+
+def test_a_confirmed_drop_survives_writes_being_off(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    assert "ck.conf" in disk(managed)
+    ed.write_enabled = False
+    disabled_report = PolicyDoc.model_validate({**ck(enabled=False).model_dump(mode="json"), "type": "report"})
+    ed.save(disabled_report, 1, "dave", confirm_schema_change=True)   # its own sync cannot write
+    assert "ck" in repo.schema_drops()
+    ed.write_enabled = True
+    rep = ed.reconcile(apply=True)
+    assert rep.protected == [] and "ck.conf" not in disk(managed)    # the confirmation was honoured
+    assert repo.schema_drops() == set()                               # and is used up
+
+
+def test_a_confirmed_delete_survives_writes_being_off(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    ed.write_enabled = False
+    ed.delete("ck", 1, "dave", confirm_schema_change=True)
+    ed.write_enabled = True
+    ed.reconcile(apply=True)
+    assert "ck.conf" not in disk(managed) and repo.schema_drops() == set()
+
+
+def test_fixing_a_broken_checksum_of_the_same_type_needs_no_confirmation(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    broken = ck().model_dump(mode="json")
+    broken["rules"][0]["condition"]["items"][0]["value"] = "1 day"      # no longer valid
+    repo.rows["ck"] = StoredPolicy("ck", ID.fs_name, ID.db_name, broken, 1, True, 0, "dave")
+    assert ed.save(ck(), 1, "erin")["saved"]                          # erin has no policy.reconcile
+
+
+def test_unstaging_is_always_allowed(schema_env):
+    ed, repo, managed, cols = schema_env
+    ed.save(ck(), None, "dave")
+    ed.stage_schema("ck", True, "dave")
+    cols |= CK_COLUMNS
+    repo.staged["ck"] = True
+    assert ed.stage_schema("ck", False, "dave")["staged"] is False
+
+
+def test_a_failed_removal_keeps_the_record(env, monkeypatch):
+    ed, repo, managed, _ = env
+    ed.save(mk("p1"), None, "dave")
+    ed.write_enabled = False
+    ed.delete("p1", 1, "dave")
+    ed.write_enabled = True
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+    monkeypatch.setattr(managed, "move_aside", boom)
+    ed.reconcile(apply=True)
+    assert "p1" in repo.schema_drops() and "p1.conf" in disk(managed)     # not lost
+    monkeypatch.undo()
+    ed.reconcile(apply=True)
+    assert "p1" not in repo.schema_drops() and "p1.conf" not in disk(managed)

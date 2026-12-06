@@ -312,4 +312,5 @@ code, .code { font-family: var(--mono); }
 .pe-diff > .add { background: color-mix(in srgb, var(--ok) 22%, transparent); }
 .pe-diff > .del { background: color-mix(in srgb, var(--error) 22%, transparent); }
 .status.pe-pending { white-space: normal; }
+.pe-schema-chip { border-color: var(--warn); color: var(--text); }
 

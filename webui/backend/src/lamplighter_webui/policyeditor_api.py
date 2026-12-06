@@ -16,6 +16,7 @@ patterns, are refused with the field they belong to.
 from __future__ import annotations
 
 import difflib
+import shlex
 import logging
 import threading
 from typing import Any
@@ -31,7 +32,9 @@ from .config import Settings
 from .policyeditor.checker import CoreSyntaxChecker
 from .policyeditor.impact import estimate, load_cells, sample
 from .policyeditor.managed import ManagedDir
-from .policyeditor.reconcile import Editor, Identity, SelfApproval, parse_doc, schema_errors
+from .db import make_engine
+from .policyeditor.reconcile import Editor, Identity, SchemaChange, SelfApproval, parse_doc, schema_errors
+from sqlalchemy import text
 from .policyeditor.render import DOC_PREFIX, render, summary
 from .policyeditor.schema import ID_RE, catalog
 from .policyeditor.state import Conflict, SqlPolicyRepo
@@ -42,17 +45,26 @@ router = APIRouter(prefix="/api/v1/policy-editor")
 PolicyIdPath = Path(pattern=ID_RE.pattern)
 
 
-def make_editor(settings: Settings, store_engine) -> Editor | None:
+def make_editor(settings: Settings, store_engine, source_engine=None) -> Editor | None:
     pe = settings.policy_editor
     if pe is None or not pe.enabled:
         return None
+    source = source_engine or make_engine(settings.database)
+
+    def entries_columns() -> set[str]:
+        # Robinhood's database, read only: which status-manager columns exist
+        with source.connect() as c:
+            return {str(r[0]) for r in c.execute(text(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ENTRIES'"))}
     checker = CoreSyntaxChecker(binary=pe.core_binary, main_config=pe.core_config,
                                 managed_dir=pe.managed_dir, timeout=pe.check_timeout_seconds,
                                 extra_env=dict(pe.checker_env))
     managed = ManagedDir.at(pe.managed_dir, pe.history_dir, pe.quarantine_dir)
     return Editor(SqlPolicyRepo(store_engine), managed, checker,
                   Identity(pe.fs_name, settings.database.name), write_enabled=pe.write_enabled,
-                  history_keep_days=pe.history_keep_days, history_keep_min=pe.history_keep_min)
+                  history_keep_days=pe.history_keep_days, history_keep_min=pe.history_keep_min,
+                  schema_probe=entries_columns)
 
 
 def start_reconcile(editor: Editor) -> threading.Thread:
@@ -110,11 +122,28 @@ def schema(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) 
     fileclasses = ([{"name": k, "entries": v["entries"], "bytes": v["bytes"]}
                     for k, v in sorted(counts["fileclasses"].items()) if k]
                    if counts else [])
-    return {**catalog(lustre=pe.lustre),
+    return {**catalog(lustre=pe.lustre), "maintenance": _maintenance(request),
             "fileclasses": fileclasses, "fileclasses_as_of": counts["as_of"] if counts else None,
             "editor": {"write_enabled": ed.write_enabled, "fs_name": ed.identity.fs_name,
                        "db_name": ed.identity.db_name, "managed_dir": pe.managed_dir,
                        "index_include": f'%include "{pe.managed_dir.rstrip("/")}/index.conf"'}}
+
+
+def _schema(ed: Editor, row, doc, columns: set[str] | None) -> dict:
+    """The schema state of a policy whose type changes Robinhood's schema."""
+    if doc is None or not doc.policy_type.changes_schema:
+        return {"changes_schema": False, "schema": None}
+    state = None if columns is None else ed.schema_state(doc, row.schema_staged, columns)
+    return {"changes_schema": True, "schema": state or "unknown"}
+
+
+def _maintenance(request: Request) -> list[str]:
+    """The operator's steps for a schema change of this filesystem (shell-quoted)."""
+    pe = request.app.state.settings.policy_editor
+    unit = shlex.quote(f"lamplighter@{pe.fs_name}")
+    return [f"systemctl stop {unit}",
+            f"lamplighter -f {shlex.quote(pe.core_config)} --alter-db --check-thresholds --once",
+            f"systemctl start {unit}"]
 
 
 def _approval(row, latest) -> dict:
@@ -130,15 +159,19 @@ def _approval(row, latest) -> dict:
 def list_policies(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
     ed = _editor(request)
     rep = ed.last_report
+    rows = ed.repo.all()
+    parsed = {row.id: _tier1(row.doc) for row in rows}   # one read, one parse per policy
+    # Robinhood's columns only if a policy changes the schema (cached briefly)
+    columns = (ed._columns() if any(d and d.policy_type.changes_schema for d, _ in parsed.values()) else None)
     out = []
-    for row in ed.repo.all():                       # one read, one parse per policy
-        d, errors = _tier1(row.doc)
+    for row in rows:
+        d, errors = parsed[row.id]
         problems = list((rep.invalid if rep else {}).get(row.id, []))
         if d is None:
             problems = [f"{e['field']}: {e['message']}" for e in errors]
         out.append({"id": row.id, "type": row.doc.get("type"), "description": row.doc.get("description", ""),
                     "enabled": row.enabled, "revision": row.revision, "modified_at": row.modified_at,
-                    "modified_by": row.modified_by, **_approval(row, d),
+                    "modified_by": row.modified_by, **_approval(row, d), **_schema(ed, row, d, columns),
                     "summary": summary(d) if d else None, "problems": problems})
     return {"policies": out, "write_enabled": ed.write_enabled,
             "restart_required": bool(rep and rep.restart_required)}
@@ -155,6 +188,8 @@ def get_policy(request: Request, policy_id: str = PolicyIdPath,
     text = render(doc).text if doc else None
     out = {"id": row.id, "revision": row.revision, "doc": row.doc, "modified_at": row.modified_at,
            "modified_by": row.modified_by, "errors": errors, **_approval(row, doc),
+           **_schema(ed, row, doc, ed._columns() if doc and doc.policy_type.changes_schema else None),
+           "maintenance": _maintenance(request),
            "text": text, "summary": summary(doc) if doc else None,
            "history": [{k: v for k, v in h.items() if k not in ("text_before", "text_after")}
                        for h in ed.repo.history(policy_id, limit=20)]}
@@ -234,7 +269,23 @@ def preview(request: Request, body: dict = Body(...),
     return out
 
 
-def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_id: str | None) -> Any:
+def _schema_conflict(request: Request, p: Principal, policy_id: str, e: SchemaChange) -> JSONResponse:
+    audit("policy.schema_change", user=p.user.uid, outcome="refused", client=_client(request), policy=policy_id)
+    return JSONResponse({"detail": str(e), "code": "schema-change",
+                         "maintenance": _maintenance(request)}, status_code=409)
+
+
+def _confirmed(request: Request, p: Principal, flag: Any) -> bool:
+    """A confirmed schema change is an operator's decision (policy.reconcile)."""
+    if flag is not True:
+        return False
+    if not p.grants.allows(Perm.POLICY_RECONCILE):
+        raise HTTPException(403, "Confirming a schema change needs the policy.reconcile permission.")
+    return True
+
+
+def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_id: str | None,
+          confirm: bool = False) -> Any:
     ed = _editor(request)
     doc, errors = _tier1(raw)
     if doc is None:
@@ -243,7 +294,9 @@ def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_i
         return _invalid([{"field": "id", "message": "a policy cannot be renamed: create a new one"}])
     event = "policy.create" if revision is None else "policy.update"
     try:
-        result = ed.save(doc, revision, p.user.uid)
+        result = ed.save(doc, revision, p.user.uid, confirm_schema_change=confirm)
+    except SchemaChange as e:
+        return _schema_conflict(request, p, doc.id, e)
     except Conflict as e:
         audit(event, user=p.user.uid, outcome="conflict", client=_client(request), policy=doc.id)
         raise HTTPException(409, str(e))
@@ -269,15 +322,20 @@ def update_policy(request: Request, policy_id: str = PolicyIdPath, body: dict = 
     rev = body.get("revision")
     if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
         return _invalid([{"field": "revision", "message": "the revision you edited is required"}])
-    return _save(request, p, body.get("doc"), rev, policy_id)
+    return _save(request, p, body.get("doc"), rev, policy_id,
+                 _confirmed(request, p, body.get("confirm_schema_change")))
 
 
 @router.delete("/policies/{policy_id}")
 def delete_policy(request: Request, policy_id: str = PolicyIdPath, revision: int = Query(..., ge=1),
-                  p: Principal = Depends(require(Perm.POLICY_EDIT))) -> dict:
+                  confirm_schema_change: bool = Query(False),
+                  p: Principal = Depends(require(Perm.POLICY_EDIT))) -> Any:
     ed = _editor(request)
     try:
-        result = ed.delete(policy_id, revision, p.user.uid)
+        result = ed.delete(policy_id, revision, p.user.uid,
+                           confirm_schema_change=_confirmed(request, p, confirm_schema_change))
+    except SchemaChange as e:
+        return _schema_conflict(request, p, policy_id, e)
     except Conflict as e:
         audit("policy.delete", user=p.user.uid, outcome="conflict", client=_client(request), policy=policy_id)
         raise HTTPException(409, str(e))
@@ -354,6 +412,25 @@ def impact_sample(request: Request, body: dict = Body(...),
     audit("policy.impact_sample", user=p.user.uid, client=_client(request), policy=doc.id,
           rows=res.rows, seconds=round(res.seconds, 2))
     return {"run_id": run_id, "as_of": as_of, **res.as_dict()}
+
+
+@router.post("/policies/{policy_id}/schema")
+def stage_schema(request: Request, policy_id: str = PolicyIdPath, body: dict = Body(...),
+                 p: Principal = Depends(require(Perm.POLICY_RECONCILE))) -> dict:
+    """Stage (or unstage) a policy's schema change for a maintenance window:
+    its file is written although its columns do not exist yet. The name must
+    be typed back, as for a delete."""
+    ed = _editor(request)
+    staged = body.get("staged") is True
+    if staged and body.get("confirm") != policy_id:
+        raise HTTPException(422, "Type the policy's name to confirm.")
+    try:
+        result = ed.stage_schema(policy_id, staged, p.user.uid)
+    except Conflict as e:
+        raise HTTPException(409, str(e))
+    audit("policy.schema_change", user=p.user.uid, client=_client(request), policy=policy_id,
+          staged=staged, written=result["files"].get("written"))
+    return {**result, "maintenance": _maintenance(request)}
 
 
 @router.get("/reconcile")

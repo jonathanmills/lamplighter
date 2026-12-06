@@ -117,6 +117,9 @@ class Attribute:
     phrase: str              # for the summary: "<phrase> <op words> <value>"
     lustre: bool = False     # only in Lustre builds of the core
     advanced: bool = False   # shown under "Advanced" in the form
+    # a status manager's own information: written <policy>.<name>, and
+    # offered only by the types whose status manager provides it
+    status: bool = False
 
     @property
     def ops(self) -> tuple[str, ...]:
@@ -142,6 +145,9 @@ ATTRIBUTES: dict[str, Attribute] = {a.name: a for a in (
     Attribute("projid", Kind.INT, "Project ID", "project ID", lustre=True, advanced=True),
     Attribute("ost_pool", Kind.PATTERN, "OST pool", "OST pool", lustre=True, advanced=True),
     Attribute("ost_index", Kind.INT, "OST index", "OST index", lustre=True, advanced=True),
+    # the checker status manager (src/modules/checker.c). "== 0s" means never.
+    Attribute("last_check", Kind.DURATION, "Last check", "last checked", status=True),
+    Attribute("last_success", Kind.DURATION, "Last successful check", "last checked successfully", status=True),
 )}
 
 
@@ -313,9 +319,17 @@ class PolicyType:
     scope_conditions: tuple[tuple[str, str, object], ...] = ()
     noun: str = "files"                         # what the policy acts on, for summaries and the preview
     volume_limit: bool = True                   # offers max_action_volume (not for empty directories)
+    # Columns the status manager adds to ENTRIES, as <policy>_<suffix>. Not
+    # empty: the type changes Robinhood's schema, so the daemon will not
+    # start until "lamplighter --alter-db" has added (or dropped) them.
+    schema_columns: tuple[str, ...] = ()
+
+    @property
+    def changes_schema(self) -> bool:
+        return bool(self.schema_columns)
 
 
-_COMMON_ATTRS = tuple(ATTRIBUTES)
+_COMMON_ATTRS = tuple(a for a, d in ATTRIBUTES.items() if not d.status)
 
 POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
     PolicyType(
@@ -348,6 +362,18 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
         attributes=tuple(a for a in _COMMON_ATTRS if a not in ("size", "type", "dircount", "ost_pool", "ost_index")),
         triggers=("periodic", "scheduled"), scope_types=("directory",), scope_conditions=(("dircount", "==", 0),),
         noun="directories", volume_limit=False),
+    # Robinhood's "checksum" template (doc/templates/includes/check.inc): the
+    # checker status manager runs the shipped helper on each file. The command
+    # is fixed here; no user text ever reaches it.
+    PolicyType(
+        key="checksum", title="Checksum",
+        description="Compute and verify file checksums with lamplighter-cksum.sh. Adds columns to "
+                    "Robinhood's database: it takes effect after a maintenance step (--alter-db).",
+        destructive=False, action="cmd(\"/usr/sbin/lamplighter-cksum.sh '{output}' '{path}'\")",
+        scope="type == file", status_manager="checker",
+        sort_attrs=("last_check", "last_mod", "size", "none"),
+        attributes=_COMMON_ATTRS + ("last_check", "last_success"), triggers=("periodic", "scheduled"),
+        schema_columns=("status", "lstchk", "lstsuc", "out")),
 )}
 
 
@@ -422,12 +448,12 @@ def catalog(lustre: bool = True) -> dict:
         "schema_version": SCHEMA_VERSION,
         "types": [{"key": t.key, "title": t.title, "description": t.description,
                    "destructive": t.destructive, "action": t.action, "noun": t.noun,
-                   "volume_limit": t.volume_limit,
+                   "volume_limit": t.volume_limit, "changes_schema": t.changes_schema,
                    "sort_attrs": list(t.sort_attrs), "triggers": list(t.triggers),
                    "attributes": [a for a in t.attributes if lustre or not ATTRIBUTES[a].lustre]}
                   for t in POLICY_TYPES.values()],
         "attributes": [{"name": a.name, "kind": a.kind.value, "label": a.label, "ops": list(a.ops),
-                        "lustre": a.lustre, "advanced": a.advanced}
+                        "lustre": a.lustre, "advanced": a.advanced, "status": a.status}
                        for a in ATTRIBUTES.values() if lustre or not a.lustre],
         "entry_types": list(ENTRY_TYPES),
         "duration_units": list(DURATION_UNITS),

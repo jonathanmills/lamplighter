@@ -54,9 +54,9 @@ hand-written config.
   log, the pages and the packaging. The `report` type proves it.
 - `policyeditor/1-impact` (merged): the impact preview (see "Impact preview").
 - `policyeditor/2-purge` (merged): the purge type and the two-person rule.
-- `policyeditor/3-rmdir`: removing empty directories.
-- One branch per further policy type (`policyeditor/4-checksum`,
-  `policyeditor/5-archive`, ...), mostly
+- `policyeditor/3-rmdir` (merged): removing empty directories.
+- `policyeditor/4-checksum`: checksums, and types that change the schema.
+- One branch per further policy type (`policyeditor/5-archive`, ...), mostly
   adding schema entries and small UI details.
 - Editor and Rust conversion should be able to proceed in parallel with few
   merge conflicts. Likely friction points: shared build files (Makefile.am,
@@ -476,11 +476,19 @@ confirms them on a real node with the deployed build.
     periodic and scheduled triggers: removing empty directories frees no
     space, so a usage trigger could never be met). The recursive
     variant (`rm -rf` through `cmd()`) is never written: the editor writes no
-    command actions.
+    command actions a user can edit;
+  - `checksum` (Robinhood's `check.inc`: status manager `checker`, action
+    `cmd("/usr/sbin/lamplighter-cksum.sh '{output}' '{path}'")`, fixed by the
+    type so no user text reaches it; scope `type == file`; periodic and
+    scheduled triggers). Its rules may also use the checker's own information,
+    written `<policy>.last_check` and `<policy>.last_success`; `== 0s` means
+    "never" (the engine's rule in `policy_matching.c`). It deletes nothing, so
+    it needs no second person, but it **changes Robinhood's schema** (see
+    below).
 
   Purge and rmdir are destructive: they need the two-person rule, and each of
-  their rules needs at least one condition. All three use status manager
-  `none`, so none adds a column to Robinhood's database. Attributes are those
+  their rules needs at least one condition. Report, purge and rmdir use status
+  manager `none`, so they add no column to Robinhood's database. Attributes are those
   of the core's criteria table (Lustre-only ones are offered when
   `policy_editor.lustre` is true); triggers are `periodic`, `scheduled` and
   `global_usage`. A type's scope beyond the entry type (rmdir's
@@ -493,8 +501,67 @@ confirms them on a real node with the deployed build.
   `dircount` with), so a directory with millions of children costs no more
   than a small one; 10 s at most, and a directory not counted in time is left
   unevaluated, not guessed. Rmdir offers no per-run volume limit (a volume
-  means nothing for empty directories). Checksum and archive come on their
-  own branches.
+  means nothing for empty directories). Archive comes on its own branch.
+- **Types that change the schema (checksum; archive later), decided
+  2026-12-05: full support, gated by maintenance.** A status manager adds
+  columns to `ENTRIES` (and `ACCT_STAT`), named after the policy. The daemon
+  refuses to start (exit 18, "DB schema change detected … run
+  `lamplighter --alter-db`") while a configured policy's columns are missing,
+  and also while columns of a removed policy remain. At billions of entries,
+  `--alter-db` runs for hours. So:
+  1. **Pending:** a saved policy whose columns do not exist is not written
+     (the daemon would not start with it).
+  2. **Staged:** someone with `policy.reconcile` stages the schema change,
+     typing the policy's name to confirm. Its file is written, and the page
+     shows the maintenance steps: stop the daemon; run
+     `lamplighter -f <core_config> --alter-db --check-thresholds --once` (adds
+     the columns and runs no policy); start the daemon. Unstaging stops the
+     file being written.
+  3. **Ready:** the editor reads `ENTRIES`' columns in Robinhood's database
+     (read only, `information_schema`); once they exist, the policy is like
+     any other.
+  4. **Disabled:** only its definition stays on disk (no rules, no trigger),
+     so the columns and the daemon are unaffected.
+  5. **Deleting it, or changing its type,** drops its columns: refused (409,
+     `schema-change`) unless confirmed by someone with `policy.reconcile`,
+     with the same maintenance steps to drop them.
+  6. **Reconcile never takes away the definition** of a policy whose columns
+     exist (an orphan file, an invalid stored policy): it keeps the file, and
+     keeps it in `index.conf`, and reports it. If Robinhood's schema cannot be
+     read and a policy changes it, reconcile writes nothing.
+  7. **One rule for "its columns exist":** any one of the policy's columns
+     (an interrupted `--alter-db` can leave some), so removing its definition
+     always needs a confirmation then. A delete is checked against the file on
+     disk too, even if the stored policy no longer matches the schema.
+  8. **The parser checks exactly what is written:** when the files on disk
+     differ from the full set checked first (a definition alone, a protected
+     file, a policy awaiting its schema change), that set is checked again
+     before anything is written.
+  9. **A staging is used once:** it is cleared when the columns appear, and
+     when the policy's type changes, so an old staging never writes a file
+     years later. Unstaging is always allowed.
+  10. **Removals are recorded until done** (`policy_schema_drops`, migration
+      013): every delete, and every confirmed schema drop (a change of type of
+      a policy whose columns exist). If the change's own file sync cannot
+      finish (writes off, a busy lock, a write error), the next reconcile still
+      carries it out, and a leftover file is never offered for adoption. A
+      record is cleared only once the file is gone, or no longer defines the
+      policy's columns.
+  11. **Protected files are reported, not "changes":** the reconcile report
+      lists them separately (and the log warns), and they never count as
+      pending or failed actions.
+
+  The impact sample does not read a status manager's information (its
+  columns exist only once the policy is ready): conditions on it count as
+  unevaluated, giving a range.
+- **Checksum, end to end in the dev environment (2026-12-05):** saved
+  (pending, nothing written); staging refused until the name was typed, then
+  written, after which the daemon refused to start (4 columns to add); the
+  maintenance command added them and the editor showed "ready"; the daemon ran
+  the policy: 300 checksums (its per-run limit), 0 errors, stored as
+  `<mtime>-<size>:<sha1>`; disabled, only the definition remained and the
+  daemon started; deleting was refused until confirmed; the maintenance
+  command then dropped the 4 columns and the daemon started again.
 - **Purge, end to end in the dev environment (2026-12-05):** dave drafted a
   purge of genomics files unread for 3 years and under 1 GB; the impact
   preview said exactly 2,688 files, 784 GB (the sample about 2,730); dave's own
