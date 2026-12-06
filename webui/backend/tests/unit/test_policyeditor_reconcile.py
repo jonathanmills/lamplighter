@@ -1,0 +1,377 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Jonathan Mills
+"""Policy Editor: saving and reconciling (doc/policy-editor.md, "State and
+reconciliation"), one case per rule, on a temp directory with an in-memory
+table and a stub checker. The real parser is exercised in
+tests/realparser; the real table in tests/integration.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from lamplighter_webui.policyeditor.checker import CheckError, CheckResult
+from lamplighter_webui.policyeditor.managed import ManagedDir
+from lamplighter_webui.policyeditor.reconcile import Editor, Identity
+from lamplighter_webui.policyeditor.render import INDEX_NAME, canonical_json, render, render_index
+from lamplighter_webui.policyeditor.schema import PolicyDoc
+from lamplighter_webui.policyeditor.state import Conflict, StoredPolicy
+
+ID = Identity("lustre1", "robinhood_lustre1")
+
+
+class MemoryRepo:
+    def __init__(self):
+        self.rows: dict[str, StoredPolicy] = {}
+        self.history_rows: list[dict] = []
+        self.locked = False
+
+    def all(self):
+        return [self.rows[k] for k in sorted(self.rows)]
+
+    def get(self, pid):
+        return self.rows.get(pid)
+
+    def _put(self, pid, doc, fs, db, rev, user):
+        self.rows[pid] = StoredPolicy(pid, fs, db, json.loads(doc), rev, json.loads(doc).get("enabled", True),
+                                      int(time.time()), user)
+        return self.rows[pid]
+
+    def create(self, pid, doc, fs, db, user, text_after, action="create"):
+        if pid in self.rows:
+            raise Conflict("exists")
+        self.history_rows.append({"id": pid, "action": action, "text_after": text_after})
+        return self._put(pid, doc, fs, db, 1, user)
+
+    def update(self, pid, revision, doc, user, text_before, text_after):
+        old = self.rows.get(pid)
+        if old is None or old.revision != revision:
+            raise Conflict("changed")
+        self.history_rows.append({"id": pid, "action": "update", "text_before": text_before,
+                                  "text_after": text_after})
+        return self._put(pid, doc, old.fs_name, old.db_name, revision + 1, user)
+
+    def delete(self, pid, revision, user, text_before):
+        old = self.rows.get(pid)
+        if old is None or old.revision != revision:
+            raise Conflict("changed")
+        del self.rows[pid]
+        self.history_rows.append({"id": pid, "action": "delete", "text_before": text_before})
+
+    def confirm_identity(self, fs, db, user):
+        n = 0
+        for pid, r in list(self.rows.items()):
+            if (r.fs_name, r.db_name) != (fs, db):
+                self.rows[pid] = StoredPolicy(r.id, fs, db, r.doc, r.revision, r.enabled, r.modified_at, r.modified_by)
+                n += 1
+        return n
+
+    def history(self, pid, limit=50):
+        return [h for h in self.history_rows if h["id"] == pid][-limit:]
+
+    @contextlib.contextmanager
+    def lock(self, timeout=0):
+        if self.locked:
+            yield False
+            return
+        self.locked = True
+        try:
+            yield True
+        finally:
+            self.locked = False
+
+
+class StubChecker:
+    """Accepts everything except files naming fileclass 'no_such_class'."""
+    def __init__(self, available=True, site_broken=False):
+        self.available = available
+        self.site_broken = site_broken
+        self.calls = 0
+
+    def validate(self, files):
+        self.calls += 1
+        if not self.available:
+            return CheckResult(False, (CheckError("no checker"),), available=False)
+        if self.site_broken:
+            return CheckResult(False, (CheckError("site config broken"),))
+        for name, text in files.items():
+            if "no_such_class" in text:
+                return CheckResult(False, (CheckError("Policy rule references unknown fileclass "
+                                                      "'no_such_class', line 14.", None, 14),))
+        return CheckResult(True)
+
+
+def mk(pid="p1", fc="scratch", enabled=True, **over) -> PolicyDoc:
+    d = {"id": pid, "type": "report", "enabled": enabled,
+         "rules": [{"name": "r", "fileclasses": [fc],
+                    "condition": {"items": [{"attr": "size", "op": ">", "value": "1GB"}]}}]}
+    d.update(over)
+    return PolicyDoc.model_validate(d)
+
+
+@pytest.fixture()
+def env(tmp_path):
+    managed = ManagedDir(tmp_path / "policies.d", tmp_path / "history", tmp_path / "quarantine")
+    managed.ensure()
+    repo = MemoryRepo()
+    checker = StubChecker()
+    ed = Editor(repo, managed, checker, ID, write_enabled=True)
+    return ed, repo, managed, checker
+
+
+def store(repo, doc: PolicyDoc, identity=ID):
+    repo.create(doc.id, canonical_json(doc), identity.fs_name, identity.db_name, "alice", None)
+
+
+def disk(managed: ManagedDir) -> dict[str, str]:
+    return {p.name: p.read_text() for p in sorted(managed.root.iterdir())}
+
+
+def moved(d: Path) -> list[str]:
+    return sorted(p.name for p in d.iterdir())
+
+
+# --- reconcile rules ---------------------------------------------------------
+
+def test_missing_files_regenerated(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    store(repo, mk("p2", fc="genomics"))
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "ok" and rep.restart_required
+    files = disk(managed)
+    assert files["p1.conf"] == render(mk("p1")).text
+    assert files[INDEX_NAME] == render_index(["p1", "p2"])
+    # idempotent: a second run changes nothing
+    rep = ed.reconcile(apply=True)
+    assert rep.actions == [] and not rep.restart_required
+
+
+def test_report_only_writes_nothing(env):
+    ed, repo, managed, _ = env
+    ed.write_enabled = False
+    store(repo, mk("p1"))
+    (managed.root / "stray.conf").write_text("x")
+    rep = ed.reconcile(apply=True)        # apply is ignored without write_enabled
+    assert rep.mode == "report"
+    assert {(a.kind, a.target) for a in rep.actions} == {
+        ("write", "p1.conf"), ("write-index", INDEX_NAME), ("quarantine", "stray.conf")}
+    assert not any(a.done for a in rep.actions)
+    assert disk(managed) == {"stray.conf": "x"}
+
+
+def test_diverged_file_moved_to_history_and_rewritten(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    (managed.root / "p1.conf").write_text("# hand edited\n")
+    rep = ed.reconcile(apply=True)
+    assert [(a.kind, a.reason) for a in rep.actions] == [("replace", "diverged")]
+    assert disk(managed)["p1.conf"] == render(mk("p1")).text
+    (h,) = moved(managed.history)
+    assert h.startswith("p1.conf.") and h.endswith(".diverged")
+    assert (managed.history / h).read_text() == "# hand edited\n"
+
+
+def test_orphan_quarantined_not_deleted(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    (managed.root / "orphan.conf").write_text("define_policy orphan {}\n")
+    rep = ed.reconcile(apply=True)
+    assert ("quarantine", "orphan.conf", "orphan") in {(a.kind, a.target, a.reason) for a in rep.actions}
+    assert "orphan.conf" not in disk(managed)
+    (q,) = moved(managed.quarantine)
+    assert (managed.quarantine / q).read_text() == "define_policy orphan {}\n"
+
+
+def test_unexpected_entries_quarantined(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    (managed.root / "Bad Name.txt").write_text("x")
+    (managed.root / "subdir").mkdir()
+    os.symlink("/etc/passwd", managed.root / "link.conf")
+    rep = ed.reconcile(apply=True)
+    q = {(a.target, a.reason) for a in rep.actions if a.kind == "quarantine"}
+    assert q == {("Bad Name.txt", "unexpected"), ("subdir", "unexpected"), ("link.conf", "unexpected")}
+    assert set(disk(managed)) == {"p1.conf", INDEX_NAME}
+    assert Path("/etc/passwd").exists()
+
+
+def test_invalid_stored_policy_not_written(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    store(repo, mk("p2", fc="genomics"))
+    ed.reconcile(apply=True)
+    # p2 now fails Tier 2 (e.g. a core upgrade, or a fileclass removed)
+    bad = mk("p2", fc="no_such_class")
+    repo.rows["p2"] = StoredPolicy("p2", ID.fs_name, ID.db_name, json.loads(canonical_json(bad)), 2, True, 0, "x")
+    # p3 fails the schema outright
+    repo.rows["p3"] = StoredPolicy("p3", ID.fs_name, ID.db_name, {"id": "p3", "type": "nope"}, 1, True, 0, "x")
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "ok"
+    assert set(rep.invalid) == {"p2", "p3"}
+    assert "unknown fileclass" in rep.invalid["p2"][0]
+    files = disk(managed)
+    assert set(files) == {"p1.conf", INDEX_NAME}
+    assert files[INDEX_NAME] == render_index(["p1"])
+    assert [n.split(".")[0] for n in moved(managed.history)].count("p2") == 1
+
+
+def test_disabled_policy_removed_to_history(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    ed.save(mk("p1", enabled=False), 1, "bob")
+    assert set(disk(managed)) == {INDEX_NAME}
+    assert any(n.endswith(".disabled") for n in moved(managed.history))
+
+
+def test_identity_mismatch_writes_nothing_until_confirmed(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"), Identity("lustre1", "robinhood_lustre1_restored"))
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "identity-mismatch" and rep.actions == []
+    assert disk(managed) == {}
+    # a save is refused too: the row changes, the files do not
+    r = ed.save(mk("p1", fc="genomics"), 1, "bob")
+    assert r["saved"] and not r["files"]["written"]
+    assert disk(managed) == {}
+    assert ed.confirm_identity("admin") == 1
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "ok" and "p1.conf" in disk(managed)
+
+
+def test_first_run_adoption(env, tmp_path):
+    ed, repo, managed, _ = env
+    for d in (mk("p1"), mk("p2", fc="genomics")):
+        managed.write(f"{d.id}.conf", render(d).text)
+    managed.write(INDEX_NAME, render_index(["p1", "p2"]))
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "adopt-pending" and rep.adoptable == ["p1", "p2"] and rep.actions == []
+    rep = ed.reconcile(apply=True, adopt=True)
+    assert rep.status == "ok"
+    assert sorted(repo.rows) == ["p1", "p2"]
+    assert {(a.kind, a.target) for a in rep.actions} == {("adopt", "p1.conf"), ("adopt", "p2.conf")}
+    assert moved(managed.quarantine) == [] and moved(managed.history) == []
+
+
+def test_edited_file_is_not_adoptable(env):
+    ed, repo, managed, _ = env
+    managed.write("p1.conf", render(mk("p1")).text.replace("size > 1GB", "size > 2GB"))
+    rep = ed.reconcile(apply=True)
+    assert rep.adoptable == [] and rep.status == "ok"
+    assert [(a.kind, a.target) for a in rep.actions if a.kind == "quarantine"] == [("quarantine", "p1.conf")]
+
+
+def test_lock_held_elsewhere(env):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    repo.locked = True
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "locked" and disk(managed) == {}
+
+
+def test_checker_unavailable_writes_nothing(env):
+    ed, repo, managed, checker = env
+    checker.available = False
+    store(repo, mk("p1"))
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "checker-unavailable" and disk(managed) == {}
+
+
+def test_broken_site_config_writes_nothing(env):
+    ed, repo, managed, checker = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    before = disk(managed)
+    checker.site_broken = True
+    store(repo, mk("p2", fc="genomics"))
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "check-failed" and disk(managed) == before
+
+
+def test_write_failure_leaves_index(env, monkeypatch):
+    ed, repo, managed, _ = env
+    store(repo, mk("p1"))
+    ed.reconcile(apply=True)
+    store(repo, mk("p2", fc="genomics"))
+
+    def boom(name, text):
+        raise OSError("disk full")
+    monkeypatch.setattr(managed, "write", boom)
+    rep = ed.reconcile(apply=True)
+    assert rep.status == "error"
+    assert disk(managed)[INDEX_NAME] == render_index(["p1"])   # never names a missing file
+
+
+# --- saving --------------------------------------------------------------------
+
+def test_save_create_update_delete(env):
+    ed, repo, managed, _ = env
+    r = ed.save(mk("p1"), None, "alice")
+    assert r["saved"] and r["revision"] == 1 and r["files"]["written"]
+    assert disk(managed)["p1.conf"] == r["text"] == render(mk("p1")).text
+    r = ed.save(mk("p1", fc="genomics"), 1, "bob")
+    assert r["revision"] == 2 and "genomics" in disk(managed)["p1.conf"]
+    assert {(a["target"], a["reason"]) for a in r["files"]["actions"]} == {("p1.conf", "updated")}
+    assert all(n.endswith(".updated") for n in moved(managed.history))
+    assert repo.history("p1")[-1]["text_before"] == render(mk("p1")).text
+    with pytest.raises(Conflict):
+        ed.save(mk("p1", fc="scratch"), 1, "carol")              # stale revision
+    with pytest.raises(Conflict):
+        ed.save(mk("p1"), None, "carol")                          # already exists
+    ed.delete("p1", 2, "alice")
+    assert set(disk(managed)) == {INDEX_NAME} and repo.get("p1") is None
+    assert disk(managed)[INDEX_NAME] == render_index([])
+
+
+def test_save_rejected_by_parser_changes_nothing(env):
+    ed, repo, managed, _ = env
+    ed.save(mk("p1"), None, "alice")
+    before = disk(managed)
+    r = ed.save(mk("p1", fc="no_such_class"), 1, "bob")
+    assert not r["saved"]
+    (e,) = r["check"]["errors"]
+    assert e["line"] == 14 and e["field"] == render(mk("p1", fc="no_such_class")).field_at(14)
+    assert repo.get("p1").revision == 1 and disk(managed) == before
+
+
+def test_save_with_writes_disabled_updates_row_only(env):
+    ed, repo, managed, _ = env
+    ed.write_enabled = False
+    r = ed.save(mk("p1"), None, "alice")
+    assert r["saved"] and not r["files"]["written"]
+    assert repo.get("p1") is not None and disk(managed) == {}
+
+
+def test_preview_of_disabled_policy_is_still_checked(env):
+    ed, _, _, _ = env
+    p = ed.preview(mk("p1", fc="no_such_class", enabled=False))
+    assert not p["check"]["ok"]
+
+
+def test_one_broken_stored_policy_does_not_block_other_saves(env):
+    ed, repo, managed, _ = env
+    ed.save(mk("p1"), None, "alice")
+    bad = mk("p2", fc="no_such_class")
+    repo.rows["p2"] = StoredPolicy("p2", ID.fs_name, ID.db_name, json.loads(canonical_json(bad)), 1, True, 0, "x")
+    r = ed.save(mk("p3", fc="genomics"), None, "bob")
+    assert r["saved"] and r["files"]["written"], r
+    assert set(disk(managed)) == {"p1.conf", "p3.conf", INDEX_NAME}
+
+
+def test_file_failure_after_save_keeps_the_row(env, monkeypatch):
+    ed, repo, managed, _ = env
+
+    def boom(*a, **k):
+        raise OSError("read-only filesystem")
+    monkeypatch.setattr(managed, "listing", boom)
+    r = ed.save(mk("p1"), None, "alice")
+    assert r["saved"] and not r["files"]["written"] and "read-only" in r["files"]["reason"]
+    assert repo.get("p1") is not None

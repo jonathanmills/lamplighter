@@ -1,0 +1,6 @@
+{
+  "id": "unknown_class",
+  "type": "report",
+  "rules": [{"name": "r", "fileclasses": ["no_such_class"], "condition": {"items": [
+    {"attr": "size", "op": ">", "value": "1GB"}]}}]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "stale_scratch",
+  "type": "report",
+  "description": "Old scratch files, for the data managers",
+  "rules": [
+    {"name": "stale", "fileclasses": ["scratch", "genomics"],
+     "condition": {"match": "all", "items": [
+       {"attr": "last_access", "op": ">", "value": "30d"},
+       {"match": "any", "items": [
+         {"attr": "owner", "op": "==", "value": "bob"},
+         {"attr": "size", "op": ">=", "value": "1GB"}]}]}},
+    {"name": "default", "condition": {"items": [{"attr": "type", "op": "==", "value": "file"}]}}
+  ],
+  "triggers": [
+    {"kind": "periodic", "check_interval": "1h"},
+    {"kind": "global_usage", "check_interval": "5min", "high_pct": 90, "low_pct": 82.5}
+  ],
+  "params": {"nb_threads": 2, "max_action_count": 1000, "max_action_volume": "10TB", "lru_sort_attr": "size"}
+}

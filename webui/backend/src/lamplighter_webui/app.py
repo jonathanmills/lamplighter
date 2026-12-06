@@ -22,6 +22,7 @@ from .usage_api import router as usage_router
 from .browse_api import router as browse_router
 from .triage_api import router as triage_router
 from .policies_api import router as policies_router
+from .policyeditor_api import make_editor, router as policy_editor_router, start_reconcile
 from .search_api import router as search_router
 from .reports_api import router as reports_router
 from .admin_api import access_router, audit_router, router as admin_router
@@ -60,6 +61,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.store_engine = make_engine(settings.store)       # lamplighter_webui (collector output, audit)
     migrate(app.state.store_engine)
     attach_store(app.state.store_engine)
+    app.state.policy_editor = make_editor(settings, app.state.store_engine)
+    if app.state.policy_editor is not None:
+        start_reconcile(app.state.policy_editor)
     app.state.token_verifier = (TokenVerifier(settings.oidc, settings.monitoring)
                                 if settings.oidc and settings.monitoring and settings.monitoring.enabled
                                 else None)
@@ -98,6 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(browse_router)
     app.include_router(triage_router)
     app.include_router(policies_router)
+    app.include_router(policy_editor_router)
     app.include_router(search_router)
     app.include_router(reports_router)
     app.include_router(admin_router)

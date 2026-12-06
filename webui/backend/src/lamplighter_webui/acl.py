@@ -28,6 +28,9 @@ class Perm(str, Enum):
     REPORTS_MANAGE = "reports.manage"
     TRIAGE_VIEW = "triage.view"
     COLLECTOR_STATUS_VIEW = "collector.status.view"
+    POLICY_VIEW = "policy.view"
+    POLICY_EDIT = "policy.edit"
+    POLICY_RECONCILE = "policy.reconcile"
     ADMIN_LDAP = "admin.ldap"
     ADMIN_ACL = "admin.acl"
     ADMIN_AUDIT_VIEW = "admin.audit.view"
@@ -40,7 +43,10 @@ BUILTIN_ROLES: dict[str, frozenset[Perm]] = {
     "data-manager": frozenset({
         P.DASHBOARD_VIEW, P.USAGE_VIEW_AGGREGATES, P.USAGE_VIEW_ALL_USERS,
         P.PATHS_VIEW_OWN, P.PATHS_VIEW_ALL, P.COLD_VIEW, P.COLD_EXPORT,
-        P.COLLECTOR_STATUS_VIEW, P.REPORTS_MANAGE}),
+        P.COLLECTOR_STATUS_VIEW, P.REPORTS_MANAGE, P.POLICY_VIEW}),
+    # Writes editor-managed policies (non-destructive types; destructive
+    # types will also need an approver: doc/policy-editor.md).
+    "policy-editor": frozenset({P.DASHBOARD_VIEW, P.POLICY_VIEW, P.POLICY_EDIT}),
     "admin": frozenset(Perm),
 }
 

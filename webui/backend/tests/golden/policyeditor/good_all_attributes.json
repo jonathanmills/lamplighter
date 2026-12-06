@@ -1,0 +1,27 @@
+{
+  "id": "every_attribute",
+  "type": "report",
+  "description": "Every non-Lustre attribute and operator kind",
+  "rules": [
+    {"name": "times", "fileclasses": ["scratch"], "condition": {"items": [
+      {"attr": "last_access", "op": ">=", "value": "2w"},
+      {"attr": "last_mod", "op": "<", "value": "1y"},
+      {"attr": "last_mdchange", "op": "<=", "value": "12h"},
+      {"attr": "creation", "op": "!=", "value": "90min"}]}},
+    {"name": "sizes_counts", "fileclasses": ["big_files"], "condition": {"match": "any", "items": [
+      {"attr": "size", "op": ">", "value": "512MB"},
+      {"attr": "size", "op": "==", "value": "0B"},
+      {"attr": "depth", "op": ">", "value": 6},
+      {"attr": "nlink", "op": "!=", "value": 1},
+      {"attr": "dircount", "op": ">=", "value": 10000}]}},
+    {"name": "names", "fileclasses": ["small_files", "outsized"], "condition": {"items": [
+      {"attr": "owner", "op": "!=", "value": "root"},
+      {"attr": "group", "op": "==", "value": "proj-*"},
+      {"attr": "tree", "op": "!=", "value": "/data/scratch/keep"},
+      {"attr": "path", "op": "==", "value": "/data/**/tmp"},
+      {"attr": "name", "op": "==", "value": "*.o"},
+      {"attr": "iname", "op": "!=", "value": "core.[0-9]*"},
+      {"attr": "type", "op": "!=", "value": "symlink"}]}}
+  ],
+  "triggers": [{"kind": "scheduled", "check_interval": "1d"}]
+}

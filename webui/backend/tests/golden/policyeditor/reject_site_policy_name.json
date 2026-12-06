@@ -1,0 +1,6 @@
+{
+  "id": "alert",
+  "type": "report",
+  "description": "The site config already defines a policy named alert",
+  "rules": [{"name": "default"}]
+}

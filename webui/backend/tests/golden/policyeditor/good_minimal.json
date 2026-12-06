@@ -1,0 +1,5 @@
+{
+  "id": "log_everything",
+  "type": "report",
+  "rules": [{"name": "default"}]
+}
