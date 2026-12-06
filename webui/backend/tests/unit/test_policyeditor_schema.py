@@ -155,7 +155,7 @@ def test_params():
 
 
 def test_unknown_type_and_version():
-    bad(doc(type="archive"), "unknown policy type")
+    bad(doc(type="backup"), "unknown policy type")
     bad(doc(schema_version=2))
 
 
@@ -164,7 +164,8 @@ def test_catalog_lists_only_declared_things():
     names = {a["name"] for a in c["attributes"]}
     assert "ost_pool" not in names and "size" in names
     assert "ost_pool" in {a["name"] for a in catalog(lustre=True)["attributes"]}
-    assert [t["key"] for t in c["types"]] == ["report", "purge", "rmdir", "checksum"]
+    assert [t["key"] for t in c["types"]] == ["report", "purge", "rmdir", "checksum"]          # lustre off
+    assert [t["key"] for t in catalog(lustre=True)["types"]][-1] == "archive"
 
 
 def test_editor_config_paths():
@@ -239,3 +240,24 @@ def test_checksum_type():
         "items": [{"attr": "last_check", "op": ">", "value": "7d"}]}}]}, "not offered")
     bad({"id": "ck", "type": "checksum", "rules": [{"name": "default"}],
          "triggers": [{"kind": "global_usage", "check_interval": "5min", "high_pct": 90, "low_pct": 80}]}, "not offered")
+
+
+def test_archive_type():
+    from lamplighter_webui.policyeditor.render import summary
+    d = PolicyDoc.model_validate({"id": "arch", "type": "archive", "params": {"archive_id": 3}, "rules": [
+        {"name": "default", "condition": {"items": [{"attr": "last_archive", "op": "==", "value": "0s"}]}}]})
+    text = render(d).text
+    assert "status_manager = lhsm(archive);\n    status_current = archiving;" in text
+    assert "condition { lhsm.last_archive == 0s }" in text           # the shared manager's name
+    assert "action_params { archive_id = 3; }" in text
+    assert "never archived" in summary(d) and "HSM backend 3" in summary(d)
+    assert d.policy_type.changes_schema and d.policy_type.column_prefix("arch") == "lhsm"
+    bad({"id": "p", "type": "report", "params": {"archive_id": 1}, "rules": [{"name": "default"}]}, "archive_id")
+    assert "archive" not in [t["key"] for t in catalog(lustre=False)["types"]]
+    assert "last_archive" not in {a["name"] for a in catalog(lustre=False)["attributes"]}
+
+
+def test_archive_id_fits_the_cores_int():
+    base = {"id": "a", "type": "archive", "rules": [{"name": "default"}]}
+    PolicyDoc.model_validate({**base, "params": {"archive_id": 2**31 - 1}})
+    bad({**base, "params": {"archive_id": 2**31}})

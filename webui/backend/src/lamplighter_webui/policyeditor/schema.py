@@ -148,6 +148,9 @@ ATTRIBUTES: dict[str, Attribute] = {a.name: a for a in (
     # the checker status manager (src/modules/checker.c). "== 0s" means never.
     Attribute("last_check", Kind.DURATION, "Last check", "last checked", status=True),
     Attribute("last_success", Kind.DURATION, "Last successful check", "last checked successfully", status=True),
+    # the lhsm status manager (src/modules/lhsm.c), Lustre HSM
+    Attribute("last_archive", Kind.DURATION, "Last archived", "last archived", lustre=True, status=True),
+    Attribute("last_restore", Kind.DURATION, "Last restored", "last restored", lustre=True, status=True),
 )}
 
 
@@ -295,6 +298,8 @@ class Trigger(BaseModel):
 
 class RunParams(BaseModel):
     model_config = _STRICT
+    # HSM backend (archive type only); the core reads it as a signed int (str2int)
+    archive_id: int | None = Field(None, ge=0, le=2**31 - 1)
     nb_threads: int | None = Field(None, ge=1, le=256)
     max_action_count: int | None = Field(None, ge=1, le=2**31 - 1)
     max_action_volume: Size | None = None
@@ -323,10 +328,23 @@ class PolicyType:
     # empty: the type changes Robinhood's schema, so the daemon will not
     # start until "lamplighter --alter-db" has added (or dropped) them.
     schema_columns: tuple[str, ...] = ()
+    # Whose name prefixes those columns and the manager's attributes: None,
+    # the policy's own (a manager per policy, e.g. checker); otherwise a
+    # shared manager's (e.g. "lhsm" for all HSM policies).
+    schema_prefix: str | None = None
+    # More lines for define_policy, fixed by the type (e.g. status_current)
+    extra_definition: tuple[str, ...] = ()
+    lustre: bool = False                        # needs a Lustre build of the core
+    archive_id: bool = False                    # offers params.archive_id (HSM backends)
+    # A scope the impact preview cannot evaluate (e.g. HSM status), named for the user
+    scope_unknown: str | None = None
 
     @property
     def changes_schema(self) -> bool:
         return bool(self.schema_columns)
+
+    def column_prefix(self, policy_id: str) -> str:
+        return self.schema_prefix or policy_id
 
 
 _COMMON_ATTRS = tuple(a for a, d in ATTRIBUTES.items() if not d.status)
@@ -374,6 +392,20 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
         sort_attrs=("last_check", "last_mod", "size", "none"),
         attributes=_COMMON_ATTRS + ("last_check", "last_success"), triggers=("periodic", "scheduled"),
         schema_columns=("status", "lstchk", "lstsuc", "out")),
+    # Robinhood's "lhsm_archive" (doc/templates/includes/lhsm.inc): Lustre HSM.
+    # The lhsm status manager is shared by every HSM policy: its columns are
+    # lhsm_*, and exist already on a site that runs any HSM policy.
+    PolicyType(
+        key="archive", title="Archive (Lustre HSM)",
+        description="Copy new and modified files to the HSM archive (lhsm.archive). Needs Lustre HSM, and "
+                    "Robinhood's HSM columns (added by a maintenance step if no HSM policy exists yet).",
+        destructive=False, action="lhsm.archive",
+        scope="type == file and no_archive != 1 and (status == new or status == modified)",
+        status_manager="lhsm(archive)", extra_definition=("status_current = archiving;",),
+        sort_attrs=("last_mod", "last_access", "size", "creation", "none"),
+        attributes=_COMMON_ATTRS + ("last_archive", "last_restore"), triggers=("periodic", "scheduled"),
+        schema_columns=("status", "archid", "norels", "noarch", "lstarc", "lstrst"), schema_prefix="lhsm",
+        lustre=True, archive_id=True, scope_unknown="HSM status (new or modified, not no_archive)"),
 )}
 
 
@@ -425,6 +457,8 @@ class PolicyDoc(BaseModel):
                 if not r.condition.items:
                     raise ValueError(f"rule {r.name}: a {t.title.lower()} rule needs at least one condition "
                                      f"(it would otherwise act on all the {t.noun} it targets)")
+        if not t.archive_id and self.params.archive_id is not None:
+            raise ValueError(f"archive_id: not offered for {t.title}")
         if not t.volume_limit and self.params.max_action_volume is not None:
             raise ValueError(f"max_action_volume: not offered for {t.title} (a volume means nothing for {t.noun})")
         return self
@@ -449,9 +483,10 @@ def catalog(lustre: bool = True) -> dict:
         "types": [{"key": t.key, "title": t.title, "description": t.description,
                    "destructive": t.destructive, "action": t.action, "noun": t.noun,
                    "volume_limit": t.volume_limit, "changes_schema": t.changes_schema,
+                   "lustre": t.lustre, "archive_id": t.archive_id, "scope_unknown": t.scope_unknown,
                    "sort_attrs": list(t.sort_attrs), "triggers": list(t.triggers),
                    "attributes": [a for a in t.attributes if lustre or not ATTRIBUTES[a].lustre]}
-                  for t in POLICY_TYPES.values()],
+                  for t in POLICY_TYPES.values() if lustre or not t.lustre],
         "attributes": [{"name": a.name, "kind": a.kind.value, "label": a.label, "ops": list(a.ops),
                         "lustre": a.lustre, "advanced": a.advanced, "status": a.status}
                        for a in ATTRIBUTES.values() if lustre or not a.lustre],

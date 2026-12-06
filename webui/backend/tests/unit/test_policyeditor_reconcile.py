@@ -1059,3 +1059,61 @@ def test_a_failed_removal_keeps_the_record(env, monkeypatch):
     monkeypatch.undo()
     ed.reconcile(apply=True)
     assert "p1" not in repo.schema_drops() and "p1.conf" not in disk(managed)
+
+
+# --- archive (Lustre HSM: a shared status manager) -----------------------------------
+
+LHSM = {"lhsm_status", "lhsm_archid", "lhsm_norels", "lhsm_noarch", "lhsm_lstarc", "lhsm_lstrst"}
+
+
+def arch(pid="arch") -> PolicyDoc:
+    return PolicyDoc.model_validate({"id": pid, "type": "archive", "rules": [
+        {"name": "default", "condition": {"items": [{"attr": "last_mod", "op": ">", "value": "1h"}]}}]})
+
+
+def test_archive_is_ready_on_a_site_that_runs_hsm(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= LHSM                                         # the site's own HSM policies made them
+    ed.save(arch(), None, "dave")
+    assert ed.last_report.schema == {"arch": "ready"} and "arch.conf" in disk(managed)
+
+
+def test_archive_delete_may_drop_shared_columns(schema_env):
+    from lamplighter_webui.policyeditor.reconcile import SchemaChange
+    ed, repo, managed, cols = schema_env
+    cols |= LHSM
+    ed.save(arch(), None, "dave")
+    with pytest.raises(SchemaChange):
+        ed.delete("arch", 1, "dave")
+    ed.delete("arch", 1, "dave", confirm_schema_change=True)
+    assert "arch.conf" not in disk(managed)
+
+
+def test_an_orphan_hsm_file_is_protected(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= LHSM
+    store(repo, mk("p1"))
+    managed.write("old_arch.conf", render(arch("old_arch")).text.replace("1h", "2h"))   # edited: not adoptable
+    rep = ed.reconcile(apply=True)
+    assert rep.protected == ["old_arch.conf"] and "old_arch.conf" in disk(managed)
+    assert '%include "old_arch.conf"' in disk(managed)[INDEX_NAME]
+
+
+def test_deleting_one_of_several_hsm_policies_drops_nothing(schema_env):
+    from lamplighter_webui.policyeditor.reconcile import SchemaChange
+    ed, repo, managed, cols = schema_env
+    cols |= LHSM
+    ed.save(arch("arch_fast"), None, "dave")
+    ed.save(arch("arch_slow"), None, "dave")
+    ed.delete("arch_fast", 1, "dave")                    # arch_slow still needs the lhsm columns
+    with pytest.raises(SchemaChange):
+        ed.delete("arch_slow", 1, "dave")                # the last HSM policy: a schema drop
+
+
+def test_the_sites_own_hsm_policies_keep_the_columns(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= LHSM
+    ed.save(arch(), None, "dave")
+    ed.checker.site_uses_manager = lambda m: m == "lhsm"  # e.g. a hand-written lhsm_release
+    ed.delete("arch", 1, "dave")
+    assert repo.get("arch") is None

@@ -142,6 +142,43 @@ def copy_site_config(main_config: str, scratch: str, managed_index: str, scratch
     return main_copy, found, originals
 
 
+def site_uses_manager(main_config: str, managed_dir: str, manager: str) -> bool | None:
+    """Whether the site's own configuration (the main file and everything it
+    includes, but not the editor's managed directory) defines a policy with
+    this status manager. None if it cannot be read: the caller then assumes
+    it might not (and asks for confirmation)."""
+    pattern = re.compile(rf"^\s*status_manager\s*=\s*{re.escape(manager)}\b", re.M)
+    managed = os.path.normpath(managed_dir)
+    seen: set[str] = set()
+
+    def walk(path: str, depth: int) -> bool | None:
+        if depth > MAX_INCLUDE_DEPTH or path in seen or len(seen) >= MAX_SITE_FILES:
+            return False
+        seen.add(path)
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        if pattern.search(text):
+            return True
+        unknown = False
+        for line in text.splitlines():
+            m = _INCLUDE.match(line)
+            if not m or m.group("path").startswith("$"):
+                continue
+            target = os.path.normpath(m.group("path") if m.group("path").startswith("/")
+                                      else os.path.join(os.path.dirname(path), m.group("path")))
+            if os.path.dirname(target) == managed:
+                continue                            # the editor's own files are counted elsewhere
+            r = walk(target, depth + 1)
+            if r:
+                return True
+            unknown = unknown or r is None
+        return None if unknown else False
+
+    return walk(os.path.abspath(main_config), 0)
+
+
 def parse_output(output: str, rc: int, scratch: str, managed_dir: str,
                  originals: dict[str, str] | None = None) -> tuple[CheckError, ...]:
     """Errors from the checker's output (warnings count as errors)."""
@@ -207,6 +244,9 @@ class CoreSyntaxChecker:
     extra_env: dict[str, str] = field(default_factory=dict)
     scratch_parent: str | None = None
 
+    def site_uses_manager(self, manager: str) -> bool | None:
+        return site_uses_manager(self.main_config, self.managed_dir, manager)
+
     def validate(self, files: dict[str, str]) -> CheckResult:
         if not os.access(self.binary, os.X_OK):
             return CheckResult(False, (CheckError(f"syntax checker {self.binary} not found"),),
@@ -246,6 +286,11 @@ class CoreSyntaxChecker:
                 return CheckResult(False, (CheckError(f"the syntax checker took longer than {self.timeout:g}s"),),
                                    available=False)
             output = (p.stdout + p.stderr).strip()
+            if p.returncode in (126, 127) or "error while loading shared libraries" in output:
+                # the checker could not even start (missing library, not
+                # executable): that says nothing about the policy
+                return CheckResult(False, (CheckError(f"the syntax checker cannot run: {output[-300:]}"),),
+                                   output, available=False)
             errors = parse_output(output, p.returncode, scratch, self.managed_dir, originals)
             ok = p.returncode == 0 and not errors and "has been read successfully" in output
             if not ok and not errors:

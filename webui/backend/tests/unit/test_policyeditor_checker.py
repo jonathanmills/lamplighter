@@ -127,3 +127,32 @@ def test_messages_name_the_site_files():
     (e,) = parse_output(out, 1, S, M, originals)
     assert e.file == "/etc/lamplighter.d/includes/db.inc" and e.line == 3
     assert S not in e.message
+
+
+def test_a_checker_that_cannot_start_is_unavailable(tmp_path):
+    from lamplighter_webui.policyeditor.checker import CoreSyntaxChecker
+    exe = tmp_path / "lamplighter"
+    exe.write_text("#!/bin/sh\necho 'lamplighter: error while loading shared libraries: libx.so: cannot open' >&2\nexit 127\n")
+    exe.chmod(0o755)
+    main = tmp_path / "main.conf"
+    main.write_text('%include "/var/lib/lamplighter/policies.d/index.conf"\n')
+    r = CoreSyntaxChecker(str(exe), str(main), "/var/lib/lamplighter/policies.d").validate({"index.conf": ""})
+    assert not r.ok and not r.available and "cannot run" in r.errors[0].message
+
+
+def test_site_uses_manager(tmp_path):
+    from lamplighter_webui.policyeditor.checker import site_uses_manager
+    managed = tmp_path / "var/lib/lamplighter/policies.d"
+    managed.mkdir(parents=True)
+    (managed / "index.conf").write_text('%include "arch.conf"\n')
+    (managed / "arch.conf").write_text("define_policy a {\n    status_manager = lhsm(archive);\n}\n")
+    inc = tmp_path / "etc" / "includes"
+    inc.mkdir(parents=True)
+    (inc / "hsm.inc").write_text("define_policy lhsm_release {\n    status_manager = lhsm(release);\n}\n")
+    main = tmp_path / "etc" / "fs.conf"
+    main.write_text(f'%include "{managed}/index.conf"\n')
+    assert site_uses_manager(str(main), str(managed), "lhsm") is False      # the editor's own files do not count
+    main.write_text(f'%include "{managed}/index.conf"\n%include "includes/hsm.inc"\n')
+    assert site_uses_manager(str(main), str(managed), "lhsm") is True
+    main.write_text('%include "/nonexistent.inc"\n')
+    assert site_uses_manager(str(main), str(managed), "lhsm") is None       # unknown: ask, to be safe

@@ -165,6 +165,16 @@ def scope_conditions(doc: PolicyDoc) -> list[Condition]:
     return [Condition(attr=a, op=o, value=v) for a, o, v in doc.policy_type.scope_conditions]
 
 
+def _scope_unknown(doc: PolicyDoc, unevaluated: set[str]) -> bool | None:
+    """True, or None when part of the scope is beyond the preview (e.g. a
+    file's HSM status): then the policy can only "possibly" select it."""
+    label = doc.policy_type.scope_unknown
+    if label:
+        unevaluated.add(label)
+        return None
+    return True
+
+
 # --- tier 1: the histogram --------------------------------------------------------
 
 HIST_ATTRS = {"size", "last_access", "last_mod", "type"}
@@ -232,7 +242,7 @@ def estimate(doc: PolicyDoc, cells: list[Cell]) -> Estimate:
     for cell in cells:
         if cell.type not in types:
             continue
-        in_scope = k_and(hist_atom(c, cell, unevaluated) for c in scope)
+        in_scope = k_and([_scope_unknown(doc, unevaluated)] + [hist_atom(c, cell, unevaluated) for c in scope])
         if in_scope is False:
             continue
         if in_scope is None:
@@ -628,7 +638,7 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
             rv = eval_group(rule.condition, lambda cnd: row_atom(cnd, row, now, unevaluated))
             if rv is False:
                 continue
-            v = k_and([k_and(row_atom(cnd, row, now, unevaluated) for cnd in scope), rv])
+            v = k_and([_scope_unknown(doc, unevaluated), k_and(row_atom(cnd, row, now, unevaluated) for cnd in scope), rv])
             size = row.size or 0
             if v is True:
                 acc[1] += 1

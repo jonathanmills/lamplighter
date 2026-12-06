@@ -191,7 +191,7 @@ export interface Triage {
 export type PeKind = "size" | "duration" | "int" | "pattern" | "name" | "type";
 export interface PeAttribute { name: string; kind: PeKind; label: string; ops: string[]; lustre: boolean; advanced: boolean }
 export interface PeType { key: string; title: string; description: string; destructive: boolean; action: string; noun: string;
-  volume_limit: boolean; changes_schema: boolean;
+  volume_limit: boolean; changes_schema: boolean; lustre: boolean; archive_id: boolean; scope_unknown: string | null;
   sort_attrs: string[]; triggers: string[]; attributes: string[] }
 export interface PeSchema {
   schema_version: number; types: PeType[]; attributes: PeAttribute[]; entry_types: string[];
@@ -206,7 +206,7 @@ export interface PeCondition { attr: string; op: string; value: string | number 
 export interface PeGroup { match: "all" | "any"; items: (PeCondition | PeGroup)[] }
 export interface PeRule { name: string; fileclasses: string[]; condition: PeGroup }
 export interface PeTrigger { kind: string; check_interval: string; high_pct?: number | null; low_pct?: number | null }
-export interface PeParams { nb_threads?: number | null; max_action_count?: number | null;
+export interface PeParams { archive_id?: number | null; nb_threads?: number | null; max_action_count?: number | null;
   max_action_volume?: string | null; lru_sort_attr?: string | null }
 export interface PeDoc { schema_version?: number; id: string; type: string; description: string; enabled: boolean;
   rules: PeRule[]; triggers: PeTrigger[]; params: PeParams }
