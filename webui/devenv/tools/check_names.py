@@ -3,10 +3,11 @@
 # Copyright (C) 2026 Jonathan Mills
 """Enforce Lamplighter's naming rule (CLAUDE.md, doc/COMPATIBILITY.md).
 
-Only tools for any user, installed in /usr/bin, use the "lux-" prefix:
-lux-find and lux-du. Everything else is named "lamplighter": the daemon,
-the /usr/sbin tools, helpers, services, users, paths, packages, schemas
-and environment variables. This check fails on any other "lux" name in
+Only the read-only query tools use the "lux-" prefix: lux-find, lux-du
+and lux-report (the decided name for lamplighter-report, doc/BACKLOG.md
+item 10). Everything else is named "lamplighter": the daemon,
+the tools that run or change things, helpers, services, users, paths,
+packages, schemas and environment variables. This check fails on any other "lux" name in
 a tracked file. Prose about the prefix itself ("lux-", "Lux") is fine.
 
 Usage: check_names.py [REPO]   (default: the repository holding this file)
@@ -17,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ALLOWED = {"find", "du"}                       # lux-find, lux-du (and lux_find_* build variables)
+ALLOWED = {"find", "du", "report"}             # lux-find, lux-du, lux-report (and lux_find_* build variables)
 EXEMPT = {"doc/NAMING.md", "doc/ROBINHOOD-README.md", "ChangeLog",
           "webui/frontend/package-lock.json", "webui/devenv/tools/check_names.py"}
 BINARY = re.compile(r"\.(png|ico|webp|jpg|gif|mkp|rpm|psd|pdf|gz|woff2?)$")
@@ -32,7 +33,8 @@ def violations(repo: Path):
             continue
         # paths: only the tools' own man pages and Rust crates (rust/crates/lux-du/...)
         for part in name.split("/"):
-            if part.startswith("lux") and part not in ("lux-find", "lux-du", "lux-find.1", "lux-du.1"):
+            if part.startswith("lux") and part not in ("lux-find", "lux-du", "lux-report", "lux-find.1",
+                                                       "lux-du.1", "lux-report.1", "lux-report.8"):
                 yield name, 0, part
                 break
         try:
@@ -54,11 +56,11 @@ def main() -> int:
     repo = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[3]
     found = list(violations(repo))
     for name, n, token in found:
-        print(f"{name}:{n}: '{token}': only lux-find and lux-du may use the lux prefix; "
+        print(f"{name}:{n}: '{token}': only lux-find, lux-du and lux-report may use the lux prefix; "
               "everything else is named lamplighter")
     if found:
         return 1
-    print("naming: ok (lux- only for lux-find and lux-du)")
+    print("naming: ok (lux- only for lux-find, lux-du and lux-report)")
     return 0
 
 
