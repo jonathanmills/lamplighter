@@ -45,8 +45,8 @@ access:
     - cn=lamplighter-admins,ou=groups,dc=example,dc=org
   role_mappings:
     - group: cn=lamplighter-data-managers,ou=groups,dc=example,dc=org
-      roles: [data-manager]                     # add "approver" for peer review of bounded purges
-    # The data managers' own managers: see everything, approve large deletions.
+      roles: [data-manager]                     # identify what to delete (draft policies)
+    # The data managers' own managers: see everything, confirm deletions.
     # - group: cn=lamplighter-managers,ou=groups,dc=example,dc=org
     #   roles: [manager, management-approver]
     - group: cn=lamplighter-viewers,ou=groups,dc=example,dc=org
@@ -169,10 +169,10 @@ monitoring:
 #  history_keep_days: 90                 # copies of replaced/removed policy files...
 #  history_keep_min: 5                   # ...and always the newest 5 of each (quarantine: never pruned)
 #  sample_rows: 20000                    # "Count by sampling": rows read per sample
-#  approval:                             # who approves deletions (doc/policy-editor.md, "Who approves")
-#    management_for_large: true          # large ones need policy.approve_large (management-approver)
-#    large_count: 100000                 # large: no per-run limit, or more files/directories per run...
-#    large_volume: 10TB                  # ...or more bytes per run (large_count: 0 or large_volume: 0B: management approves every one)
-#    max_count: null                     # a ceiling: nothing above it is saved enabled or approved
+#  approval:                             # who confirms deletions (doc/policy-editor.md, "Who approves")
+#    peer_approval: false                # default: management (management-approver) confirms every one
+#    peer_max_count: 100000              # with peer_approval: an approver may confirm policies limited to
+#    peer_max_volume: 10TB               # at most this many files/directories and bytes per run
+#    max_count: null                     # a ceiling: nothing above it is saved enabled or confirmed
 #    max_volume: null
 

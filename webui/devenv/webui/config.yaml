@@ -37,9 +37,9 @@ access:
     - cn=lamplighter-admins,ou=groups,dc=lamplighter,dc=test
   role_mappings:
     - group: cn=lamplighter-data-managers,ou=groups,dc=lamplighter,dc=test
-      roles: [data-manager, approver]          # carol drafts, and approves bounded purges by others
+      roles: [data-manager, approver]          # carol identifies; "approver" counts only with peer_approval
     - group: cn=lamplighter-managers,ou=groups,dc=lamplighter,dc=test
-      roles: [manager, management-approver]    # grace: sees everything, approves large deletions
+      roles: [manager, management-approver]    # grace: sees everything, confirms deletions
     - group: cn=lamplighter-viewers,ou=groups,dc=lamplighter,dc=test
       roles: [viewer]
 

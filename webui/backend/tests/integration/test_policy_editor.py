@@ -189,24 +189,26 @@ def test_purge_two_person_rule(client, clean, settings):
     assert not (MANAGED / "it_purge.conf").exists()
     got = client.get(f"{API}/policies/it_purge").json()
     assert got["pending_approval"] and got["author"] == "dave" and got["approved_revision"] is None
-    assert got["approval"] == {"level": "peer", "reasons": []}
+    assert got["approval"]["level"] == "management"              # deletes others' data
     assert "+    default_action = common.unlink;" in got["diff"]
     assert "lamplighter-policy-doc" not in got["diff"]
     assert send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1}).status_code == 403
     _as(client, "alice")                                          # viewer: no approve permission
     assert send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1}).status_code == 403
-    _as(client, "carol")                                          # approver
+    _as(client, "carol")                                          # approver, not management
+    assert send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1}).status_code == 403
+    _as(client, "grace")                                          # management confirms
     r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
     assert r.status_code == 200 and r.json()["approved"], r.text
     assert "common.unlink" in (MANAGED / "it_purge.conf").read_text()
     got = client.get(f"{API}/policies/it_purge").json()
-    assert not got["pending_approval"] and got["approved_by"] == "carol"
+    assert not got["pending_approval"] and got["approved_by"] == "grace"
     import time
     time.sleep(0.5)                                              # the audit writer is asynchronous
     with make_engine(settings.store).connect() as c:
         ev = c.execute(text("SELECT user, outcome FROM audit_log WHERE event = 'policy.approve' "
                             "ORDER BY id DESC LIMIT 3")).all()
-    assert ("carol", "ok") in ev
+    assert ("grace", "ok") in ev and ("carol", "denied") in ev
 
 
 def test_large_purge_needs_management(client, clean):

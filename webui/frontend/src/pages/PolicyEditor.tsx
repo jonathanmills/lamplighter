@@ -104,8 +104,8 @@ export function PolicyEditorList() {
       </div>
       <Banners writeEnabled={list.write_enabled} restart={list.restart_required} fsName={schema.editor.fs_name} />
       {waiting.length > 0 && <p className="note pe-warn">{waiting.length} destructive polic{waiting.length === 1 ? "y waits" : "ies wait"} for
-        a second person's approval: {waiting.map((p, i) => <span key={p.id}>{i ? ", " : ""}<Link to={`/policy-editor/edit/${p.id}`}><code>{p.id}</code></Link></span>)}.
-        {can(me, "policy.approve") ? " Open one to review the change (large deletions need policy.approve_large)." : " Someone with policy.approve must review them (policy.approve_large for large deletions)."}</p>}
+        confirmation: {waiting.map((p, i) => <span key={p.id}>{i ? ", " : ""}<Link to={`/policy-editor/edit/${p.id}`}><code>{p.id}</code></Link></span>)}.
+        {can(me, "policy.approve_large") ? " Open one to review the change and confirm it." : " Management (policy.approve_large) confirms them."}</p>}
 
       <section className="panel" aria-label="Policies">
         <div className="panel-head"><h2>Policies</h2><span className="meta">{list.policies.length} stored · filesystem <code>{schema.editor.fs_name}</code></span></div>
@@ -423,10 +423,9 @@ export function PolicyEditorForm() {
         </div>)}
 
       {ptype.destructive && (
-        <p className="note pe-bad"><b>This policy deletes {ptype.noun}.</b> A saved change is a draft: nothing on disk changes until a second
-          person with <code>policy.approve</code> reviews and approves it (never the person who made it); a large one (no per-run
-          limit, or limits above the site's threshold) needs management's approval (<code>policy.approve_large</code>). Disabling or
-          deleting it takes effect at once.</p>)}
+        <p className="note pe-bad"><b>This policy deletes {ptype.noun} owned by others.</b> A saved change is a draft: nothing on disk
+          changes until management (<code>policy.approve_large</code>) reviews and confirms it, never the person who made it (a site may
+          let an approver confirm small, bounded ones). Disabling or deleting it takes effect at once.</p>)}
       {ptype.changes_schema && (stored
         ? <SchemaPanel p={stored} onChange={() => api.pePolicy(stored.id).then(setStored).catch(() => {})} />
         : <p className="note pe-warn">This type adds columns to Robinhood's database. Once saved, it is written only after an operator
@@ -812,7 +811,7 @@ function SchemaPanel({ p, onChange }: { p: PePolicy; onChange: () => void }) {
 // who must approve, in words (doc/policy-editor.md, "Who approves")
 function approverOf(level?: PeLevel | null): string {
   return level?.level === "management"
-    ? `management (someone with policy.approve_large: ${level.reasons.join(", ")})`
+    ? `management (someone with policy.approve_large${level.reasons.length ? `: ${level.reasons.join(", ")}` : ""})`
     : "another person with policy.approve";
 }
 
@@ -839,8 +838,7 @@ function ApprovalPanel({ p, onApproved }: { p: PePolicy; onApproved: (files: PeF
           ? <> · revision {p.approved_revision} (approved by <code>{p.approved_by}</code>) stays in force until then</>
           : " · nothing is in force until then"}</span></div>
       <div className="panel-body">
-        {large && <p className="pe-small"><b>A large deletion</b> ({p.approval!.reasons.join(", ")}): management approves it
-          (<code>policy.approve_large</code>).</p>}
+        {large && <p className="pe-small">Management confirms it (<code>policy.approve_large</code>): {p.approval!.reasons.join(", ")}.</p>}
         {refused && <p className="error-line">Above the site's ceiling ({p.approval!.reasons.join("; ")}): it must be edited first.</p>}
         <p className="muted pe-small">The change to review, from the revision in force to this draft:</p>
         <pre className="pe-code pe-diff" aria-label="Change to review">{(p.diff ?? "").split("\n").map((l, i) => (

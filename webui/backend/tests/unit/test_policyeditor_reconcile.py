@@ -167,9 +167,10 @@ def env(tmp_path):
     managed.ensure()
     repo = MemoryRepo()
     checker = StubChecker()
-    # these tests are about the two-person rule: any approver may approve
-    ed = Editor(repo, managed, checker, ID, write_enabled=True,
-                approval_rules=approval.Rules(management_for_large=False))
+    ed = Editor(repo, managed, checker, ID, write_enabled=True)
+    # most tests here are about the two-person rule: the approver is management
+    real = ed.approve
+    ed.approve = lambda pid, rev, user, may_approve_large=True: real(pid, rev, user, may_approve_large)
     return ed, repo, managed, checker
 
 
@@ -1122,37 +1123,38 @@ def test_the_sites_own_hsm_policies_keep_the_columns(schema_env):
     assert repo.get("arch") is None
 
 
-# --- who approves: large deletions need management (approval.py) ---------------------
+# --- who approves: management confirms deletions of others' data (approval.py) -------
 
 def bigpurge(pid="big", **params) -> PolicyDoc:
     return PolicyDoc.model_validate({"id": pid, "type": "purge", "params": params, "rules": [
         {"name": "default", "condition": {"items": [{"attr": "last_access", "op": ">", "value": "90d"}]}}]})
 
 
-def test_large_purges_need_management(env):
+def test_management_confirms_every_purge_by_default(env):
     from lamplighter_webui.policyeditor.reconcile import NeedsManagement
     ed, repo, managed, _ = env
-    ed.approval_rules = approval.Rules()                          # the defaults
-    ed.save(bigpurge(), None, "carol")                               # no per-run limit: large
-    with pytest.raises(NeedsManagement, match="no per-run count limit"):
-        ed.approve("big", 1, "bob")
-    assert "big.conf" not in disk(managed)
-    assert ed.approve("big", 1, "grace", may_approve_large=True)["approved"]
-    ed.save(bigpurge("small", max_action_count=1000, max_action_volume="1TB"), None, "carol")
-    assert ed.approve("small", 1, "bob")["approved"]              # bounded: any other approver
+    ed.save(bigpurge("small", max_action_count=10, max_action_volume="1GB"), None, "carol")
+    with pytest.raises(NeedsManagement, match="data owned by others"):
+        ed.approve("small", 1, "bob", may_approve_large=False)          # an approver, not management
+    assert "small.conf" not in disk(managed)
+    assert ed.approve("small", 1, "grace", may_approve_large=True)["approved"]
 
 
-def test_the_site_can_let_any_approver_approve_large(env):
+def test_peer_approval_below_the_thresholds(env):
+    from lamplighter_webui.policyeditor.reconcile import NeedsManagement
     ed, repo, managed, _ = env
-    ed.approval_rules = approval.Rules(management_for_large=False)
-    ed.save(bigpurge(), None, "carol")
-    assert ed.approve("big", 1, "bob")["approved"]
+    ed.approval_rules = approval.Rules(peer_approval=True)
+    ed.save(bigpurge(), None, "carol")                                   # no per-run limit
+    with pytest.raises(NeedsManagement, match="no per-run count limit"):
+        ed.approve("big", 1, "bob", may_approve_large=False)
+    ed.save(bigpurge("small", max_action_count=1000, max_action_volume="1TB"), None, "carol")
+    assert ed.approve("small", 1, "bob", may_approve_large=False)["approved"]
 
 
 def test_the_ceiling_refuses_saving_and_approving(env):
     from lamplighter_webui.policyeditor.reconcile import OverCeiling
     ed, repo, managed, _ = env
-    ed.save(bigpurge(max_action_count=10**6), None, "carol")         # saved under the old rules
+    ed.save(bigpurge(max_action_count=10**6), None, "carol")            # saved under the old rules
     ed.approval_rules = approval.Rules(max_count=500_000)
     with pytest.raises(OverCeiling, match="at most 500,000 files"):
         ed.approve("big", 1, "grace", may_approve_large=True)
@@ -1162,7 +1164,9 @@ def test_the_ceiling_refuses_saving_and_approving(env):
 
 
 def test_classify():
-    r = approval.Rules(large_count=100, large_volume=10 * 1024 ** 4)
+    assert approval.classify(bigpurge(max_action_count=1, max_action_volume="1B"),
+                             approval.Rules()).level == approval.MANAGEMENT          # the default
+    r = approval.Rules(peer_approval=True, peer_max_count=100, peer_max_volume=10 * 1024 ** 4)
     lvl = lambda **p: approval.classify(bigpurge(**p), r)
     assert lvl().level == approval.MANAGEMENT
     assert lvl(max_action_count=100).level == approval.MANAGEMENT           # no volume limit
@@ -1181,5 +1185,6 @@ def test_zero_limits_are_unlimited():
     r = approval.Rules(max_volume=100 * 1024 ** 4)
     lvl = approval.classify(bigpurge(max_action_count=1000, max_action_volume="0B"), r)
     assert lvl.level == approval.REFUSED and lvl.fields == ["params.max_action_volume"]
-    lvl = approval.classify(bigpurge(max_action_count=1000, max_action_volume="0B"), approval.Rules())
+    lvl = approval.classify(bigpurge(max_action_count=1000, max_action_volume="0B"),
+                            approval.Rules(peer_approval=True))
     assert lvl.level == approval.MANAGEMENT and "no per-run volume limit" in lvl.reasons

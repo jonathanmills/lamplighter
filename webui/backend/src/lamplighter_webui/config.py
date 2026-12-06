@@ -252,29 +252,31 @@ class ReportsConfig(BaseModel):
 
 
 class ApprovalConfig(BaseModel):
-    """Who approves a destructive policy (doc/policy-editor.md, "Who approves").
+    """Who confirms a destructive policy (doc/policy-editor.md, "Who approves").
 
-    "Large" is judged by what a policy can do in one run, not by the impact
-    estimate: a policy with no per-run limit, or a limit above these, is
-    large. Large ones need policy.approve_large (role management-approver)
-    while ``management_for_large`` is on; the rest any approver. Above
-    ``max_count``/``max_volume`` (unset: no ceiling) nothing is accepted."""
-    management_for_large: bool = True
-    large_count: int = Field(100_000, ge=0)
-    large_volume: str = "10TB"
+    By default management (policy.approve_large, role management-approver)
+    confirms every one: it deletes data owned by others. With
+    ``peer_approval`` any approver (policy.approve) may confirm one whose
+    per-run limits are set and at most ``peer_max_count``/``peer_max_volume``
+    (null: no threshold). Above ``max_count``/``max_volume`` (unset: no
+    ceiling) nothing is accepted."""
+    peer_approval: bool = False
+    peer_max_count: int | None = Field(100_000, ge=1)
+    peer_max_volume: str | None = "10TB"
     max_count: int | None = Field(None, ge=1)
     max_volume: str | None = None
 
     @model_validator(mode="after")
     def _sizes(self):
         from .policyeditor.schema import size_bytes
-        for name in ("large_volume", "max_volume"):
+        for name in ("peer_max_volume", "max_volume"):
             v = getattr(self, name)
             if v is not None:
                 try:
-                    size_bytes(v)
+                    if size_bytes(v) == 0:
+                        raise ValueError
                 except ValueError:
-                    raise ValueError(f"{name}: a size like 10TB (B, KB, MB, GB, TB, PB)")
+                    raise ValueError(f"{name}: a size above zero, like 10TB (B, KB, MB, GB, TB, PB)")
         return self
 
 

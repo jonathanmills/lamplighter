@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Jonathan Mills
-"""Who approves a destructive policy (doc/policy-editor.md, "Who approves").
+"""Who confirms a destructive policy (doc/policy-editor.md, "Who approves").
 
-"Large" is judged by what a policy can do in one run, which is fixed by
-its parameters, not by the impact estimate (a guess, and a policy keeps
-running): a destructive policy with no per-run limit, or a limit above
-the site's threshold, is large. Large ones need management's approval
-(policy.approve_large) unless the site turns that off; above an optional
-ceiling nothing is accepted at all.
+Users may always delete their own files: POSIX gives them that right, and
+Lamplighter respects it (self-service, done as the user, is a separate
+design). An editor policy runs as root and deletes data owned by others,
+so it needs more gravitas: a data manager identifies what to delete, and
+management (policy.approve_large) confirms it. A site may let an
+ordinary approver (policy.approve) confirm policies whose per-run limits
+are below its thresholds (``peer_approval``); judged by what a policy can
+do in one run, never by the impact estimate. Above an optional ceiling
+nothing is accepted at all.
 """
 
 from __future__ import annotations
@@ -17,28 +20,28 @@ from dataclasses import dataclass, field
 from .schema import PolicyDoc, size_bytes
 
 NONE = "none"              # needs no approval (not destructive, or disabled)
-PEER = "peer"              # any approver (policy.approve)
-MANAGEMENT = "management"  # policy.approve_large too
+PEER = "peer"              # any approver (policy.approve): only with peer_approval, below the thresholds
+MANAGEMENT = "management"  # management confirms (policy.approve_large): the default
 REFUSED = "refused"        # above the site's ceiling: cannot be saved enabled, nor approved
 
 
 @dataclass(frozen=True)
 class Rules:
-    management_for_large: bool = True
-    large_count: int = 100_000
-    large_volume: int = 10 * 1024 ** 4
+    peer_approval: bool = False
+    peer_max_count: int | None = 100_000
+    peer_max_volume: int | None = 10 * 1024 ** 4
     max_count: int | None = None
     max_volume: int | None = None
 
     @classmethod
     def from_config(cls, cfg) -> "Rules":
-        return cls(management_for_large=cfg.management_for_large, large_count=cfg.large_count,
-                   large_volume=size_bytes(cfg.large_volume), max_count=cfg.max_count,
-                   max_volume=size_bytes(cfg.max_volume) if cfg.max_volume else None)
+        return cls(peer_approval=cfg.peer_approval, peer_max_count=cfg.peer_max_count,
+                   peer_max_volume=size_bytes(cfg.peer_max_volume) if cfg.peer_max_volume else None,
+                   max_count=cfg.max_count, max_volume=size_bytes(cfg.max_volume) if cfg.max_volume else None)
 
     def describe(self) -> dict:
-        return {"management_for_large": self.management_for_large, "large_count": self.large_count,
-                "large_volume": self.large_volume, "max_count": self.max_count, "max_volume": self.max_volume}
+        return {"peer_approval": self.peer_approval, "peer_max_count": self.peer_max_count,
+                "peer_max_volume": self.peer_max_volume, "max_count": self.max_count, "max_volume": self.max_volume}
 
 
 @dataclass(frozen=True)
@@ -79,16 +82,16 @@ def classify(doc: PolicyDoc, rules: Rules) -> Level:
         fields.append("params.max_action_volume")
     if over:
         return Level(REFUSED, over, fields)
+    if not rules.peer_approval:
+        return Level(MANAGEMENT, ["it deletes data owned by others"])
     large: list[str] = []
     if count is None:
         large.append("no per-run count limit")
-    elif count > rules.large_count:
-        large.append(f"more than {rules.large_count:,} {t.noun} per run")
+    elif rules.peer_max_count is not None and count > rules.peer_max_count:
+        large.append(f"more than {rules.peer_max_count:,} {t.noun} per run")
     if t.volume_limit:
         if volume is None:
             large.append("no per-run volume limit")
-        elif volume > rules.large_volume:
-            large.append(f"more than {_size(rules.large_volume)} per run")
-    if large and rules.management_for_large:
-        return Level(MANAGEMENT, large)
-    return Level(PEER, large)
+        elif rules.peer_max_volume is not None and volume > rules.peer_max_volume:
+            large.append(f"more than {_size(rules.peer_max_volume)} per run")
+    return Level(MANAGEMENT, large) if large else Level(PEER)

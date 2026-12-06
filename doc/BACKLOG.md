@@ -99,9 +99,9 @@ all merged):
 **Changed from the first design (2026-12-02):** the web UI writes the
 files itself (no root helper on the daemon host), permissions are
 `policy.*` with roles `policy-editor`, `approver` and
-`management-approver`, plus a read-only `manager` role (2026-12-06: large
-deletions need management's approval by default; admins do not approve),
-and the preview shows
+`management-approver`, plus a read-only `manager` role (2026-12-06: data
+managers identify what to delete, management confirms; admins do not
+approve), and the preview shows
 counts from the collector's histogram instead of example files.
 
 **Still open:**
@@ -381,3 +381,13 @@ the Checkmk MKP).
   publish dnf/apt repositories or only release attachments.
 
 **Fit:** packaging only; no change to behavior, names or paths.
+
+## 12. Self-service deletion: users delete their own files
+
+Decided 2026-12-06 (the user's principle, firm): users may always delete
+their own files, as POSIX lets them, with no approval. Done **as the user**
+(a helper takes the user's uid and groups before each unlink, so the kernel
+decides exactly as for `rm`), never as root: owning a file is not the POSIX
+right to delete it (that is write permission on its directory, and the
+sticky bit). Design questions are in `doc/policy-editor.md`, "Self-service
+deletion". Not before 1.0.
