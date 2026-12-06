@@ -214,13 +214,17 @@ export interface PeCheck { ok: boolean; available: boolean; errors: PeCheckError
 export interface PePreview { valid: boolean; errors: PeFieldError[]; text: string | null; summary: string | null; check: PeCheck | null }
 export interface PeAction { kind: string; target: string; reason: string; done: boolean; error: string | null; moved_to: string | null }
 export interface PeFiles { written: boolean; reason: string | null; actions?: PeAction[]; restart_required?: boolean }
-export interface PeSaved extends PePreview { saved: boolean; revision?: number; files?: PeFiles }
-export interface PeListItem { id: string; type: string; description: string; enabled: boolean; revision: number;
-  modified_at: number; modified_by: string; destructive: boolean | null; summary: string | null; problems: string[] }
+export interface PeSaved extends PePreview { saved: boolean; revision?: number; files?: PeFiles; pending_approval?: boolean;
+  approved_revision?: number | null }
+export interface PeApproval { destructive: boolean; pending_approval: boolean; author: string;
+  approved_revision: number | null; approved_by: string | null; approved_at: number | null }
+export interface PeListItem extends PeApproval { id: string; type: string; description: string; enabled: boolean; revision: number;
+  modified_at: number; modified_by: string; summary: string | null; problems: string[] }
 export interface PeReport { mode: "report" | "apply"; at: number; status: string; message: string; actions: PeAction[];
   invalid: Record<string, string[]>; identity_mismatch: { id: string; fs_name: string; db_name: string }[];
   adoptable: string[]; restart_required: boolean; pruned: string[] }
-export interface PePolicy { id: string; revision: number; doc: PeDoc; modified_at: number; modified_by: string;
+export interface PePolicy extends PeApproval { id: string; revision: number; doc: PeDoc; modified_at: number; modified_by: string; diff?: string;
+  draft_authors?: string[] | null;
   errors: PeFieldError[]; text: string | null; summary: string | null;
   history: { revision: number; action: string; at: number; by: string }[] }
 
@@ -298,6 +302,8 @@ export const api = {
   peImpact: (doc: PeDoc) => send<PeImpact>("POST", "/policy-editor/impact", { doc }),
   peStoredImpact: (id: string) => get<PeImpact>(`/policy-editor/policies/${encodeURIComponent(id)}/impact`),
   peSample: (doc: PeDoc) => send<PeSample>("POST", "/policy-editor/impact/sample", { doc }),
+  peApprove: (id: string, revision: number) =>
+    send<{ approved: boolean; revision: number; files: PeFiles }>("POST", `/policy-editor/policies/${encodeURIComponent(id)}/approve`, { revision }),
   peReport: () => get<{ report: PeReport | null }>("/policy-editor/reconcile"),
   peReconcile: (apply: boolean, adopt = false) => send<{ report: PeReport }>("POST", "/policy-editor/reconcile", { apply, adopt }),
   peConfirmIdentity: (fs_name: string, db_name: string) =>

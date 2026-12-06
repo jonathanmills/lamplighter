@@ -165,7 +165,7 @@ The model follows Checkmk's: **permissions** are grouped into **roles**, and rol
   - `triage.view`
   - `collector.status.view`
   - `admin.ldap`, `admin.acl`, `admin.audit.view`
-  - `policy.view`, `policy.edit`, `policy.reconcile` (the Policy Editor, `doc/policy-editor.md`)
+  - `policy.view`, `policy.edit`, `policy.reconcile`, `policy.approve` (the Policy Editor, `doc/policy-editor.md`)
 - **Built-in roles**, editable and cloneable, plus custom roles:
 
   | Role | Typical permissions |
@@ -173,7 +173,8 @@ The model follows Checkmk's: **permissions** are grouped into **roles**, and rol
   | `viewer` | Dashboards and aggregates; no file paths outside their own data |
   | `user` (self-service) | Their **own** usage, cold data and files only |
   | `data-manager` | Cold-data explorer, owner details, exports of candidate lists; can see editor-managed policies |
-  | `policy-editor` | Create, change and delete editor-managed policies (non-destructive types) |
+  | `policy-editor` | Create, change and delete editor-managed policies (destructive ones as drafts) |
+  | `policy-approver` | Approve destructive policies (purge) drafted by someone else |
   | `admin` | Everything, including triage, collector status, LDAP settings and ACL management |
 
 - **Data scope** is the second axis, separate from permissions. A role can be restricted to the user's own files (by `uidNumber`), to the user's Unix groups (`gidNumber`), or to specific path prefixes or projects. So a group's PI can see only their project's data.

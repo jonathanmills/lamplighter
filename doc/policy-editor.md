@@ -318,8 +318,31 @@ Lamplighter authenticates via Keycloak (OIDC) and uses LDAP group membership
 for ACLs. The editor must use the same model:
 - Group membership decides who can view policies, who can create/edit them,
   and who can approve destructive types (purge, rmdir).
-- Consider a two-person rule for destructive policies: one admin drafts,
-  another approves before the file is written.
+- **Two-person rule (built, branch `policyeditor/2-purge`).** A destructive
+  policy (purge) is written to disk only as a second person approved it:
+  - Saving one stores a draft (a new revision); the files keep the last
+    approved revision, or nothing for a policy never approved.
+  - Someone with `policy.approve` (role `policy-approver`) approves exactly
+    the newest revision, after reviewing the diff from the revision in force
+    (the encoded document line is left out) and the impact preview. The core's
+    parser must still accept it.
+  - Nobody approves a change they wrote any part of, admins included: every
+    author of a revision since the last approval (even one cleared since by a
+    disable), or since creation, is refused (403, audited). Revisions made
+    while the policy was disabled or of another type count: their content is
+    in the draft. The whole history is read; if it shows neither an approval
+    nor the creation, nobody can approve.
+  - Disabling or deleting a destructive policy, or changing it to another
+    type, takes effect at once: each removes a deletion. It also clears the
+    approval, so re-enabling it (or making it destructive again) is a new
+    draft that a second person reviews whole, against nothing in force: an
+    old approved revision never comes back on its own.
+  - If the checker cannot run during an approval, the answer is "try again"
+    (503), never "rejected".
+  - An editor-written file adopted into the table counts as approved: it was
+    on disk, so it was approved when it was written.
+  - Approvals are in `policy_history` (`approve`) and the audit log
+    (`policy.approve`, with denials).
 - Audit log for every create/update/delete: who, when, and before/after config.
 
 ## Security rules
@@ -434,13 +457,22 @@ confirms them on a real node with the deployed build.
   "restart required", and the operator restarts `lamplighter@<fs>`. The web UI
   runs unprivileged and does not restart the daemon itself. (A narrow sudo or
   polkit rule could come later.)
-- **v1 scope:** one policy type, `report` (action `common.log`, status manager
-  `none`: it changes nothing, and adds no column to Robinhood's database). Its
-  attributes are those of the core's criteria table (Lustre-only ones are
-  offered when `policy_editor.lustre` is true), and its triggers are
-  `periodic`, `scheduled` and `global_usage`. Purge, archive and the other
-  types come on their own branches, and need the approver role (two-person
-  rule) before they are written.
+- **Types so far:** `report` (action `common.log`, changes nothing) and
+  `purge` (Robinhood's `cleanup` template: `common.unlink`, scope
+  `type != directory`; destructive, so it needs the two-person rule, and each
+  of its rules needs at least one condition). Both use status manager `none`,
+  so neither adds a column to Robinhood's database. Attributes are those of
+  the core's criteria table (Lustre-only ones are offered when
+  `policy_editor.lustre` is true); triggers are `periodic`, `scheduled` and
+  `global_usage`. Archive, rmdir and the other types come on their own
+  branches.
+- **Purge, end to end in the dev environment (2026-12-05):** dave drafted a
+  purge of genomics files unread for 3 years and under 1 GB; the impact
+  preview said exactly 2,688 files, 784 GB (the sample about 2,730); dave's own
+  approval was refused; carol approved; the real daemon then ran it
+  (`--run=<policy>(all) --once`) and deleted 2,688 files and 730.37 GiB (the
+  same bytes), 0 errors, and no remaining file matched the rule. Phase D of
+  Part 2 repeats this on a real node, in a sandbox.
 
 ---
 

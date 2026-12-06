@@ -319,6 +319,15 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
         destructive=False, action="common.log", scope="type == file", status_manager="none",
         sort_attrs=("last_access", "last_mod", "size", "creation", "none"),
         attributes=_COMMON_ATTRS, triggers=TRIGGER_KINDS),
+    # Robinhood's "cleanup" template (doc/templates/includes/tmpfs.inc).
+    PolicyType(
+        key="purge", title="Purge",
+        description="Delete the files that match (common.unlink). Changes take effect only after a second "
+                    "person approves them.",
+        destructive=True, action="common.unlink", scope="type != directory", status_manager="none",
+        sort_attrs=("last_access", "last_mod", "size", "creation", "none"),
+        attributes=_COMMON_ATTRS, triggers=TRIGGER_KINDS,
+        scope_types=("file", "symlink", "char", "block", "fifo", "socket")),
 )}
 
 
@@ -364,6 +373,12 @@ class PolicyDoc(BaseModel):
                 raise ValueError(f"trigger {tr.kind} is not offered for {t.title}")
         if self.params.lru_sort_attr is not None and self.params.lru_sort_attr not in t.sort_attrs:
             raise ValueError(f"lru_sort_attr: one of {', '.join(t.sort_attrs)}")
+        if t.destructive:
+            # A rule with no condition would act on every entry it targets.
+            for r in self.rules:
+                if not r.condition.items:
+                    raise ValueError(f"rule {r.name}: a {t.title.lower()} rule needs at least one condition "
+                                     "(it would otherwise act on every file it targets)")
         return self
 
     @property

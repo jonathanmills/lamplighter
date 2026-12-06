@@ -15,6 +15,7 @@ patterns, are refused with the field they belong to.
 
 from __future__ import annotations
 
+import difflib
 import logging
 import threading
 from typing import Any
@@ -30,8 +31,8 @@ from .config import Settings
 from .policyeditor.checker import CoreSyntaxChecker
 from .policyeditor.impact import estimate, load_cells, sample
 from .policyeditor.managed import ManagedDir
-from .policyeditor.reconcile import Editor, Identity, parse_doc, schema_errors
-from .policyeditor.render import render, summary
+from .policyeditor.reconcile import Editor, Identity, SelfApproval, parse_doc, schema_errors
+from .policyeditor.render import DOC_PREFIX, render, summary
 from .policyeditor.schema import ID_RE, catalog
 from .policyeditor.state import Conflict, SqlPolicyRepo
 from .store import policy_counts
@@ -116,21 +117,29 @@ def schema(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) 
                        "index_include": f'%include "{pe.managed_dir.rstrip("/")}/index.conf"'}}
 
 
+def _approval(row, latest) -> dict:
+    """Two-person state of a policy, for the list and the page."""
+    destructive = bool(latest and latest.policy_type.destructive)
+    pending = bool(destructive and latest.enabled and row.approved_revision != row.revision)
+    return {"destructive": destructive, "pending_approval": pending, "author": row.modified_by,
+            "approved_revision": row.approved_revision, "approved_by": row.approved_by,
+            "approved_at": row.approved_at}
+
+
 @router.get("/policies")
 def list_policies(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
     ed = _editor(request)
-    docs, bad = ed.stored_docs()
-    by_id = {d.id: d for d in docs}
     rep = ed.last_report
-    invalid = {**(rep.invalid if rep else {}), **bad}
     out = []
-    for row in ed.repo.all():
-        d = by_id.get(row.id)
+    for row in ed.repo.all():                       # one read, one parse per policy
+        d, errors = _tier1(row.doc)
+        problems = list((rep.invalid if rep else {}).get(row.id, []))
+        if d is None:
+            problems = [f"{e['field']}: {e['message']}" for e in errors]
         out.append({"id": row.id, "type": row.doc.get("type"), "description": row.doc.get("description", ""),
                     "enabled": row.enabled, "revision": row.revision, "modified_at": row.modified_at,
-                    "modified_by": row.modified_by,
-                    "destructive": d.policy_type.destructive if d else None,
-                    "summary": summary(d) if d else None, "problems": invalid.get(row.id, [])})
+                    "modified_by": row.modified_by, **_approval(row, d),
+                    "summary": summary(d) if d else None, "problems": problems})
     return {"policies": out, "write_enabled": ed.write_enabled,
             "restart_required": bool(rep and rep.restart_required)}
 
@@ -143,11 +152,60 @@ def get_policy(request: Request, policy_id: str = PolicyIdPath,
     if row is None:
         raise HTTPException(404, f"No policy {policy_id}.")
     doc, errors = _tier1(row.doc)
-    return {"id": row.id, "revision": row.revision, "doc": row.doc, "modified_at": row.modified_at,
-            "modified_by": row.modified_by, "errors": errors,
-            "text": render(doc).text if doc else None, "summary": summary(doc) if doc else None,
-            "history": [{k: v for k, v in h.items() if k not in ("text_before", "text_after")}
-                        for h in ed.repo.history(policy_id, limit=20)]}
+    text = render(doc).text if doc else None
+    out = {"id": row.id, "revision": row.revision, "doc": row.doc, "modified_at": row.modified_at,
+           "modified_by": row.modified_by, "errors": errors, **_approval(row, doc),
+           "text": text, "summary": summary(doc) if doc else None,
+           "history": [{k: v for k, v in h.items() if k not in ("text_before", "text_after")}
+                       for h in ed.repo.history(policy_id, limit=20)]}
+    if out["pending_approval"]:
+        # who may not approve it (the page hides Approve for them)
+        try:
+            out["draft_authors"] = sorted(ed.draft_authors(row))
+        except Conflict:
+            out["draft_authors"] = None             # unknown: nobody can approve it
+        # what the approver reviews: the change from the revision in force
+        before = ""
+        if row.approved_doc is not None:
+            approved, _ = _tier1(row.approved_doc)
+            before = render(approved).text if approved else ""
+        # the encoded document line is left out: it is derived, and unreadable
+        lines = lambda t: [ln for ln in t.splitlines(keepends=True) if not ln.startswith(DOC_PREFIX)]
+        out["diff"] = "".join(difflib.unified_diff(
+            lines(before), lines(text or ""),
+            fromfile=f"approved (revision {row.approved_revision})" if row.approved_revision else "nothing approved yet",
+            tofile=f"revision {row.revision} by {row.modified_by}"))
+    return out
+
+
+@router.post("/policies/{policy_id}/approve")
+def approve_policy(request: Request, policy_id: str = PolicyIdPath, body: dict = Body(...),
+                   p: Principal = Depends(require(Perm.POLICY_APPROVE))) -> Any:
+    """The second person: approves exactly the revision they reviewed."""
+    ed = _editor(request)
+    rev = body.get("revision")
+    if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
+        return _invalid([{"field": "revision", "message": "the revision you reviewed is required"}])
+    try:
+        result = ed.approve(policy_id, rev, p.user.uid)
+    except SelfApproval as e:
+        audit("policy.approve", user=p.user.uid, outcome="denied", client=_client(request), policy=policy_id,
+              revision=rev, reason="own change")
+        raise HTTPException(403, str(e).capitalize() + ".")
+    except Conflict as e:
+        audit("policy.approve", user=p.user.uid, outcome="conflict", client=_client(request), policy=policy_id)
+        raise HTTPException(409, str(e))
+    if not result["approved"]:
+        if not result["check"]["available"]:
+            # a timeout or a busy checker: nothing is wrong with the policy
+            return JSONResponse({"detail": "The syntax checker could not run just now; try again.", **result},
+                                status_code=503, headers={"Retry-After": "5"})
+        audit("policy.approve", user=p.user.uid, outcome="rejected", client=_client(request), policy=policy_id,
+              revision=rev)
+        return JSONResponse({"detail": "The core's parser rejects this revision now.", **result}, status_code=422)
+    audit("policy.approve", user=p.user.uid, client=_client(request), policy=policy_id, revision=rev,
+          written=result["files"].get("written"))
+    return result
 
 
 # Previews run the checker (seconds, possibly) in the shared worker threads:
@@ -194,7 +252,8 @@ def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_i
               errors=[e["message"] for e in result["check"]["errors"]][:5])
         return JSONResponse({"detail": "The core's parser rejected the policy.", **result}, status_code=422)
     audit(event, user=p.user.uid, client=_client(request), policy=doc.id, type=doc.type,
-          revision=result["revision"], written=result["files"].get("written"))
+          revision=result["revision"], written=result["files"].get("written"),
+          pending_approval=result.get("pending_approval", False))
     return result
 
 

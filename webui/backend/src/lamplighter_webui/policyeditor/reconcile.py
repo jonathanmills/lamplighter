@@ -76,6 +76,7 @@ class Report:
     adoptable: list[str] = field(default_factory=list)
     restart_required: bool = False
     pruned: list[str] = field(default_factory=list)    # history copies past retention (pruned, or would be)
+    pending: dict[str, int | None] = field(default_factory=dict)   # awaiting approval -> approved revision in force
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -165,25 +166,44 @@ class Editor:
         result = self.checker.validate(self.files_for(good))
         return good, bad, result
 
-    def stored_docs(self) -> tuple[list[PolicyDoc], dict[str, list[str]]]:
-        """Stored documents that pass the schema, and the reasons for the others."""
-        docs, bad = [], {}
+    def stored_docs(self) -> tuple[list[PolicyDoc], dict[str, list[str]], dict[str, int | None]]:
+        """The revision of each stored policy that belongs on disk, the
+        reasons for those that fail the schema, and the policies waiting for
+        approval (id -> the approved revision still in force, or None).
+
+        Two-person rule: an enabled destructive policy (purge) is written only
+        as a second person approved it. While a newer draft waits, the last
+        approved revision stays on disk; a policy never approved is not
+        written. Disabling or deleting one needs no approval: both are safe.
+        """
+        docs, bad, pending = [], {}, {}
         for row in self.repo.all():
             try:
-                d = parse_doc(row.doc)
+                latest = parse_doc(row.doc)
             except ValidationError as e:
                 bad[row.id] = [f"{x['field']}: {x['message']}" for x in schema_errors(e)]
                 continue
-            if d.id != row.id:
-                bad[row.id] = [f"document id {d.id!r} does not match the row"]
+            if latest.id != row.id:
+                bad[row.id] = [f"document id {latest.id!r} does not match the row"]
                 continue
-            docs.append(d)
-        return docs, bad
+            if _needs_approval(latest) and row.approved_revision != row.revision:
+                pending[row.id] = row.approved_revision
+                if row.approved_doc is None:
+                    continue
+                try:
+                    approved = parse_doc(row.approved_doc)
+                except ValidationError as e:
+                    bad[row.id] = [f"approved revision: {x['field']}: {x['message']}" for x in schema_errors(e)]
+                    continue
+                docs.append(approved)
+            else:
+                docs.append(latest)
+        return docs, bad, pending
 
     def preview(self, doc: PolicyDoc) -> dict:
         """Render, summarize and Tier-2 check a candidate (no writes)."""
         r = render(doc)
-        stored, _ = self.stored_docs()
+        stored, _, _ = self.stored_docs()
         others = [d for d in stored if d.id != doc.id]
         # a disabled policy is not on disk: check its text anyway
         candidate = doc if doc.enabled else doc.model_copy(update={"enabled": True})
@@ -229,11 +249,49 @@ class Editor:
                 row = self.repo.create(doc.id, payload, self.identity.fs_name, self.identity.db_name,
                                        user, preview["text"] if doc.enabled else None)
             else:
+                # Disabling a destructive policy, or making it another type,
+                # takes it out of force at once (safe), and clears its
+                # approval in the same transaction: re-enabling it, or making
+                # it destructive again, is a new draft that a second person
+                # reviews whole. An old approved revision never comes back.
                 row = self.repo.update(doc.id, revision, payload, user, text_before,
-                                       preview["text"] if doc.enabled else None)
+                                       preview["text"] if doc.enabled else None,
+                                       clear_approval=not _needs_approval(doc) and old.approved_revision is not None)
             self._forget_problems(doc.id)
             files = self._sync_files(changed={doc.id})
-            return {"saved": True, "revision": row.revision, **preview, "files": files}
+            return {"saved": True, "revision": row.revision, **preview, "files": files,
+                    "pending_approval": _needs_approval(doc), "approved_revision": row.approved_revision}
+
+    def approve(self, policy_id: str, revision: int, user: str) -> dict:
+        """A second person approves exactly ``revision`` of a destructive policy.
+
+        Refused for the person who made that revision (admins included), for
+        a revision that is not the newest, and unless the core's parser still
+        accepts it. Then the files are brought in line.
+        """
+        with self._change_lock():
+            row = self.repo.get(policy_id)
+            if row is None or row.revision != revision:
+                raise Conflict(f"policy {policy_id} changed since you read it; reload and review it again")
+            try:
+                doc = parse_doc(row.doc)
+            except ValidationError as e:
+                raise Conflict("this revision no longer matches the schema (" + "; ".join(
+                    f"{x['field']}: {x['message']}" for x in schema_errors(e)) + "): it must be edited first")
+            if not _needs_approval(doc):
+                raise Conflict(f"this revision needs no approval ({'disabled' if not doc.enabled else doc.policy_type.title})")
+            if row.approved_revision == revision:
+                raise Conflict(f"revision {revision} is already approved")
+            authors = self.draft_authors(row)
+            if user in authors:
+                raise SelfApproval(f"you wrote part of the change being approved (revisions by "
+                                   f"{', '.join(sorted(authors))}): another person must approve it")
+            preview = self.preview(doc)
+            if not preview["check"]["ok"]:
+                return {"approved": False, **preview}
+            self.repo.approve(policy_id, revision, user, preview["text"] if doc.enabled else None)
+            self._forget_problems(policy_id)
+            return {"approved": True, "revision": revision, "files": self._sync_files(changed={policy_id})}
 
     def delete(self, policy_id: str, revision: int, user: str) -> dict:
         with self._change_lock():
@@ -280,6 +338,24 @@ class Editor:
         self.managed.write(INDEX_NAME, render_index([]))
         log.info("policy editor: created an empty %s", self.managed.root / INDEX_NAME)
         return True
+
+    def draft_authors(self, row) -> set[str]:
+        """Everyone who wrote any revision since the content was last
+        reviewed: back to the newest approval (even one cleared since, e.g.
+        by a disable), or to the creation. Revisions made while the policy
+        was disabled or of another type count too: their content is in the
+        draft. None of these people may approve it.
+
+        The whole history is read; if it does not reach an approval or the
+        creation, the authors are unknown and approval is refused."""
+        authors = {row.modified_by}
+        for rev, action, by, doc in self.repo.revisions(row.id):
+            if action == "approve":
+                return authors              # reviewed up to here by a second person
+            authors.add(by)
+            if action in ("create", "adopt"):
+                return authors
+        raise Conflict("the history of this policy does not show who wrote the change: it cannot be approved")
 
     def _sync_files(self, changed: set[str] = frozenset(), deleted: set[str] = frozenset()) -> dict:
         """After a row change: bring that file and the index in line (if allowed)."""
@@ -343,7 +419,7 @@ class Editor:
                 return rep
 
             files, other = self.managed.listing()
-            docs, rep.invalid = self.stored_docs()
+            docs, rep.invalid, rep.pending = self.stored_docs()
             row_ids = {r.id for r in rows}
 
             # adoption candidates: unedited editor files with no row
@@ -421,6 +497,8 @@ class Editor:
                     removals.append(Action("remove", name, "deleted"))
                 elif pid in rep.invalid and pid in row_ids:
                     removals.append(Action("remove", name, "invalid"))
+                elif pid in rep.pending:
+                    removals.append(Action("remove", name, "awaiting-approval"))
                 elif pid in row_ids:
                     removals.append(Action("remove", name, "not-wanted"))
                 else:
@@ -513,6 +591,15 @@ class Editor:
                     f": {a.error}" if a.error else "")
         for pid, why in rep.invalid.items():
             log.warning("policy %s fails validation and is not written: %s", pid, "; ".join(why))
+
+
+def _needs_approval(doc: PolicyDoc) -> bool:
+    """An enabled destructive policy: in force only as a second person approved it."""
+    return doc.policy_type.destructive and doc.enabled
+
+
+class SelfApproval(Exception):
+    """The two-person rule: nobody approves their own change."""
 
 
 class _held:

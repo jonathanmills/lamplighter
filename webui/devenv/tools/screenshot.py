@@ -73,6 +73,9 @@ SHOTS = [
     ("dave", "/policy-editor/edit/stale_genomics", "dark", 400, "policy-editor-form-phone"),
     ("dave", "/policy-editor/new/report", "blue", 1440, "policy-editor-bad-blue-raw"),
     ("carol", "/policy-editor/edit/stale_genomics", "light", 1440, "policy-editor-readonly-light"),
+    ("dave", "/policy-editor/new", "light", 1440, "policy-editor-catalog-light"),
+    ("carol", "/policy-editor/edit/purge_old_genomics", "dark", 1440, "policy-editor-approve-dark"),
+    ("dave", "/policy-editor/edit/purge_old_genomics", "light", 1440, "policy-editor-own-draft-light"),
     ("alice", "/", "dark", 1440, "alice-viewer"),
     ("alice", "/admin/access", "dark", 1440, "alice-forbidden"),
 ]
