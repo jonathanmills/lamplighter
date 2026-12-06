@@ -143,7 +143,7 @@ Robinhood's web GUI is written in PHP. PHP is not forbidden anywhere, but at man
 
 A tool that shows who owns every file on a shared filesystem needs proper access control, from the start:
 
-- **Single sign-on with OpenID Connect**, against Keycloak, or an optional direct LDAP bind.
+- **Single sign-on with OpenID Connect**, against Keycloak, or an optional direct LDAP bind. A step-by-step guide to setting up Keycloak is in [doc/tutorial-keycloak-oidc.md](doc/tutorial-keycloak-oidc.md).
 - **Identity and groups come from your directory:** LDAP over TLS only, with configurable base DNs and filters, and both RFC 2307 and RFC 2307bis.
 - **Permissions are granted to roles, and roles to LDAP groups.** They are enforced in the API, not just hidden in the interface, and every sign-in and sensitive view is audited. See [who can do what](#who-can-do-what-and-who-can-delete-data) below.
 

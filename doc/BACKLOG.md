@@ -48,9 +48,6 @@ release.
   site's choice).
 
 **Loose ends:**
-- `doc/tutorial-keycloak-oidc.md` (the maintainer's, 2026-12-04) is only
-  on `rust/5-scan`, not on `master` or in 1.2.0: bring it to `master` if
-  it should ship before the Rust stage merges.
 - Not tested yet: the Policy Editor on a real filesystem, archive on
   Lustre HSM, the Checkmk plug-in on a live site, production scale
   (item 6), x86-64 rebuilds of the 1.2.0 source RPMs (built on ARM).
