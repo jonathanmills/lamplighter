@@ -203,3 +203,11 @@ def test_rmdir_type():
     for attr, value in (("size", "1GB"), ("type", "file")):   # meaningless for empty directories
         bad({"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
             "items": [{"attr": attr, "op": "==", "value": value}]}}]}, "not offered")
+
+
+def test_rmdir_has_no_volume_limit_and_speaks_of_directories():
+    base = {"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "30d"}]}}]}
+    bad({**base, "params": {"max_action_volume": "1GB"}}, "not offered for Remove empty directories")
+    bad({**base, "rules": [{"name": "default"}]}, "all the directories it targets")
+    PolicyDoc.model_validate({**base, "params": {"max_action_count": 100}})

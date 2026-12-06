@@ -48,7 +48,7 @@ BUILTIN_ROLES: dict[str, frozenset[Perm]] = {
     # Writes editor-managed policies; destructive types (purge) also need an
     # approver, who is never the person who drafted the change.
     "policy-editor": frozenset({P.DASHBOARD_VIEW, P.POLICY_VIEW, P.POLICY_EDIT}),
-    # Approves destructive policies (purge...) drafted by someone else.
+    # Approves destructive policies (purge, rmdir) drafted by someone else.
     "policy-approver": frozenset({P.DASHBOARD_VIEW, P.POLICY_VIEW, P.POLICY_APPROVE}),
     "admin": frozenset(Perm),
 }

@@ -22,6 +22,7 @@ almost nothing.
 
 from __future__ import annotations
 
+import logging
 import math
 import random
 import re
@@ -31,9 +32,11 @@ from fnmatch import fnmatchcase
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import OperationalError
 
 from .schema import ATTRIBUTES, Condition, Group, Kind, PolicyDoc, duration_seconds, size_bytes
 
+log = logging.getLogger("lamplighter_webui.policyeditor.impact")
 KB, MB, GB, TB = 1 << 10, 1 << 20, 1 << 30, 1 << 40
 DAY = 86400
 SIZE_EDGES = [0, KB, 4 * KB, 32 * KB, 64 * KB, MB, 16 * MB, 100 * MB, 128 * MB, 512 * MB,
@@ -41,6 +44,7 @@ SIZE_EDGES = [0, KB, 4 * KB, 32 * KB, 64 * KB, MB, 16 * MB, 100 * MB, 128 * MB, 
 AGE_EDGES = [0, DAY, 7 * DAY, 14 * DAY, 30 * DAY, 60 * DAY, 90 * DAY, 182 * DAY,
              365 * DAY, 2 * 365 * DAY, 3 * 365 * DAY, 5 * 365 * DAY]
 NO_VALUE = 255          # band of a NULL attribute (the core cannot match it)
+DIRCOUNT_SECONDS = 10.0  # at most this long counting sampled directories' entries
 NARROW = 255            # fileclass lists are grouped on their first 255 bytes
 
 # The core's entry type names in config vs. in ENTRIES.type
@@ -198,8 +202,9 @@ class Estimate:
     high_entries: int = 0
     low_bytes: int = 0
     high_bytes: int = 0
-    scope_entries: int = 0      # entries in the policy's scope (all its types)
+    scope_entries: int = 0      # entries of the policy's types that may be in its scope
     scope_bytes: int = 0
+    scope_exact: bool = True    # False: part of the scope (e.g. dircount == 0) is unknown here
     rules: dict[str, list[int]] = field(default_factory=dict)   # name -> [low_n, high_n, low_b, high_b]
     unevaluated: list[str] = field(default_factory=list)
     truncated_lists: int = 0    # entries whose fileclass list was too long to read
@@ -211,7 +216,8 @@ class Estimate:
     def as_dict(self) -> dict:
         return {"low": {"entries": self.low_entries, "bytes": self.low_bytes},
                 "high": {"entries": self.high_entries, "bytes": self.high_bytes},
-                "exact": self.exact, "scope": {"entries": self.scope_entries, "bytes": self.scope_bytes},
+                "exact": self.exact, "scope": {"entries": self.scope_entries, "bytes": self.scope_bytes,
+                                               "exact": self.scope_exact},
                 "rules": [{"rule": k, "low": {"entries": v[0], "bytes": v[2]},
                            "high": {"entries": v[1], "bytes": v[3]}} for k, v in self.rules.items()],
                 "unevaluated": self.unevaluated, "truncated_lists": self.truncated_lists}
@@ -229,6 +235,8 @@ def estimate(doc: PolicyDoc, cells: list[Cell]) -> Estimate:
         in_scope = k_and(hist_atom(c, cell, unevaluated) for c in scope)
         if in_scope is False:
             continue
+        if in_scope is None:
+            est.scope_exact = False
         est.scope_entries += cell.entries
         est.scope_bytes += cell.bytes
         rule = rule_for(doc, None if cell.cut else classes_of(cell.fileclass))
@@ -418,20 +426,42 @@ def needs_dircount(doc: PolicyDoc) -> bool:
             or any(c.attr == "dircount" for r in doc.rules for c in _conditions(r.condition)))
 
 
-def _dircounts(c: Connection, dir_ids: list) -> dict | None:
-    """Entries per directory (NAMES rows by parent, indexed), for the sampled
-    directories only. None if a batch runs past its statement cap (a huge
-    directory): dircount is then left unevaluated."""
-    q = text("SELECT parent_id, COUNT(*) FROM NAMES WHERE parent_id IN :ids GROUP BY parent_id").bindparams(
-        bindparam("ids", expanding=True))
+def _dircounts(c: Connection, dir_ids: list, cap: int, deadline: float) -> dict:
+    """Entries per sampled directory, counted up to ``cap`` at most: one
+    indexed range read of NAMES (parent_id) with a LIMIT per directory, so a
+    directory with millions of children costs no more than a small one.
+    cap 1 answers "empty?"; otherwise cap is one more than the largest number
+    a rule compares dircount with, which keeps every comparison exact.
+    Directories not done by ``deadline``, or whose statement hits its time
+    cap, are left out (unevaluated); the others keep their result.
+    """
     out: dict = {}
-    try:
-        for k in range(0, len(dir_ids), 200):
-            for pid, n in c.execute(q, {"ids": dir_ids[k:k + 200]}).all():
-                out[pid] = int(n)
-    except Exception:                       # noqa: BLE001 - e.g. max_statement_time
-        return None
+    q = text(f"SELECT COUNT(*) FROM (SELECT 1 FROM NAMES WHERE parent_id = :p LIMIT {int(cap)}) t")
+    for d in dir_ids:
+        if time.monotonic() > deadline:
+            log.warning("impact sample: %d directories left uncounted (time budget)", len(dir_ids) - len(out))
+            break
+        try:
+            out[d] = int(c.execute(q, {"p": d}).scalar())
+        except OperationalError as e:
+            if not _statement_timeout(e):
+                raise
+            log.warning("impact sample: counting a directory's entries timed out")
     return out
+
+
+def _statement_timeout(e: OperationalError) -> bool:
+    """MariaDB's max_statement_time (error 1969)."""
+    return bool(getattr(e, "orig", None) and getattr(e.orig, "args", (None,))[0] == 1969)
+
+
+def _dircount_cap(doc: PolicyDoc) -> int:
+    """One more than the largest number the scope or a rule compares
+    dircount with (1 for "empty?")."""
+    from .schema import _conditions
+    values = [int(v) for a, _, v in doc.policy_type.scope_conditions if a == "dircount"]
+    values += [int(c.value) for r in doc.rules for c in _conditions(r.condition) if c.attr == "dircount"]
+    return max(values, default=0) + 1
 
 
 def needs_paths(doc: PolicyDoc) -> bool:
@@ -547,7 +577,8 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
                     params["b"] = b
                 groups.append(_rows(c, " AND ".join(conds) or "TRUE", params, per))
         named = _attach_paths(c, [r for g in groups for r in g], fs_root) if paths else {}
-        dircounts = (_dircounts(c, [r[0] for g in groups for r in g if _s(r[2]) == "dir"])
+        dircounts = (_dircounts(c, [r[0] for g in groups for r in g if _s(r[2]) == "dir"],
+                                _dircount_cap(doc), time.monotonic() + DIRCOUNT_SECONDS)
                      if counts else {})
 
     per_stratum = []
@@ -561,8 +592,8 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
                 continue
             if paths:
                 row.name, row.path = named.get(r[0], (None, None))
-            if counts and dircounts is not None and row.type == "dir":
-                row.values["dircount"] = dircounts.get(r[0], 0)
+            if counts and row.type == "dir" and r[0] in dircounts:
+                row.values["dircount"] = dircounts[r[0]]          # absent: unevaluated
             in_scope = k_and(row_atom(cnd, row, now, unevaluated) for cnd in scope)
             if in_scope is False:
                 continue

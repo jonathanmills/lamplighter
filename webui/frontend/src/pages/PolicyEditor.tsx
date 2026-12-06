@@ -473,11 +473,11 @@ export function PolicyEditorForm() {
                     <input className="search" type="number" min={1} max={256} value={doc.params.nb_threads ?? ""}
                       onChange={(e) => set({ params: { ...doc.params, nb_threads: numOrNull(e.target.value) } })} placeholder="core default" />
                     <Errs list={under("params.nb_threads")} /></label>
-                  <label className="field">At most files per run
+                  <label className="field">At most {ptype.noun} per run
                     <input className="search" type="number" min={1} value={doc.params.max_action_count ?? ""}
                       onChange={(e) => set({ params: { ...doc.params, max_action_count: numOrNull(e.target.value) } })} placeholder="no limit" />
                     <Errs list={under("params.max_action_count")} /></label>
-                  <div className="field">At most volume per run
+                  {ptype.volume_limit && <div className="field">At most volume per run
                     <span className="field-pair">
                       {doc.params.max_action_volume
                         ? <><UnitInput value={doc.params.max_action_volume} units={schema.size_units} label="Volume"
@@ -486,7 +486,7 @@ export function PolicyEditorForm() {
                             onClick={() => set({ params: { ...doc.params, max_action_volume: null } })}>✕</button></>
                         : <button className="btn btn-ghost" type="button" onClick={() => set({ params: { ...doc.params, max_action_volume: "1TB" } })}>Set a limit</button>}
                     </span>
-                    <Errs list={under("params.max_action_volume")} /></div>
+                    <Errs list={under("params.max_action_volume")} /></div>}
                   <label className="field">Order (oldest first by)
                     <select className="select" value={doc.params.lru_sort_attr ?? ""}
                       onChange={(e) => set({ params: { ...doc.params, lru_sort_attr: e.target.value || null } })}>
@@ -551,7 +551,7 @@ function RuleEditor({ i, rule, schema, ptype, count, onChange, onRemove, at, und
     <section className="panel" aria-label={`Rule ${rule.name}`}>
       <div className="panel-head">
         <h2>{isDefault ? "Default rule" : `Rule ${i + 1}`}</h2>
-        <span className="meta">{isDefault ? "every entry no other rule targets" : "which files"}</span>
+        <span className="meta">{isDefault ? "every entry no other rule targets" : `which ${ptype.noun}`}</span>
       </div>
       <div className="panel-body pe-rule">
         <div className="form-grid">
@@ -783,11 +783,15 @@ function ImpactPanel({ impact, doc, mayEdit, noun }: { impact: PeImpact | null; 
           : !impact.available ? <p className="muted">{impact.reason}</p> : (
           <>
             <p className="pe-impact"><Amount low={impact.low} high={impact.high} noun={noun} /></p>
-            <p className="muted pe-small">{impact.exact ? "Exact" : "A range"}, out of {int(impact.scope.entries)} {noun} in the policy's scope
-              ({impact.exact ? pct(impact.low.entries, impact.scope.entries) : `${pct(impact.low.entries, impact.scope.entries)} to ${pct(impact.high.entries, impact.scope.entries)}`}).
-              {!impact.exact && impact.unevaluated.length === 0 && " Some thresholds fall between the histogram's bands."}</p>
+            {impact.scope.exact
+              ? <p className="muted pe-small">{impact.exact ? "Exact" : "A range"}, out of {int(impact.scope.entries)} {noun} in the policy's scope
+                  ({impact.exact ? pct(impact.low.entries, impact.scope.entries) : `${pct(impact.low.entries, impact.scope.entries)} to ${pct(impact.high.entries, impact.scope.entries)}`}).</p>
+              : <p className="muted pe-small">A range: the histogram counts all {int(impact.scope.entries)} {noun} of this kind, and cannot tell
+                  which of them the policy's scope keeps (for example, only empty ones). Count by sampling for the real figure.</p>}
+            {!impact.exact && impact.unevaluated.length === 0 && impact.scope.exact &&
+              <p className="muted pe-small">Some thresholds fall between the histogram's bands.</p>}
             {impact.unevaluated.length > 0 && <p className="note pe-small">Not in the histogram: {impact.unevaluated.join(", ")}. Count by sampling to include them.</p>}
-            {impact.truncated_lists > 0 && <p className="muted pe-small">{int(impact.truncated_lists)} files have fileclass lists too long to read here; they widen the range.</p>}
+            {impact.truncated_lists > 0 && <p className="muted pe-small">{int(impact.truncated_lists)} entries have fileclass lists too long to read here; they widen the range.</p>}
             {impact.rules.length > 1 && (
               <table className="data-table">
                 <thead><tr><th>Rule</th><th>{noun[0].toUpperCase() + noun.slice(1)}</th><th>Size</th></tr></thead>

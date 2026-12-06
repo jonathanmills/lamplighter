@@ -312,6 +312,7 @@ class PolicyType:
     # preview evaluates it like a rule's own conditions
     scope_conditions: tuple[tuple[str, str, object], ...] = ()
     noun: str = "files"                         # what the policy acts on, for summaries and the preview
+    volume_limit: bool = True                   # offers max_action_volume (not for empty directories)
 
 
 _COMMON_ATTRS = tuple(ATTRIBUTES)
@@ -343,7 +344,7 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
         status_manager="none", sort_attrs=("last_mod", "last_access", "creation", "none"),
         attributes=tuple(a for a in _COMMON_ATTRS if a not in ("size", "type", "ost_pool", "ost_index")),
         triggers=TRIGGER_KINDS, scope_types=("directory",), scope_conditions=(("dircount", "==", 0),),
-        noun="directories"),
+        noun="directories", volume_limit=False),
 )}
 
 
@@ -394,7 +395,9 @@ class PolicyDoc(BaseModel):
             for r in self.rules:
                 if not r.condition.items:
                     raise ValueError(f"rule {r.name}: a {t.title.lower()} rule needs at least one condition "
-                                     "(it would otherwise act on every file it targets)")
+                                     f"(it would otherwise act on all the {t.noun} it targets)")
+        if not t.volume_limit and self.params.max_action_volume is not None:
+            raise ValueError(f"max_action_volume: not offered for {t.title} (a volume means nothing for {t.noun})")
         return self
 
     @property
@@ -416,6 +419,7 @@ def catalog(lustre: bool = True) -> dict:
         "schema_version": SCHEMA_VERSION,
         "types": [{"key": t.key, "title": t.title, "description": t.description,
                    "destructive": t.destructive, "action": t.action, "noun": t.noun,
+                   "volume_limit": t.volume_limit,
                    "sort_attrs": list(t.sort_attrs), "triggers": list(t.triggers),
                    "attributes": [a for a in t.attributes if lustre or not ATTRIBUTES[a].lustre]}
                   for t in POLICY_TYPES.values()],

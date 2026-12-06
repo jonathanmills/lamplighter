@@ -784,3 +784,14 @@ def test_clearing_the_approval_is_atomic_with_the_save(env, monkeypatch):
     monkeypatch.setattr(repo, "update", spy)
     ed.save(purge(enabled=False), 1, "dave")
     assert seen.get("clear_approval") is True
+
+
+def test_changing_an_approved_purge_into_rmdir_stops_the_purge(env):
+    ed, repo, managed, _ = env
+    ed.save(purge(), None, "dave")
+    ed.approve("old_scratch", 1, "carol")
+    assert "common.unlink" in disk(managed)["old_scratch.conf"]
+    as_rmdir = PolicyDoc.model_validate({**purge().model_dump(mode="json"), "type": "rmdir"})
+    r = ed.save(as_rmdir, 1, "dave")
+    assert r["pending_approval"] and r["approved_revision"] is None
+    assert "old_scratch.conf" not in disk(managed)          # the purge no longer deletes files

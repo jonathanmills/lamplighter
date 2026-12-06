@@ -126,3 +126,51 @@ def test_rmdir_scope_is_unknown_in_the_histogram():
     e = estimate(d, cells)
     assert (e.low_entries, e.high_entries, e.scope_entries) == (0, 7, 9)   # files are out of scope
     assert "Directory entries" in e.unevaluated
+
+
+def test_scope_exactness_is_reported():
+    rmdir = PolicyDoc.model_validate({"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "30d"}]}}]})
+    report = doc([{"name": "default"}])
+    cells = [cell(typ="dir", n=3), cell(n=5)]
+    assert estimate(rmdir, cells).scope_exact is False
+    assert estimate(report, cells).scope_exact is True
+
+
+def test_dircount_cap():
+    from lamplighter_webui.policyeditor.impact import _dircount_cap
+    rmdir = lambda items: PolicyDoc.model_validate({"id": "r", "type": "rmdir", "rules": [
+        {"name": "default", "condition": {"items": items}}]})
+    assert _dircount_cap(rmdir([{"attr": "last_mod", "op": ">", "value": "1d"}])) == 1     # "empty?"
+    assert _dircount_cap(doc([{"name": "default", "condition": {"items": [
+        {"attr": "dircount", "op": ">=", "value": 10000}]}}])) == 10001
+
+
+class _FakeConn:
+    """Counts per directory; 'slow' times out like max_statement_time, 'boom' is a real error."""
+    def __init__(self, counts):
+        self.counts = counts
+
+    def execute(self, q, params):
+        from sqlalchemy.exc import OperationalError
+        d = params["p"]
+        if d == "slow":
+            raise OperationalError("SELECT", {}, Exception(1969, "Query execution was interrupted"))
+        if d == "boom":
+            raise OperationalError("SELECT", {}, Exception(1142, "SELECT command denied"))
+
+        class R:
+            def scalar(_):
+                return min(self.counts[d], int(str(q).split("LIMIT ")[1].split(")")[0]))
+        return R()
+
+
+def test_dircounts_bounded_and_partial():
+    import time as _t
+    from lamplighter_webui.policyeditor.impact import _dircounts
+    c = _FakeConn({"a": 0, "b": 5_000_000, "c": 2})
+    out = _dircounts(c, ["a", "slow", "b", "c"], cap=1, deadline=_t.monotonic() + 5)
+    assert out == {"a": 0, "b": 1, "c": 1}                    # the timeout loses only its own directory
+    with pytest.raises(Exception):
+        _dircounts(_FakeConn({}), ["boom"], cap=1, deadline=_t.monotonic() + 5)   # real errors surface
+    assert _dircounts(c, ["a", "b"], cap=1, deadline=_t.monotonic() - 1) == {}    # out of time: unevaluated

@@ -483,9 +483,15 @@ confirms them on a real node with the deployed build.
   `policy_editor.lustre` is true); triggers are `periodic`, `scheduled` and
   `global_usage`. A type's scope beyond the entry type (rmdir's
   `dircount == 0`) is evaluated by the impact preview like a condition: the
-  histogram cannot tell an empty directory, so tier 1 gives a range, and the
-  sample counts each sampled directory's entries in `NAMES` (indexed, the
-  sampled directories only). Checksum and archive come on their own branches.
+  histogram cannot tell an empty directory, so tier 1 gives a range (and says
+  its total counts all directories, not only the empty ones), and the sample
+  counts each sampled directory's entries in `NAMES` with a `LIMIT` (1 to
+  answer "empty?", or one more than the largest number a rule compares
+  `dircount` with), so a directory with millions of children costs no more
+  than a small one; 10 s at most, and a directory not counted in time is left
+  unevaluated, not guessed. Rmdir offers no per-run volume limit (a volume
+  means nothing for empty directories). Checksum and archive come on their
+  own branches.
 - **Purge, end to end in the dev environment (2026-12-05):** dave drafted a
   purge of genomics files unread for 3 years and under 1 GB; the impact
   preview said exactly 2,688 files, 784 GB (the sample about 2,730); dave's own
