@@ -45,6 +45,7 @@ class Rules:
 class Level:
     level: str
     reasons: list[str] = field(default_factory=list)
+    fields: list[str] = field(default_factory=list)      # the form field of each reason
 
     def as_dict(self) -> dict:
         return {"level": self.level, "reasons": self.reasons}
@@ -63,17 +64,21 @@ def classify(doc: PolicyDoc, rules: Rules) -> Level:
     t = doc.policy_type
     if not (t.destructive and doc.enabled):
         return Level(NONE)
-    count = doc.params.max_action_count
-    volume = size_bytes(doc.params.max_action_volume) if doc.params.max_action_volume else None
+    # 0 is "unlimited" to the engine (policy_run_cfg.c), the same as unset
+    count = doc.params.max_action_count or None
+    volume = (size_bytes(doc.params.max_action_volume) or None) if doc.params.max_action_volume else None
     over: list[str] = []
+    fields: list[str] = []
     if rules.max_count is not None and (count is None or count > rules.max_count):
         over.append(f"the site allows at most {rules.max_count:,} {t.noun} per run"
                     + ("" if count is not None else ": set a per-run count limit"))
+        fields.append("params.max_action_count")
     if t.volume_limit and rules.max_volume is not None and (volume is None or volume > rules.max_volume):
         over.append(f"the site allows at most {_size(rules.max_volume)} per run"
-                    + ("" if volume is not None else ": set a per-run volume limit"))
+                    + ("" if volume is not None else ": set a per-run volume limit (0B is unlimited)"))
+        fields.append("params.max_action_volume")
     if over:
-        return Level(REFUSED, over)
+        return Level(REFUSED, over, fields)
     large: list[str] = []
     if count is None:
         large.append("no per-run count limit")

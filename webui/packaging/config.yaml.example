@@ -172,7 +172,7 @@ monitoring:
 #  approval:                             # who approves deletions (doc/policy-editor.md, "Who approves")
 #    management_for_large: true          # large ones need policy.approve_large (management-approver)
 #    large_count: 100000                 # large: no per-run limit, or more files/directories per run...
-#    large_volume: 10TB                  # ...or more bytes per run (0 / 0B: management approves every one)
+#    large_volume: 10TB                  # ...or more bytes per run (large_count: 0 or large_volume: 0B: management approves every one)
 #    max_count: null                     # a ceiling: nothing above it is saved enabled or approved
 #    max_volume: null
 

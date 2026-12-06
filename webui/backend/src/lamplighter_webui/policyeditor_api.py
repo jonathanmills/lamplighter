@@ -149,8 +149,8 @@ def _maintenance(request: Request) -> list[str]:
             f"systemctl start {unit}"]
 
 
-def _ceiling_errors(reasons: list[str]) -> list[dict]:
-    return [{"field": "params.max_action_count", "message": r} for r in reasons]
+def _ceiling_errors(level) -> list[dict]:
+    return [{"field": f, "message": r} for r, f in zip(level.reasons, level.fields)]
 
 
 def _approval(ed: Editor, row, latest) -> dict:
@@ -276,7 +276,7 @@ def preview(request: Request, body: dict = Body(...),
         return {"valid": False, "errors": errors, "text": None, "summary": None, "check": None}
     level = approval.classify(doc, ed.approval_rules)
     if level.level == approval.REFUSED:
-        return {"valid": False, "errors": _ceiling_errors(level.reasons), "text": render(doc).text,
+        return {"valid": False, "errors": _ceiling_errors(level), "text": render(doc).text,
                 "summary": summary(doc), "check": None, "approval": level.as_dict()}
     out = {"valid": True, "errors": [], "summary": summary(doc), "text": render(doc).text, "check": None,
            "approval": level.as_dict()}
@@ -323,7 +323,7 @@ def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_i
     except OverCeiling as e:
         audit(event, user=p.user.uid, outcome="rejected", client=_client(request), policy=doc.id,
               errors=e.reasons)
-        return _invalid(_ceiling_errors(e.reasons))
+        return _invalid(_ceiling_errors(e.level))
     except Conflict as e:
         audit(event, user=p.user.uid, outcome="conflict", client=_client(request), policy=doc.id)
         raise HTTPException(409, str(e))

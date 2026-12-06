@@ -316,7 +316,7 @@ class Editor:
         """
         level = approval.classify(doc, self.approval_rules)
         if level.level == approval.REFUSED:
-            raise OverCeiling(level.reasons)
+            raise OverCeiling(level)
         with self._change_lock():
             preview = self.preview(doc)
             if not preview["check"]["ok"]:
@@ -377,7 +377,7 @@ class Editor:
                 raise Conflict(f"revision {revision} is already approved")
             level = approval.classify(doc, self.approval_rules)
             if level.level == approval.REFUSED:
-                raise OverCeiling(level.reasons)
+                raise OverCeiling(level)
             if level.level == approval.MANAGEMENT and not may_approve_large:
                 raise NeedsManagement(level.reasons)
             authors = self.draft_authors(row)
@@ -860,9 +860,10 @@ def _status_manager_of(text: str) -> str | None:
 
 class OverCeiling(Exception):
     """Per-run limits above the site's ceiling (policy_editor.approval)."""
-    def __init__(self, reasons: list[str]):
-        super().__init__("; ".join(reasons))
-        self.reasons = reasons
+    def __init__(self, level: "approval.Level"):
+        super().__init__("; ".join(level.reasons))
+        self.level = level
+        self.reasons = level.reasons
 
 
 class NeedsManagement(Exception):

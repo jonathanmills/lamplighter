@@ -180,6 +180,7 @@ gidNumber: 30004
 description: HPC operations staff
 member: uid=carol,ou=people,dc=lamplighter,dc=test
 member: uid=dave,ou=people,dc=lamplighter,dc=test
+member: uid=grace,ou=people,dc=lamplighter,dc=test
 
 # --- web UI role groups (groupOfNames only; mapped to ACL roles) ---
 

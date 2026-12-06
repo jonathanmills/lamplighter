@@ -105,7 +105,7 @@ export function PolicyEditorList() {
       <Banners writeEnabled={list.write_enabled} restart={list.restart_required} fsName={schema.editor.fs_name} />
       {waiting.length > 0 && <p className="note pe-warn">{waiting.length} destructive polic{waiting.length === 1 ? "y waits" : "ies wait"} for
         a second person's approval: {waiting.map((p, i) => <span key={p.id}>{i ? ", " : ""}<Link to={`/policy-editor/edit/${p.id}`}><code>{p.id}</code></Link></span>)}.
-        {can(me, "policy.approve") ? " Open one to review the change and approve it." : " Someone with policy.approve must review them."}</p>}
+        {can(me, "policy.approve") ? " Open one to review the change (large deletions need policy.approve_large)." : " Someone with policy.approve must review them (policy.approve_large for large deletions)."}</p>}
 
       <section className="panel" aria-label="Policies">
         <div className="panel-head"><h2>Policies</h2><span className="meta">{list.policies.length} stored · filesystem <code>{schema.editor.fs_name}</code></span></div>
@@ -424,8 +424,9 @@ export function PolicyEditorForm() {
 
       {ptype.destructive && (
         <p className="note pe-bad"><b>This policy deletes {ptype.noun}.</b> A saved change is a draft: nothing on disk changes until a second
-          person with <code>policy.approve</code> reviews and approves it (never the person who made it). Disabling or deleting it takes
-          effect at once.</p>)}
+          person with <code>policy.approve</code> reviews and approves it (never the person who made it); a large one (no per-run
+          limit, or limits above the site's threshold) needs management's approval (<code>policy.approve_large</code>). Disabling or
+          deleting it takes effect at once.</p>)}
       {ptype.changes_schema && (stored
         ? <SchemaPanel p={stored} onChange={() => api.pePolicy(stored.id).then(setStored).catch(() => {})} />
         : <p className="note pe-warn">This type adds columns to Robinhood's database. Once saved, it is written only after an operator

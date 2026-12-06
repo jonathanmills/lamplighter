@@ -1174,3 +1174,12 @@ def test_classify():
     assert approval.classify(rmdir, r).level == approval.PEER               # no volume for directories
     rep = PolicyDoc.model_validate({"id": "x", "type": "report", "rules": [{"name": "default"}]})
     assert approval.classify(rep, r).level == approval.NONE
+
+
+def test_zero_limits_are_unlimited():
+    # the engine reads 0 as "unlimited" (policy_run_cfg.c)
+    r = approval.Rules(max_volume=100 * 1024 ** 4)
+    lvl = approval.classify(bigpurge(max_action_count=1000, max_action_volume="0B"), r)
+    assert lvl.level == approval.REFUSED and lvl.fields == ["params.max_action_volume"]
+    lvl = approval.classify(bigpurge(max_action_count=1000, max_action_volume="0B"), approval.Rules())
+    assert lvl.level == approval.MANAGEMENT and "no per-run volume limit" in lvl.reasons
