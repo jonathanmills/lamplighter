@@ -246,6 +246,11 @@ class CoreSyntaxChecker:
                 return CheckResult(False, (CheckError(f"the syntax checker took longer than {self.timeout:g}s"),),
                                    available=False)
             output = (p.stdout + p.stderr).strip()
+            if p.returncode in (126, 127) or "error while loading shared libraries" in output:
+                # the checker could not even start (missing library, not
+                # executable): that says nothing about the policy
+                return CheckResult(False, (CheckError(f"the syntax checker cannot run: {output[-300:]}"),),
+                                   output, available=False)
             errors = parse_output(output, p.returncode, scratch, self.managed_dir, originals)
             ok = p.returncode == 0 and not errors and "has been read successfully" in output
             if not ok and not errors:

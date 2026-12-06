@@ -127,3 +127,14 @@ def test_messages_name_the_site_files():
     (e,) = parse_output(out, 1, S, M, originals)
     assert e.file == "/etc/lamplighter.d/includes/db.inc" and e.line == 3
     assert S not in e.message
+
+
+def test_a_checker_that_cannot_start_is_unavailable(tmp_path):
+    from lamplighter_webui.policyeditor.checker import CoreSyntaxChecker
+    exe = tmp_path / "lamplighter"
+    exe.write_text("#!/bin/sh\necho 'lamplighter: error while loading shared libraries: libx.so: cannot open' >&2\nexit 127\n")
+    exe.chmod(0o755)
+    main = tmp_path / "main.conf"
+    main.write_text('%include "/var/lib/lamplighter/policies.d/index.conf"\n')
+    r = CoreSyntaxChecker(str(exe), str(main), "/var/lib/lamplighter/policies.d").validate({"index.conf": ""})
+    assert not r.ok and not r.available and "cannot run" in r.errors[0].message

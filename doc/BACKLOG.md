@@ -92,7 +92,7 @@ all merged):
   summary, the exact generated text, and an impact preview (a range from
   the collector's histogram, or a bounded sample; never a full scan).
 - Two-tier validation: one shared schema, then the engine's own parser.
-- Types: report, purge, rmdir (empty directories) and checksum. Purge and rmdir need a second person's approval; checksum changes Robinhood's schema, gated by a maintenance step.
+- Types: report, purge, rmdir (empty directories), checksum and archive (Lustre HSM). Purge and rmdir need a second person's approval; checksum and archive change Robinhood's schema, gated by a maintenance step.
 - Reconcile, identity guard, adoption, history and quarantine; off by
   default and report-only until writes are enabled.
 
@@ -104,7 +104,7 @@ counts from the collector's histogram instead of example files.
 
 **Still open:**
 - The first test on a real filesystem (`doc/policy-editor.md`, Part 2).
-- The archive type (Lustre HSM), on its own branch.
+- Archive's end-to-end test on a node with Lustre HSM (Part 2, Phase D). HSM release and hsm_remove (which free data) are not offered.
 - Decided 2026-12-02, not yet built: policy editing and approval only with
   an OIDC sign-in (Keycloak, with its second factor), so a site on LDAP
   password login can view policies but not change them

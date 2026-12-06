@@ -23,9 +23,10 @@ without editing configuration files by hand. Design and test plan:
   (Robinhood's `cleanup` template: `common.unlink`), `rmdir` (Robinhood's
   `rmdir_empty`: `common.rmdir` on empty directories, never recursive) and
   `checksum` (Robinhood's `check.inc`, with the shipped
-  `lamplighter-cksum.sh`). A rule of a destructive type needs at least one
+  `lamplighter-cksum.sh`) and `archive` (Robinhood's `lhsm_archive`, Lustre
+  HSM, with an optional `archive_id`). A rule of a destructive type needs at least one
   condition.
-- **Types that change Robinhood's schema** (checksum): written only once
+- **Types that change Robinhood's schema** (checksum, archive): written only once
   their columns exist, or once an operator stages the change for a
   maintenance window (`lamplighter --alter-db`, steps shown on the page);
   disabling keeps the definition, and deleting or changing the type must be

@@ -42,8 +42,10 @@ def checker():
                              extra_env={"LD_LIBRARY_PATH": LIBS})
 
 
-def golden(prefix: str) -> list[PolicyDoc]:
-    return [PolicyDoc.model_validate(json.loads(p.read_text())) for p in sorted(GOLDEN.glob(f"{prefix}*.json"))]
+def golden(prefix: str, lustre: bool = False) -> list[PolicyDoc]:
+    """Golden documents; those named *_lustre_* need a Lustre build of the core."""
+    return [PolicyDoc.model_validate(json.loads(p.read_text())) for p in sorted(GOLDEN.glob(f"{prefix}*.json"))
+            if ("_lustre_" in p.name) == lustre]
 
 
 def test_good_golden_files_alone_and_together(checker):
@@ -186,3 +188,42 @@ def test_password_file_in_an_included_file(tmp_path):
     r = c.validate(Editor.files_for([]))
     assert not r.ok and "lamplighter-pe-" not in r.output
     assert any(str(shared) in e.message or e.file == str(shared) for e in r.errors), r.output
+
+
+# --- Lustre types (archive), with the Lustre build of the reference engine -------
+
+LUSTRE_BINARY = os.environ.get("LAMPLIGHTER_CORE_LUSTRE_BINARY", "/build/reference/v1.0.0-lustre/src/robinhood/lamplighter")
+LUSTRE_LIBS = os.environ.get("LAMPLIGHTER_CORE_LUSTRE_LIBS",
+                             "/build/reference/v1.0.0-lustre/src/modules/.libs:/build/lustre/root/usr/lib64")
+
+
+@pytest.fixture(scope="module")
+def lustre_checker(tmp_path_factory):
+    if not os.access(LUSTRE_BINARY, os.X_OK):
+        pytest.skip("no Lustre build of the core to check against")
+    d = tmp_path_factory.mktemp("lustre")
+    main = d / "lustre1.conf"
+    main.write_text(Path("/devenv/engine/lamplighter.conf").read_text().replace("fs_type = tmpfs;", "fs_type = lustre;")
+                    + '\n%include "/var/lib/lamplighter/policies.d/index.conf"\n')
+    return CoreSyntaxChecker(binary=LUSTRE_BINARY, main_config=str(main), managed_dir="/var/lib/lamplighter/policies.d",
+                             extra_env={"LD_LIBRARY_PATH": LUSTRE_LIBS})
+
+
+def test_lustre_golden_files(lustre_checker):
+    docs = golden("good_", lustre=True)
+    assert docs
+    for d in docs:
+        r = lustre_checker.validate(Editor.files_for([d]))
+        assert r.ok, (d.id, r.output)
+    r = lustre_checker.validate(Editor.files_for(docs + golden("good_")))     # alongside every other type
+    assert r.ok, r.output
+
+
+def test_archive_definition_only_and_hsm_attributes(lustre_checker):
+    d = golden("good_", lustre=True)[0]
+    r = lustre_checker.validate(Editor.files_for([d.model_copy(update={"enabled": False})], {d.id}))
+    assert r.ok, r.output                                    # a disabled archive policy: definition only
+    bad = Editor.files_for([d])
+    bad[f"{d.id}.conf"] = bad[f"{d.id}.conf"].replace("lhsm.last_archive", f"{d.id}.last_archive")
+    r = lustre_checker.validate(bad)
+    assert not r.ok and any("last_archive" in e.message for e in r.errors)   # lhsm's, not the policy's

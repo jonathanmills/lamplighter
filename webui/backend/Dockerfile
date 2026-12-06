@@ -8,10 +8,12 @@ FROM docker.io/rockylinux/rockylinux:9.7
 
 # mariadb-connector-c and jemalloc (EPEL): the runtime libraries of the
 # engine build mounted at /build, whose "lamplighter --test-syntax" is the
-# Policy Editor's syntax checker in the dev environment.
+# Policy Editor's syntax checker in the dev environment; libnl3 for the
+# Lustre build of the reference engine (archive policies' parser tests).
 RUN dnf -y install epel-release \
  && dnf -y install python3.12 python3.12-pip python3.12-devel gcc \
         openldap-devel openldap-clients mariadb-connector-c jemalloc \
+        libnl3 \
  && dnf clean all \
  && python3.12 -m venv /opt/venv
 

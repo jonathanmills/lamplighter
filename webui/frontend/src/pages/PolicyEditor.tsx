@@ -508,6 +508,10 @@ export function PolicyEditorForm() {
               <summary className="panel-head"><h2>Advanced</h2><span className="meta">how much each run does</span></summary>
               <div className="panel-body">
                 <div className="form-grid">
+                  {ptype.archive_id && <label className="field">HSM backend (archive_id)
+                    <input className="search" type="number" min={0} value={doc.params.archive_id ?? ""}
+                      onChange={(e) => set({ params: { ...doc.params, archive_id: numOrNull(e.target.value) } })} placeholder="the site default" />
+                    <Errs list={under("params.archive_id")} /></label>}
                   <label className="field">Threads
                     <input className="search" type="number" min={1} max={256} value={doc.params.nb_threads ?? ""}
                       onChange={(e) => set({ params: { ...doc.params, nb_threads: numOrNull(e.target.value) } })} placeholder="core default" />

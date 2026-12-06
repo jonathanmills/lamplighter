@@ -191,3 +191,11 @@ def test_sample_never_fails_on_a_status_attribute():
     for attr in ("last_check", "last_success"):
         assert row_atom(Condition(attr=attr, op="==", value="0s"), row, 1000, seen) is None
     assert seen == {"Last check", "Last successful check"}
+
+
+def test_archive_scope_is_a_range():
+    d = PolicyDoc.model_validate({"id": "a", "type": "archive", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "1d"}]}}]})
+    e = estimate(d, [cell(n=10, modify_days=100), cell(n=4, modify_days=0)])
+    assert (e.low_entries, e.high_entries) == (0, 10)          # HSM status is unknown to the histogram
+    assert "HSM status (new or modified, not no_archive)" in e.unevaluated and not e.scope_exact

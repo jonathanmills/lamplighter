@@ -39,7 +39,10 @@ def test_deterministic_and_round_trips(case):
     doc = load(case)
     a, b = render(doc).text, render(PolicyDoc.model_validate(json.loads(canonical_json(doc)))).text
     assert a == b
-    assert embedded_doc(a) == doc.model_dump(mode="json")
+    dumped = doc.model_dump(mode="json")
+    if dumped["params"].get("archive_id") is None:
+        dumped["params"].pop("archive_id", None)          # left out while unset (see canonical_json)
+    assert embedded_doc(a) == dumped
     assert a.startswith(HEADER)
 
 

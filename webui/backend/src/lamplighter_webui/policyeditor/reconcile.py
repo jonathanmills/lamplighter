@@ -149,7 +149,8 @@ class Editor:
     def schema_ready(doc: PolicyDoc, columns: set[str]) -> bool:
         """Robinhood's ENTRIES has every column this policy's status manager adds."""
         t = doc.policy_type
-        return t.changes_schema and all(f"{doc.id}_{c}".lower() in columns for c in t.schema_columns)
+        prefix = t.column_prefix(doc.id)
+        return t.changes_schema and all(f"{prefix}_{c}".lower() in columns for c in t.schema_columns)
 
     def schema_state(self, doc: PolicyDoc, staged: bool, columns: set[str]) -> str | None:
         """None (no schema change), "ready", "staged" or "pending"."""
@@ -199,10 +200,11 @@ class Editor:
         return cols
 
     @staticmethod
-    def has_columns(policy_id: str, columns: set[str], suffixes=None) -> bool:
-        """Any column of this policy's status manager exists (removing its
-        definition is then a schema change). One rule everywhere."""
-        return any(f"{policy_id}_{s}".lower() in columns for s in (suffixes or SCHEMA_SUFFIXES))
+    def has_columns(prefix: str, columns: set[str], suffixes=None) -> bool:
+        """Any column of a status manager (prefix: the policy's name, or a
+        shared manager's, e.g. lhsm) exists: removing its definition is then
+        a schema change. One rule everywhere."""
+        return any(f"{prefix}_{s}".lower() in columns for s in (suffixes or SCHEMA_SUFFIXES))
 
     def _valid_set(self, docs: list[PolicyDoc]) -> tuple[list[PolicyDoc], dict[str, list[str]], CheckResult]:
         """Split documents into those the core accepts together and the rest.
@@ -440,12 +442,13 @@ class Editor:
             before = None                           # decided from the file on disk below
         if new is not None and old.doc.get("type") == new.type:
             return                                  # same type: same columns (even if the stored doc is broken)
-        on_disk = _status_manager_of(self.managed.read(policy_file(old.id)) or "")
+        on_disk = _status_manager_of(self.managed.read(policy_file(old.id)) or "")   # the column prefix
         typed = before is not None and before.policy_type.changes_schema
         if not typed and not on_disk:
             return
+        prefix = before.policy_type.column_prefix(old.id) if typed else on_disk
         columns = self._columns(fresh=True)
-        if columns is None or self.has_columns(old.id, columns):
+        if columns is None or self.has_columns(prefix, columns) or (on_disk and self.has_columns(on_disk, columns)):
             raise SchemaChange(
                 f"{'deleting' if new is None else 'changing the type of'} {old.id} drops its columns from "
                 "Robinhood's database: the daemon will not start until 'lamplighter --alter-db' has run. "
@@ -727,7 +730,7 @@ class Editor:
                 text = self.managed.read(policy_file(pid))
                 # done once the file is gone (a delete), or the still-existing
                 # policy's file no longer defines those columns (a type change)
-                if text is None or (pid in row_ids and _status_manager_of(text) != pid):
+                if text is None or (pid in row_ids and text == desired.get(policy_file(pid))):
                     self.repo.clear_schema_drop(pid)
             if any(a.error for a in rep.actions):
                 rep.status = "error"
@@ -809,12 +812,20 @@ class SchemaChange(Exception):
     """A change that adds or drops Robinhood columns, not confirmed."""
 
 
+# Status managers shared by several policies: their columns carry the
+# manager's name (lhsm_status...), not the policy's (src/modules: SM_SHARED).
+SHARED_MANAGERS = {"lhsm", "backup", "shook"}
+
+
 def _status_manager_of(text: str) -> str | None:
-    """The policy a managed file defines, if it has a status manager (so
-    columns in Robinhood's database); None otherwise."""
+    """The prefix of the columns a managed file's policy needs in Robinhood's
+    database (the policy's name, or a shared manager's, e.g. lhsm), if it has
+    a status manager; None otherwise."""
     m = re.search(r"^define_policy ([a-z][a-z0-9_]*) \{", text, re.M)
-    sm = re.search(r"^\s*status_manager = ([a-z]+);", text, re.M)
-    return m.group(1) if m and sm and sm.group(1) != "none" else None
+    sm = re.search(r"^\s*status_manager = ([a-z]+)(\([a-z_]+\))?;", text, re.M)
+    if not m or not sm or sm.group(1) == "none":
+        return None
+    return sm.group(1) if sm.group(1) in SHARED_MANAGERS else m.group(1)
 
 
 class SelfApproval(Exception):

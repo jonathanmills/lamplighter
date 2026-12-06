@@ -1,0 +1,14 @@
+{
+  "id": "archive_projects",
+  "type": "archive",
+  "description": "Archive project files an hour after their last change, to backend 2",
+  "rules": [
+    {"name": "projects", "fileclasses": ["genomics"],
+     "condition": {"items": [{"attr": "last_mod", "op": ">", "value": "1h"}]}},
+    {"name": "default",
+     "condition": {"match": "any", "items": [{"attr": "last_archive", "op": "==", "value": "0s"},
+                                             {"attr": "last_mod", "op": ">", "value": "1d"}]}}
+  ],
+  "triggers": [{"kind": "periodic", "check_interval": "15min"}],
+  "params": {"archive_id": 2, "nb_threads": 8, "max_action_count": 100000}
+}

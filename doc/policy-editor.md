@@ -55,8 +55,12 @@ hand-written config.
 - `policyeditor/1-impact` (merged): the impact preview (see "Impact preview").
 - `policyeditor/2-purge` (merged): the purge type and the two-person rule.
 - `policyeditor/3-rmdir` (merged): removing empty directories.
-- `policyeditor/4-checksum`: checksums, and types that change the schema.
-- One branch per further policy type (`policyeditor/5-archive`, ...), mostly
+- `policyeditor/4-checksum` (merged): checksums, and types that change the
+  schema.
+- `policyeditor/5-archive`: Lustre HSM archive. Checked against the Lustre
+  build of the reference engine's parser; not run end to end (the dev
+  environment has no Lustre HSM): Part 2, Phase D.
+- Any further type gets its own branch, mostly
   adding schema entries and small UI details.
 - Editor and Rust conversion should be able to proceed in parallel with few
   merge conflicts. Likely friction points: shared build files (Makefile.am,
@@ -484,7 +488,21 @@ confirms them on a real node with the deployed build.
     written `<policy>.last_check` and `<policy>.last_success`; `== 0s` means
     "never" (the engine's rule in `policy_matching.c`). It deletes nothing, so
     it needs no second person, but it **changes Robinhood's schema** (see
-    below).
+    below);
+  - `archive` (Robinhood's `lhsm_archive`, Lustre HSM, offered only when
+    `policy_editor.lustre` is on): action `lhsm.archive`, scope
+    `type == file and no_archive != 1 and (status == new or status == modified)`,
+    `status_current = archiving`, periodic and scheduled triggers, and an
+    optional `archive_id` (the HSM backend, written as
+    `action_params { archive_id = N; }`). The `lhsm` status manager is
+    **shared** by every HSM policy, so its columns are `lhsm_*` and its
+    attributes `lhsm.last_archive` and `lhsm.last_restore` (not the policy's
+    name): on a site that already runs an HSM policy the columns exist and the
+    policy is ready at once. Deleting one, or changing its type, is treated as
+    a possible schema drop (the editor cannot tell whether other HSM policies
+    keep the columns), so it asks for a confirmation. The impact preview cannot
+    know a file's HSM status, so it gives a range. It deletes nothing (release
+    and hsm_remove, which free data, are not offered).
 
   Purge and rmdir are destructive: they need the two-person rule, and each of
   their rules needs at least one condition. Report, purge and rmdir use status
@@ -501,8 +519,8 @@ confirms them on a real node with the deployed build.
   `dircount` with), so a directory with millions of children costs no more
   than a small one; 10 s at most, and a directory not counted in time is left
   unevaluated, not guessed. Rmdir offers no per-run volume limit (a volume
-  means nothing for empty directories). Archive comes on its own branch.
-- **Types that change the schema (checksum; archive later), decided
+  means nothing for empty directories).
+- **Types that change the schema (checksum, archive), decided
   2026-12-05: full support, gated by maintenance.** A status manager adds
   columns to `ENTRIES` (and `ACCT_STAT`), named after the policy. The daemon
   refuses to start (exit 18, "DB schema change detected … run
@@ -689,6 +707,15 @@ Same discipline as Phase 6 of the core plan; each step gated on the last.
    changed.
 5. Real action, `target=all`, then a `--readlog`, then verify the count is zero,
    and that the number of files acted on equals the impact preview's count.
+6. Archive (Lustre HSM, only if the test node has an HSM coordinator and a
+   copytool): with `policy_editor.lustre` on, create an archive policy on a
+   sandbox fileclass. If the site already runs HSM policies it is "ready"
+   at once; otherwise stage the schema change and run the maintenance steps.
+   Run it on one file (`--run="<policy>(target=file:<path>)" --once`) and
+   check `lfs hsm_state <path>` shows it archived, then `target=all` and
+   compare the count with the impact preview (a range: HSM status is unknown
+   to it). Confirm the `lhsm.last_archive` condition works and that
+   `archive_id`, if set, picks that backend.
 Reminders: a policy with no trigger and no `--target` is silently disabled
 (exit 0, nothing done). A log-only action does not mark entries as handled, so
 it is the right rehearsal. After a policy's own action the database is stale

@@ -35,9 +35,18 @@ INDEX_NAME = "index.conf"
 INDENT = "    "
 
 
+# Fields added after release, left out of the encoded document while unset,
+# so files written before them stay byte-identical (no rewrite on upgrade).
+_OMIT_WHEN_UNSET = {"params": ("archive_id",)}
+
+
 def canonical_json(doc: PolicyDoc) -> str:
-    return json.dumps(doc.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=True)
+    raw = doc.model_dump(mode="json")
+    for section, names in _OMIT_WHEN_UNSET.items():
+        for n in names:
+            if raw.get(section, {}).get(n) is None:
+                raw[section].pop(n, None)
+    return json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 @dataclass(frozen=True)
@@ -79,7 +88,7 @@ def condition_expr(g: Group, policy_id: str = "") -> str:
             parts.append("(" + condition_expr(it, policy_id) + ")")
         else:
             # a status manager's information is named after its policy
-            name = f"{policy_id}.{it.attr}" if ATTRIBUTES[it.attr].status else it.attr
+            name = f"{policy_id}.{it.attr}" if ATTRIBUTES[it.attr].status else it.attr   # policy_id: the prefix
             parts.append(f"{name} {it.op} {_value(it)}")
     return joiner.join(parts)
 
@@ -101,6 +110,8 @@ def render(doc: PolicyDoc) -> Rendered:
     o.add(f"define_policy {doc.id} {{", "id")
     o.add(f"{INDENT}scope {{ {t.scope} }}")
     o.add(f"{INDENT}status_manager = {t.status_manager};")
+    for line in t.extra_definition:
+        o.add(f"{INDENT}{line}")
     o.add(f"{INDENT}default_action = {t.action};")
     o.add(f"{INDENT}default_lru_sort_attr = {t.sort_attrs[0]};")
     o.add("}")
@@ -109,11 +120,13 @@ def render(doc: PolicyDoc) -> Rendered:
     params = [(k, v) for k, v in (("nb_threads", p.nb_threads), ("max_action_count", p.max_action_count),
                                   ("max_action_volume", p.max_action_volume),
                                   ("lru_sort_attr", p.lru_sort_attr)) if v is not None]
-    if params:
+    if params or p.archive_id is not None:
         o.add("")
         o.add(f"{doc.id}_parameters {{", "params")
         for k, v in params:
             o.add(f"{INDENT}{k} = {v};", f"params.{k}")
+        if p.archive_id is not None:
+            o.add(f"{INDENT}action_params {{ archive_id = {int(p.archive_id)}; }}", "params.archive_id")
         o.add("}")
 
     o.add("")
@@ -124,7 +137,8 @@ def render(doc: PolicyDoc) -> Rendered:
         for j, fc in enumerate(r.fileclasses):
             o.add(f"{INDENT * 2}target_fileclass = {fc};", f"{f}.fileclasses[{j}]")
         if r.condition.items:
-            o.add(f"{INDENT * 2}condition {{ {condition_expr(r.condition, doc.id)} }}", f"{f}.condition")
+            o.add(f"{INDENT * 2}condition {{ {condition_expr(r.condition, t.column_prefix(doc.id))} }}",
+                  f"{f}.condition")
         else:
             o.add(f"{INDENT * 2}condition = true;", f"{f}.condition")
         o.add(f"{INDENT}}}", f"{f}.name")
@@ -207,7 +221,8 @@ def condition_words(c: Condition) -> str:
     a = ATTRIBUTES[c.attr]
     if a.status and a.kind is Kind.DURATION and duration_seconds(c.value) == 0 and c.op in ("==", "!="):
         # the engine reads "== 0" as "never set" (policy_matching.c)
-        never = {"last_check": "checked", "last_success": "checked successfully"}.get(c.attr, a.phrase)
+        never = {"last_check": "checked", "last_success": "checked successfully", "last_archive": "archived",
+                 "last_restore": "restored"}.get(c.attr, a.phrase)
         return ("never " if c.op == "==" else "at some time ") + never
     if a.kind is Kind.DURATION:
         return f"{a.phrase} {_CMP_WORDS['duration'][c.op]} {human_duration(c.value)} ago"
@@ -233,7 +248,7 @@ def _join_or(names: list[str]) -> str:
 
 
 _VERBS = {"report": "Logs (and changes nothing)", "purge": "DELETES", "rmdir": "REMOVES the empty",
-          "checksum": "Checksums"}
+          "checksum": "Checksums", "archive": "Archives the new or modified"}
 
 
 def _trigger_words(tr: Trigger) -> str:
@@ -271,4 +286,6 @@ def summary(doc: PolicyDoc) -> str:
         limits.append(human_size(p.max_action_volume))
     if limits:
         out.append("Each run stops after " + " or ".join(limits) + ".")
+    if p.archive_id is not None:
+        out.append(f"Archives to HSM backend {p.archive_id}.")
     return " ".join(out)
