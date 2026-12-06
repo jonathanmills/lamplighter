@@ -1,7 +1,8 @@
 # Policy Editor: design and first real-world test
 
 Status: built on `master` (2026-12-05): the foundation, the impact preview,
-and the report and purge types with two-person approval. Not yet released, and
+and the report, purge and rmdir types, with two-person approval for the two
+that delete. Not yet released, and
 not yet tested on a real filesystem (Part 2). Tested in the development
 environment, where an approved purge run by the real daemon deleted exactly
 the files the impact preview predicted.
@@ -53,7 +54,9 @@ hand-written config.
   log, the pages and the packaging. The `report` type proves it.
 - `policyeditor/1-impact` (merged): the impact preview (see "Impact preview").
 - `policyeditor/2-purge` (merged): the purge type and the two-person rule.
-- One branch per further policy type (`policyeditor/3-archive`, ...), mostly
+- `policyeditor/3-rmdir`: removing empty directories.
+- One branch per further policy type (`policyeditor/4-checksum`,
+  `policyeditor/5-archive`, ...), mostly
   adding schema entries and small UI details.
 - Editor and Rust conversion should be able to proceed in parallel with few
   merge conflicts. Likely friction points: shared build files (Makefile.am,
@@ -463,21 +466,38 @@ confirms them on a real node with the deployed build.
   "restart required", and the operator restarts `lamplighter@<fs>`. The web UI
   runs unprivileged and does not restart the daemon itself. (A narrow sudo or
   polkit rule could come later.)
-- **Types so far:** `report` (action `common.log`, changes nothing) and
-  `purge` (Robinhood's `cleanup` template: `common.unlink`, scope
-  `type != directory`; destructive, so it needs the two-person rule, and each
-  of its rules needs at least one condition). Both use status manager `none`,
-  so neither adds a column to Robinhood's database. Attributes are those of
-  the core's criteria table (Lustre-only ones are offered when
+- **Types so far:**
+  - `report` (action `common.log`, changes nothing);
+  - `purge` (Robinhood's `cleanup` template: `common.unlink`, scope
+    `type != directory`);
+  - `rmdir` (Robinhood's `rmdir_empty`: `common.rmdir`, scope
+    `type == directory and dircount == 0`; attributes that mean nothing for
+    an empty directory, size and type, are not offered). The recursive
+    variant (`rm -rf` through `cmd()`) is never written: the editor writes no
+    command actions.
+
+  Purge and rmdir are destructive: they need the two-person rule, and each of
+  their rules needs at least one condition. All three use status manager
+  `none`, so none adds a column to Robinhood's database. Attributes are those
+  of the core's criteria table (Lustre-only ones are offered when
   `policy_editor.lustre` is true); triggers are `periodic`, `scheduled` and
-  `global_usage`. Archive, rmdir and the other types come on their own
-  branches.
+  `global_usage`. A type's scope beyond the entry type (rmdir's
+  `dircount == 0`) is evaluated by the impact preview like a condition: the
+  histogram cannot tell an empty directory, so tier 1 gives a range, and the
+  sample counts each sampled directory's entries in `NAMES` (indexed, the
+  sampled directories only). Checksum and archive come on their own branches.
 - **Purge, end to end in the dev environment (2026-12-05):** dave drafted a
   purge of genomics files unread for 3 years and under 1 GB; the impact
   preview said exactly 2,688 files, 784 GB (the sample about 2,730); dave's own
   approval was refused; carol approved; the real daemon then ran it
   (`--run=<policy>(all) --once`) and deleted 2,688 files and 730.37 GiB (the
-  same bytes), 0 errors, and no remaining file matched the rule. Phase D of
+  same bytes), 0 errors, and no remaining file matched the rule.
+- **Rmdir, end to end in the dev environment (2026-12-05):** 40 empty
+  directories untouched for 60 days, 10 empty ones modified that day, and 5
+  old ones holding a file. Tier 1 said 0 to 45 (it cannot tell empty
+  directories), the sample 40; dave's own approval was refused; carol
+  approved; the daemon removed exactly the 40 (0 errors), skipped the 5
+  non-empty ones, kept the 10 recent ones, and touched no file. Phase D of
   Part 2 repeats this on a real node, in a sandbox.
 
 ---

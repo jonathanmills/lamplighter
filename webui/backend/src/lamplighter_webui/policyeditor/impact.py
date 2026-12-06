@@ -156,6 +156,11 @@ def scope_types(doc: PolicyDoc) -> set[str]:
     return {CONFIG_TO_DB_TYPE[t] for t in doc.policy_type.scope_types}
 
 
+def scope_conditions(doc: PolicyDoc) -> list[Condition]:
+    """The rest of the type's scope (e.g. dircount == 0), as conditions."""
+    return [Condition(attr=a, op=o, value=v) for a, o, v in doc.policy_type.scope_conditions]
+
+
 # --- tier 1: the histogram --------------------------------------------------------
 
 HIST_ATTRS = {"size", "last_access", "last_mod", "type"}
@@ -216,9 +221,13 @@ def estimate(doc: PolicyDoc, cells: list[Cell]) -> Estimate:
     """Tier 1: the policy on every histogram cell."""
     est = Estimate(rules={r.name: [0, 0, 0, 0] for r in doc.rules})
     types = scope_types(doc)
+    scope = scope_conditions(doc)
     unevaluated: set[str] = set()
     for cell in cells:
         if cell.type not in types:
+            continue
+        in_scope = k_and(hist_atom(c, cell, unevaluated) for c in scope)
+        if in_scope is False:
             continue
         est.scope_entries += cell.entries
         est.scope_bytes += cell.bytes
@@ -230,7 +239,7 @@ def estimate(doc: PolicyDoc, cells: list[Cell]) -> Estimate:
             est.high_entries += cell.entries
             est.high_bytes += cell.bytes
             continue
-        v = eval_group(rule.condition, lambda c: hist_atom(c, cell, unevaluated))
+        v = k_and([in_scope, eval_group(rule.condition, lambda c: hist_atom(c, cell, unevaluated))])
         tally = est.rules[rule.name]
         if v is True:
             est.low_entries += cell.entries
@@ -322,8 +331,8 @@ def load_cells(store: Engine) -> tuple[int, int, list[Cell]] | None:
 # --- tier 2: sampling ---------------------------------------------------------------
 
 PATH_ATTRS = {"path", "tree", "name", "iname"}
-SAMPLE_UNSUPPORTED = {"depth", "dircount", "ost_pool", "ost_index"}
-_COLUMNS = {"owner": "uid", "group": "gid", "nlink": "nlink", "projid": "projid"}
+SAMPLE_UNSUPPORTED = {"depth", "ost_pool", "ost_index"}
+_COLUMNS = {"owner": "uid", "group": "gid", "nlink": "nlink", "projid": "projid", "dircount": "dircount"}
 _TIME_COLUMNS = {"last_access": "last_access", "last_mod": "last_mod", "creation": "creation_time",
                  "last_mdchange": "last_mdchange"}
 
@@ -368,7 +377,7 @@ class Row:
 
 def row_atom(c: Condition, row: Row, now: int, unevaluated: set[str]) -> bool | None:
     a = ATTRIBUTES[c.attr]
-    if c.attr in SAMPLE_UNSUPPORTED:
+    if c.attr in SAMPLE_UNSUPPORTED or (c.attr == "dircount" and "dircount" not in row.values):
         unevaluated.add(a.label)
         return None
     if c.attr == "type":
@@ -401,6 +410,28 @@ def row_atom(c: Condition, row: Row, now: int, unevaluated: set[str]) -> bool | 
     if x is None:
         return False
     return compare(c.op, x, x, v)
+
+
+def needs_dircount(doc: PolicyDoc) -> bool:
+    from .schema import _conditions
+    return (any(a == "dircount" for a, _, _ in doc.policy_type.scope_conditions)
+            or any(c.attr == "dircount" for r in doc.rules for c in _conditions(r.condition)))
+
+
+def _dircounts(c: Connection, dir_ids: list) -> dict | None:
+    """Entries per directory (NAMES rows by parent, indexed), for the sampled
+    directories only. None if a batch runs past its statement cap (a huge
+    directory): dircount is then left unevaluated."""
+    q = text("SELECT parent_id, COUNT(*) FROM NAMES WHERE parent_id IN :ids GROUP BY parent_id").bindparams(
+        bindparam("ids", expanding=True))
+    out: dict = {}
+    try:
+        for k in range(0, len(dir_ids), 200):
+            for pid, n in c.execute(q, {"ids": dir_ids[k:k + 200]}).all():
+                out[pid] = int(n)
+    except Exception:                       # noqa: BLE001 - e.g. max_statement_time
+        return None
+    return out
 
 
 def needs_paths(doc: PolicyDoc) -> bool:
@@ -485,7 +516,9 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
     rng = rng or random.Random()
     out = Sample(total_entries=total_entries)
     types = scope_types(doc)
+    scope = scope_conditions(doc)
     paths = needs_paths(doc)
+    counts = needs_dircount(doc)
     unevaluated: set[str] = set()
     with source.connect() as c:
         c.execute(text(f"SET SESSION max_statement_time = {float(statement_seconds)}"))
@@ -514,6 +547,8 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
                     params["b"] = b
                 groups.append(_rows(c, " AND ".join(conds) or "TRUE", params, per))
         named = _attach_paths(c, [r for g in groups for r in g], fs_root) if paths else {}
+        dircounts = (_dircounts(c, [r[0] for g in groups for r in g if _s(r[2]) == "dir"])
+                     if counts else {})
 
     per_stratum = []
     for g in groups:
@@ -526,10 +561,15 @@ def sample(source: Engine, doc: PolicyDoc, total_entries: int, budget: int = 20_
                 continue
             if paths:
                 row.name, row.path = named.get(r[0], (None, None))
+            if counts and dircounts is not None and row.type == "dir":
+                row.values["dircount"] = dircounts.get(r[0], 0)
+            in_scope = k_and(row_atom(cnd, row, now, unevaluated) for cnd in scope)
+            if in_scope is False:
+                continue
             rule = rule_for(doc, classes_of(row.fileclass))
             if rule is None:
                 continue
-            v = eval_group(rule.condition, lambda cnd: row_atom(cnd, row, now, unevaluated))
+            v = k_and([in_scope, eval_group(rule.condition, lambda cnd: row_atom(cnd, row, now, unevaluated))])
             size = row.size or 0
             if v is True:
                 acc[1] += 1

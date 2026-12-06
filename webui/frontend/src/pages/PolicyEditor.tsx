@@ -389,7 +389,7 @@ export function PolicyEditorForm() {
         </div>)}
 
       {ptype.destructive && (
-        <p className="note pe-bad"><b>This policy deletes files.</b> A saved change is a draft: nothing on disk changes until a second
+        <p className="note pe-bad"><b>This policy deletes {ptype.noun}.</b> A saved change is a draft: nothing on disk changes until a second
           person with <code>policy.approve</code> reviews and approves it (never the person who made it). Disabling or deleting it takes
           effect at once.</p>)}
       {stored?.pending_approval && <ApprovalPanel p={stored} onApproved={(files) => {
@@ -501,7 +501,7 @@ export function PolicyEditorForm() {
 
         <div className="span-5 pe-col">
           <Results preview={preview} checking={checking} />
-          <ImpactPanel impact={impact} doc={doc} mayEdit={mayEdit} />
+          <ImpactPanel impact={impact} doc={doc} mayEdit={mayEdit} noun={ptype.noun} />
           {stored && <History p={stored} />}
         </div>
       </div>
@@ -725,7 +725,7 @@ function ApprovalPanel({ p, onApproved }: { p: PePolicy; onApproved: (files: PeF
   // everyone who wrote part of the draft (the server's rule); null: unknown
   const own = p.draft_authors === null || (p.draft_authors ?? [p.author]).includes(me.uid);
   const approve = () => {
-    if (!confirm(`Approve revision ${p.revision} of ${p.id}? Once the daemon reloads its configuration, it deletes the files this policy matches.`)) return;
+    if (!confirm(`Approve revision ${p.revision} of ${p.id}? Once the daemon is restarted, it deletes what this policy matches.`)) return;
     setBusy(true); setMsg(null);
     api.peApprove(p.id, p.revision)
       .then((r) => onApproved(r.files))
@@ -758,14 +758,14 @@ function ApprovalPanel({ p, onApproved }: { p: PePolicy; onApproved: (files: PeF
 
 const pct = (n: number, of: number) => (of ? `${((100 * n) / of).toLocaleString(undefined, { maximumFractionDigits: 1 })} %` : "–");
 
-function Amount({ low, high }: { low: { entries: number; bytes: number }; high: { entries: number; bytes: number } }) {
+function Amount({ low, high, noun = "files" }: { low: { entries: number; bytes: number }; high: { entries: number; bytes: number }; noun?: string }) {
   return low.entries === high.entries && low.bytes === high.bytes
-    ? <><b className="num">{int(low.entries)}</b> files · <b className="num">{bytes(low.bytes)}</b></>
-    : <>between <b className="num">{int(low.entries)}</b> and <b className="num">{int(high.entries)}</b> files ·{" "}
+    ? <><b className="num">{int(low.entries)}</b> {noun} · <b className="num">{bytes(low.bytes)}</b></>
+    : <>between <b className="num">{int(low.entries)}</b> and <b className="num">{int(high.entries)}</b> {noun} ·{" "}
         <b className="num">{bytes(low.bytes)}</b>–<b className="num">{bytes(high.bytes)}</b></>;
 }
 
-function ImpactPanel({ impact, doc, mayEdit }: { impact: PeImpact | null; doc: PeDoc; mayEdit: boolean }) {
+function ImpactPanel({ impact, doc, mayEdit, noun }: { impact: PeImpact | null; doc: PeDoc; mayEdit: boolean; noun: string }) {
   const [sample, setSample] = useState<PeSample | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -782,15 +782,15 @@ function ImpactPanel({ impact, doc, mayEdit }: { impact: PeImpact | null; doc: P
         {!impact ? <p className="muted">Fix the form to see what it selects.</p>
           : !impact.available ? <p className="muted">{impact.reason}</p> : (
           <>
-            <p className="pe-impact"><Amount low={impact.low} high={impact.high} /></p>
-            <p className="muted pe-small">{impact.exact ? "Exact" : "A range"}, out of {int(impact.scope.entries)} files in the policy's scope
+            <p className="pe-impact"><Amount low={impact.low} high={impact.high} noun={noun} /></p>
+            <p className="muted pe-small">{impact.exact ? "Exact" : "A range"}, out of {int(impact.scope.entries)} {noun} in the policy's scope
               ({impact.exact ? pct(impact.low.entries, impact.scope.entries) : `${pct(impact.low.entries, impact.scope.entries)} to ${pct(impact.high.entries, impact.scope.entries)}`}).
               {!impact.exact && impact.unevaluated.length === 0 && " Some thresholds fall between the histogram's bands."}</p>
             {impact.unevaluated.length > 0 && <p className="note pe-small">Not in the histogram: {impact.unevaluated.join(", ")}. Count by sampling to include them.</p>}
             {impact.truncated_lists > 0 && <p className="muted pe-small">{int(impact.truncated_lists)} files have fileclass lists too long to read here; they widen the range.</p>}
             {impact.rules.length > 1 && (
               <table className="data-table">
-                <thead><tr><th>Rule</th><th>Files</th><th>Size</th></tr></thead>
+                <thead><tr><th>Rule</th><th>{noun[0].toUpperCase() + noun.slice(1)}</th><th>Size</th></tr></thead>
                 <tbody>{impact.rules.map((r) => (
                   <tr key={r.rule}><td><code>{r.rule}</code></td>
                     <td>{r.low.entries === r.high.entries ? int(r.low.entries) : `${int(r.low.entries)}–${int(r.high.entries)}`}</td>
@@ -801,8 +801,8 @@ function ImpactPanel({ impact, doc, mayEdit }: { impact: PeImpact | null; doc: P
           <div className="pe-sample">
             <button className="btn btn-ghost pe-small-btn" type="button" onClick={run} disabled={busy}>{busy ? "Sampling…" : "Count by sampling"}</button>
             {sample && (sample.exact
-              ? <p><Amount low={sample.low} high={sample.high} /> <span className="muted pe-small">· every entry read ({int(sample.rows)}), {sample.seconds} s</span></p>
-              : <p>≈ <Amount low={sample.low} high={sample.high} /> <span className="muted pe-small">± {int(sample.margin.entries)} files, ± {bytes(sample.margin.bytes)} (95 %) ·
+              ? <p><Amount low={sample.low} high={sample.high} noun={noun} /> <span className="muted pe-small">· every entry read ({int(sample.rows)}), {sample.seconds} s</span></p>
+              : <p>≈ <Amount low={sample.low} high={sample.high} noun={noun} /> <span className="muted pe-small">± {int(sample.margin.entries)} {noun}, ± {bytes(sample.margin.bytes)} (95 %) ·
                   sample of {int(sample.rows)} entries in {sample.strata} parts, {sample.seconds} s</span></p>)}
             {sample && sample.unevaluated.length > 0 && <p className="muted pe-small">Not evaluated by the sample: {sample.unevaluated.join(", ")}.</p>}
             {err && <p className="error-line pe-small">{err}</p>}

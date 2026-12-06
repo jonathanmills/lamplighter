@@ -308,6 +308,10 @@ class PolicyType:
     attributes: tuple[str, ...]  # condition attributes offered
     triggers: tuple[str, ...]
     scope_types: tuple[str, ...] = ("file",)   # entry types in scope (config names), for the impact preview
+    # the rest of the scope, as conditions (attr, op, value), so the impact
+    # preview evaluates it like a rule's own conditions
+    scope_conditions: tuple[tuple[str, str, object], ...] = ()
+    noun: str = "files"                         # what the policy acts on, for summaries and the preview
 
 
 _COMMON_ATTRS = tuple(ATTRIBUTES)
@@ -328,6 +332,18 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
         sort_attrs=("last_access", "last_mod", "size", "creation", "none"),
         attributes=_COMMON_ATTRS, triggers=TRIGGER_KINDS,
         scope_types=("file", "symlink", "char", "block", "fifo", "socket")),
+    # Robinhood's "rmdir_empty" (doc/templates/includes/rmdir_old.inc).
+    # rmdir(2) removes only empty directories; the recursive variant runs
+    # "rm -rf" through cmd(), which the editor never writes.
+    PolicyType(
+        key="rmdir", title="Remove empty directories",
+        description="Remove empty directories that match (common.rmdir). Changes take effect only after a "
+                    "second person approves them.",
+        destructive=True, action="common.rmdir", scope="type == directory and dircount == 0",
+        status_manager="none", sort_attrs=("last_mod", "last_access", "creation", "none"),
+        attributes=tuple(a for a in _COMMON_ATTRS if a not in ("size", "type", "ost_pool", "ost_index")),
+        triggers=TRIGGER_KINDS, scope_types=("directory",), scope_conditions=(("dircount", "==", 0),),
+        noun="directories"),
 )}
 
 
@@ -399,7 +415,7 @@ def catalog(lustre: bool = True) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "types": [{"key": t.key, "title": t.title, "description": t.description,
-                   "destructive": t.destructive, "action": t.action,
+                   "destructive": t.destructive, "action": t.action, "noun": t.noun,
                    "sort_attrs": list(t.sort_attrs), "triggers": list(t.triggers),
                    "attributes": [a for a in t.attributes if lustre or not ATTRIBUTES[a].lustre]}
                   for t in POLICY_TYPES.values()],

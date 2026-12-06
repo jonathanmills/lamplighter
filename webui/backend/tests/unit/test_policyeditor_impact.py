@@ -116,3 +116,13 @@ def test_missing_times_are_unknown():
 ])
 def test_core_path_patterns(pattern, path, tree, expected):
     assert bool(glob_regex(pattern, whole_tree=tree).match(path)) is expected
+
+
+def test_rmdir_scope_is_unknown_in_the_histogram():
+    """dircount == 0 is not in the histogram: every directory is only 'possibly'."""
+    d = PolicyDoc.model_validate({"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "30d"}]}}]})
+    cells = [cell(typ="dir", modify_days=100, n=7, b=0), cell(typ="dir", modify_days=3, n=2, b=0), cell(n=50)]
+    e = estimate(d, cells)
+    assert (e.low_entries, e.high_entries, e.scope_entries) == (0, 7, 9)   # files are out of scope
+    assert "Directory entries" in e.unevaluated

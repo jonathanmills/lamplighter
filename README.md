@@ -162,7 +162,7 @@ Writing purge policies by hand on a production server is error-prone, and a mist
 - **Two people for anything that deletes.** A purge policy is a draft until a second person, who wrote no part of the change, reviews it and approves it. Disabling or deleting one takes effect at once.
 - **Safe by default.** The editor is off until enabled, and writes no files until an administrator turns writes on: until then it only reports what it would do. Every change is audited and kept in a history.
 
-Policy types so far: **report** (logs what matches, changes nothing) and **purge** (deletes what matches). The design and the first real-world test plan are in [doc/policy-editor.md](doc/policy-editor.md).
+Policy types so far: **report** (logs what matches, changes nothing), **purge** (deletes the files that match) and **remove empty directories** (rmdir; never recursive). Purge and rmdir need the second person's approval. The design and the first real-world test plan are in [doc/policy-editor.md](doc/policy-editor.md).
 
 ### One alerting tool: yours
 
@@ -183,7 +183,7 @@ Perl build helpers are being replaced with Python, and the kernel's `checkpatch.
 | Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine, unchanged, under Lamplighter's names. |
 | Rename to Lamplighter (`lamplighter`, `lamplighter-*`, `lux-find`/`lux-du`, `/etc/lamplighter.d`, packages, `lamplighter-compat`) | Done, following [doc/COMPATIBILITY.md](doc/COMPATIBILITY.md). Upgrading over installed Robinhood RPMs and the engine's full integration suite still need testing on a Linux host with Lustre. |
 | Web UI | Feature-complete with Robinhood's PHP GUI: overview, users and groups, triage with Lustre jobstats, cold data, fileclasses and policies, search, browsing, scheduled reports and graphs, CSV/JSON export, sign-in (OIDC and LDAP), roles and the audit log. |
-| Policy Editor | On `master`, not yet released: report and purge policies from the web UI, checked by the engine's own parser, with an impact preview and two-person approval for purges. Tested in the development environment (an approved purge, run by the real daemon, deleted exactly the files the preview predicted); the first test on a real filesystem is planned ([doc/policy-editor.md](doc/policy-editor.md), Part 2). |
+| Policy Editor | On `master`, not yet released: report, purge and empty-directory (rmdir) policies from the web UI, checked by the engine's own parser, with an impact preview and two-person approval for anything that deletes. Tested in the development environment (approved purge and rmdir policies, run by the real daemon, removed exactly what was predicted and nothing else); the first test on a real filesystem is planned ([doc/policy-editor.md](doc/policy-editor.md), Part 2). |
 | Scale | Designed for 5 to 20 billion entries per filesystem; measured so far only in a development environment, up to 10 million entries (see the release notes). |
 | Checkmk 2.5 plugin | Built and tested against Checkmk's APIs, not yet run on a live site |
 | RPM packaging for Rocky Linux / RHEL 9 | Source RPMs rebuild with `rpmbuild --rebuild`; the engine and web UI packages build and install in a clean Rocky 9.7 container (tested on ARM64; the sources are architecture-neutral) |

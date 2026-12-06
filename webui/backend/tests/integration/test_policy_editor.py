@@ -63,8 +63,8 @@ def test_permissions(client, clean):
 def test_schema_endpoint(client, clean):
     oidc_login(client, "dave", "password")
     s = client.get(f"{API}/schema").json()
-    assert [t["key"] for t in s["types"]] == ["report", "purge"]
-    assert [t["destructive"] for t in s["types"]] == [False, True]
+    assert [t["key"] for t in s["types"]] == ["report", "purge", "rmdir"]
+    assert [t["destructive"] for t in s["types"]] == [False, True, True]
     assert "ost_pool" not in {a["name"] for a in s["attributes"]}        # lustre: false in dev
     assert s["editor"]["index_include"] == '%include "/var/lib/lamplighter/policies.d/index.conf"'
 

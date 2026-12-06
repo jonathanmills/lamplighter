@@ -190,7 +190,7 @@ export interface Triage {
 // ---- Policy Editor (policyeditor_api.py; doc/policy-editor.md) ----------
 export type PeKind = "size" | "duration" | "int" | "pattern" | "name" | "type";
 export interface PeAttribute { name: string; kind: PeKind; label: string; ops: string[]; lustre: boolean; advanced: boolean }
-export interface PeType { key: string; title: string; description: string; destructive: boolean; action: string;
+export interface PeType { key: string; title: string; description: string; destructive: boolean; action: string; noun: string;
   sort_attrs: string[]; triggers: string[]; attributes: string[] }
 export interface PeSchema {
   schema_version: number; types: PeType[]; attributes: PeAttribute[]; entry_types: string[];

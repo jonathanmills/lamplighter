@@ -164,7 +164,7 @@ def test_catalog_lists_only_declared_things():
     names = {a["name"] for a in c["attributes"]}
     assert "ost_pool" not in names and "size" in names
     assert "ost_pool" in {a["name"] for a in catalog(lustre=True)["attributes"]}
-    assert [t["key"] for t in c["types"]] == ["report", "purge"]
+    assert [t["key"] for t in c["types"]] == ["report", "purge", "rmdir"]
 
 
 def test_editor_config_paths():
@@ -190,3 +190,16 @@ def test_purge_rules_need_a_condition():
     d = PolicyDoc.model_validate(ok)
     assert d.policy_type.destructive and "default_action = common.unlink;" in render(d).text
     assert "scope { type != directory }" in render(d).text
+
+
+def test_rmdir_type():
+    d = PolicyDoc.model_validate({"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "30d"}]}}]})
+    text = render(d).text
+    assert "scope { type == directory and dircount == 0 }" in text and "default_action = common.rmdir;" in text
+    assert d.policy_type.destructive
+    from lamplighter_webui.policyeditor.render import summary
+    assert "REMOVES the empty directories that no other rule targets" in summary(d)
+    for attr, value in (("size", "1GB"), ("type", "file")):   # meaningless for empty directories
+        bad({"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
+            "items": [{"attr": attr, "op": "==", "value": value}]}}]}, "not offered")
