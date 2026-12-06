@@ -1097,3 +1097,23 @@ def test_an_orphan_hsm_file_is_protected(schema_env):
     rep = ed.reconcile(apply=True)
     assert rep.protected == ["old_arch.conf"] and "old_arch.conf" in disk(managed)
     assert '%include "old_arch.conf"' in disk(managed)[INDEX_NAME]
+
+
+def test_deleting_one_of_several_hsm_policies_drops_nothing(schema_env):
+    from lamplighter_webui.policyeditor.reconcile import SchemaChange
+    ed, repo, managed, cols = schema_env
+    cols |= LHSM
+    ed.save(arch("arch_fast"), None, "dave")
+    ed.save(arch("arch_slow"), None, "dave")
+    ed.delete("arch_fast", 1, "dave")                    # arch_slow still needs the lhsm columns
+    with pytest.raises(SchemaChange):
+        ed.delete("arch_slow", 1, "dave")                # the last HSM policy: a schema drop
+
+
+def test_the_sites_own_hsm_policies_keep_the_columns(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= LHSM
+    ed.save(arch(), None, "dave")
+    ed.checker.site_uses_manager = lambda m: m == "lhsm"  # e.g. a hand-written lhsm_release
+    ed.delete("arch", 1, "dave")
+    assert repo.get("arch") is None

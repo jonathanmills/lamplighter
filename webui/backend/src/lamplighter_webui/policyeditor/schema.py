@@ -298,7 +298,8 @@ class Trigger(BaseModel):
 
 class RunParams(BaseModel):
     model_config = _STRICT
-    archive_id: int | None = Field(None, ge=0, le=2**32 - 1)   # HSM backend (archive type only)
+    # HSM backend (archive type only); the core reads it as a signed int (str2int)
+    archive_id: int | None = Field(None, ge=0, le=2**31 - 1)
     nb_threads: int | None = Field(None, ge=1, le=256)
     max_action_count: int | None = Field(None, ge=1, le=2**31 - 1)
     max_action_volume: Size | None = None

@@ -255,3 +255,9 @@ def test_archive_type():
     bad({"id": "p", "type": "report", "params": {"archive_id": 1}, "rules": [{"name": "default"}]}, "archive_id")
     assert "archive" not in [t["key"] for t in catalog(lustre=False)["types"]]
     assert "last_archive" not in {a["name"] for a in catalog(lustre=False)["attributes"]}
+
+
+def test_archive_id_fits_the_cores_int():
+    base = {"id": "a", "type": "archive", "rules": [{"name": "default"}]}
+    PolicyDoc.model_validate({**base, "params": {"archive_id": 2**31 - 1}})
+    bad({**base, "params": {"archive_id": 2**31}})

@@ -447,12 +447,30 @@ class Editor:
         if not typed and not on_disk:
             return
         prefix = before.policy_type.column_prefix(old.id) if typed else on_disk
+        if prefix in SHARED_MANAGERS and self._manager_still_used(prefix, old.id):
+            return                                  # shared columns other policies still need: no drop
         columns = self._columns(fresh=True)
         if columns is None or self.has_columns(prefix, columns) or (on_disk and self.has_columns(on_disk, columns)):
             raise SchemaChange(
                 f"{'deleting' if new is None else 'changing the type of'} {old.id} drops its columns from "
                 "Robinhood's database: the daemon will not start until 'lamplighter --alter-db' has run. "
                 "Disable it instead, or confirm the schema change for a maintenance window")
+
+    def _manager_still_used(self, manager: str, policy_id: str) -> bool:
+        """Another policy still uses this shared status manager (another editor
+        policy that keeps a definition on disk, or the site's own config), so
+        removing this one drops no column. Unknown counts as not used."""
+        for row in self.repo.all():
+            if row.id == policy_id:
+                continue
+            try:
+                d = parse_doc(row.doc)
+            except ValidationError:
+                continue
+            if d.policy_type.schema_prefix == manager:
+                return True
+        probe = getattr(self.checker, "site_uses_manager", None)
+        return bool(probe and probe(manager))
 
     def stage_schema(self, policy_id: str, staged: bool, user: str) -> dict:
         """An operator stages (or unstages) a schema change: the policy's file

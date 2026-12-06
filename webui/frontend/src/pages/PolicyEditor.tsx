@@ -544,7 +544,7 @@ export function PolicyEditorForm() {
 
         <div className="span-5 pe-col">
           <Results preview={preview} checking={checking} />
-          <ImpactPanel impact={impact} doc={doc} mayEdit={mayEdit} noun={ptype.noun} />
+          <ImpactPanel impact={impact} doc={doc} mayEdit={mayEdit} noun={ptype.noun} ptypeScope={ptype.scope_unknown} />
           {stored && <History p={stored} />}
         </div>
       </div>
@@ -856,7 +856,8 @@ function Amount({ low, high, noun = "files" }: { low: { entries: number; bytes: 
         <b className="num">{bytes(low.bytes)}</b>–<b className="num">{bytes(high.bytes)}</b></>;
 }
 
-function ImpactPanel({ impact, doc, mayEdit, noun }: { impact: PeImpact | null; doc: PeDoc; mayEdit: boolean; noun: string }) {
+function ImpactPanel({ impact, doc, mayEdit, noun, ptypeScope = null }: { impact: PeImpact | null; doc: PeDoc; mayEdit: boolean; noun: string;
+  ptypeScope?: string | null }) {
   const [sample, setSample] = useState<PeSample | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -881,7 +882,15 @@ function ImpactPanel({ impact, doc, mayEdit, noun }: { impact: PeImpact | null; 
                   which of them the policy's scope keeps (for example, only empty ones). Count by sampling for the real figure.</p>}
             {!impact.exact && impact.unevaluated.length === 0 && impact.scope.exact &&
               <p className="muted pe-small">Some thresholds fall between the histogram's bands.</p>}
-            {impact.unevaluated.length > 0 && <p className="note pe-small">Not in the histogram: {impact.unevaluated.join(", ")}. Count by sampling to include them.</p>}
+            {(() => {
+              // the type's own unknown scope (e.g. HSM status) is beyond the sample too
+              const scopeOnly = ptypeScope ? impact.unevaluated.filter((u) => u !== ptypeScope) : impact.unevaluated;
+              return <>
+                {scopeOnly.length > 0 && <p className="note pe-small">Not in the histogram: {scopeOnly.join(", ")}. Count by sampling to include them.</p>}
+                {ptypeScope && impact.unevaluated.includes(ptypeScope) &&
+                  <p className="muted pe-small">Unknown to the preview, sampling included: {ptypeScope}. The engine's own count is the reference.</p>}
+              </>;
+            })()}
             {impact.truncated_lists > 0 && <p className="muted pe-small">{int(impact.truncated_lists)} entries have fileclass lists too long to read here; they widen the range.</p>}
             {impact.rules.length > 1 && (
               <table className="data-table">
@@ -899,7 +908,8 @@ function ImpactPanel({ impact, doc, mayEdit, noun }: { impact: PeImpact | null; 
               ? <p><Amount low={sample.low} high={sample.high} noun={noun} /> <span className="muted pe-small">· every entry read ({int(sample.rows)}), {sample.seconds} s</span></p>
               : <p>≈ <Amount low={sample.low} high={sample.high} noun={noun} /> <span className="muted pe-small">± {int(sample.margin.entries)} {noun}, ± {bytes(sample.margin.bytes)} (95 %) ·
                   sample of {int(sample.rows)} entries in {sample.strata} parts, {sample.seconds} s</span></p>)}
-            {sample && sample.unevaluated.length > 0 && <p className="muted pe-small">Not evaluated by the sample: {sample.unevaluated.join(", ")}.</p>}
+            {sample && sample.unevaluated.filter((u) => u !== ptypeScope).length > 0 &&
+              <p className="muted pe-small">Not evaluated by the sample: {sample.unevaluated.filter((u) => u !== ptypeScope).join(", ")}.</p>}
             {err && <p className="error-line pe-small">{err}</p>}
           </div>)}
         <p className="muted pe-small">Estimates. The engine's own count (<code>lamplighter-report --status-info</code>, or a log-only run) is the reference.</p>

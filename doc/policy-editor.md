@@ -498,10 +498,14 @@ confirms them on a real node with the deployed build.
     **shared** by every HSM policy, so its columns are `lhsm_*` and its
     attributes `lhsm.last_archive` and `lhsm.last_restore` (not the policy's
     name): on a site that already runs an HSM policy the columns exist and the
-    policy is ready at once. Deleting one, or changing its type, is treated as
-    a possible schema drop (the editor cannot tell whether other HSM policies
-    keep the columns), so it asks for a confirmation. The impact preview cannot
-    know a file's HSM status, so it gives a range. It deletes nothing (release
+    policy is ready at once. Deleting one, or changing its type, drops the
+    columns only if no other policy uses the `lhsm` manager: the editor checks
+    its other policies and the site's own configuration (the main file and
+    everything it includes), and asks for a confirmation only when none does,
+    or when the site's configuration cannot be read. `archive_id` is at most
+    2^31 - 1 (the core reads it as a signed int). The impact preview cannot
+    know a file's HSM status, so it gives a range, and says so (sampling cannot
+  know it either). It deletes nothing (release
     and hsm_remove, which free data, are not offered).
 
   Purge and rmdir are destructive: they need the two-person rule, and each of
