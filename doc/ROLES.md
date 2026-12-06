@@ -16,6 +16,20 @@ the web UI.
 
 ## Who can delete data
 
+Two principles decide it:
+
+1. **Every user may always delete their own files.** It is their right
+   under the filesystem's own permissions (POSIX, and Lustre), whatever
+   their web UI role, or none: Lamplighter never takes it away and never
+   asks anyone's approval for it. Today they do it on the filesystem with
+   `rm`, exactly as the filesystem allows (write permission on the
+   directory, and the sticky bit). A self-service way from the web UI is
+   planned, done **as the user** so the filesystem still decides
+   (`doc/policy-editor.md`, "Self-service deletion").
+2. **Deleting files owned by others takes two people:** a data manager
+   identifies what to delete, and management confirms it. The rest of this
+   section is about that.
+
 **No one can delete a file from the web UI.** There is no delete button for
 files anywhere in it. Data is deleted only by the `lamplighter` daemon
 running a destructive policy (purge, or remove empty directories), and an
@@ -49,11 +63,8 @@ Also:
 **Outside the web UI, Lamplighter's roles do not apply.** Be explicit with
 your security team about these paths:
 
-- **Users on the filesystem** delete with `rm` whatever POSIX lets them
-  (write permission on the directory, and the sticky bit). Lamplighter
-  neither grants nor restricts that. A self-service deletion feature, done
-  as the user so the filesystem decides, is a later design
-  (`doc/policy-editor.md`, "Self-service deletion").
+- **Users on the filesystem** delete their own files (principle 1) with
+  `rm`, as POSIX lets them. Lamplighter neither grants nor restricts that.
 - **Root on the Lamplighter host** can write purge policies by hand in the
   site configuration (`/etc/lamplighter.d/<fs>.conf` and what it includes)
   or run one with `lamplighter --run`. No two-person rule applies there:

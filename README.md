@@ -166,11 +166,15 @@ Policy types so far: **report** (logs what matches, changes nothing), **purge** 
 
 ### Who can do what, and who can delete data
 
-**No one can delete a file from the web UI.** It has no delete button for files. Data is deleted only by the `lamplighter` daemon running a destructive policy (purge, or remove empty directories), and a policy made in the web UI is put in force only by **two different people**: one identifies what to delete, and management confirms it.
+Two principles decide who can delete data:
+
+1. **Every user may always delete their own files.** That is their right under the filesystem's own permissions (POSIX, and Lustre), and Lamplighter never takes it away or asks anyone's approval for it. Today they do it on the filesystem itself, with `rm`, exactly as the filesystem allows; a self-service way to do it from the web UI, done as the user so the filesystem still decides, is planned.
+2. **Deleting files owned by others takes two people.** A data manager identifies what to delete, and management confirms it. No one can delete a file directly from the web UI (it has no delete button for files): data is deleted only by the `lamplighter` daemon running a destructive policy (purge, or remove empty directories) that those two people have put in force.
 
 | | `user` | `viewer` | `manager` | `data-manager` | `policy-editor` | `approver` | `management-approver` | `admin` |
 |---|---|---|---|---|---|---|---|---|
-| See their own files | yes | yes | yes | yes | – | – | – | yes |
+| **Delete their own files** (on the filesystem, as POSIX allows; no approval) | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** |
+| See their own files in the web UI | yes | yes | yes | yes | – | – | – | yes |
 | See everyone's files, usage and cold data | – | – | yes | yes | – | – | – | yes |
 | Export lists of paths and owners | – | – | – | yes | – | – | – | yes |
 | See policies, their impact and history | – | – | yes | yes | yes | yes | yes | yes |
@@ -182,7 +186,7 @@ Policy types so far: **report** (logs what matches, changes nothing), **purge** 
 
 - **Nobody confirms their own change**, and **administrators cannot confirm deletions** unless the site deliberately gives them an approver role. A `manager` sees everything and changes nothing; managers confirm by holding `management-approver` as well.
 - Roles are mapped to LDAP groups in the web UI's configuration file only; no one can change them from the web UI.
-- **Outside the web UI these roles do not apply:** users delete their own files with `rm` as the filesystem allows, and root on the Lamplighter host can write purge policies by hand in the site configuration.
+- **Outside the web UI these roles do not apply:** deleting one's own files is the filesystem's business (above), and root on the Lamplighter host can write purge policies by hand in the site configuration.
 
 The full chart, every permission of every role, and every path by which data can be deleted, is [doc/ROLES.md](doc/ROLES.md). It is checked against the code on every test run.
 
