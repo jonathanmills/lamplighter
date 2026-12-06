@@ -1,5 +1,56 @@
 # Lamplighter release notes
 
+## Next feature release (unreleased; version to be decided)
+
+### New: the Policy Editor
+
+Create, change and delete policies in the web UI (Data › Policy editor),
+without editing configuration files by hand. Design and test plan:
+`doc/policy-editor.md`.
+
+- **Hand-written configuration is never edited.** Each policy made in the
+  UI is stored in the web UI's own schema (`lamplighter_webui`, migrations
+  009 to 011) and written to its own file in `/var/lib/lamplighter/policies.d/`.
+  The site's configuration pulls them all in with one line:
+  `%include "/var/lib/lamplighter/policies.d/index.conf"`. The package
+  creates that index empty, so the line can be added at once.
+- **Checked twice:** by one schema as you type (only declared fields and
+  values; strings can never escape their place in the syntax), then by the
+  engine's own parser (`lamplighter --test-syntax`) against the whole
+  configuration, on a scratch copy in which every `password_file` points at
+  a dummy: the web UI never needs Robinhood's database password.
+- **Types:** `report` (logs what matches, changes nothing) and `purge`
+  (Robinhood's `cleanup` template: `common.unlink`; each rule needs a
+  condition).
+- **Two-person approval for purges.** A saved purge is a draft; the files
+  keep the last approved revision until someone with `policy.approve` who
+  wrote no part of the change reviews its diff and approves it. Disabling
+  or deleting one takes effect at once.
+- **Impact preview:** files and bytes a policy would select, from a
+  histogram the collector now keeps (`collector.impact_hist`, one more
+  parallel pass, 4.8 s at 10 million entries), exact on band edges and a
+  range otherwise; and "Count by sampling", a bounded stratified sample.
+  Neither scans `ENTRIES` on a request.
+- **Reconcile** keeps the files equal to the stored policies: missing files
+  rewritten, changed ones copied to history and rewritten, unknown ones
+  quarantined, never deleted; an identity guard against restored copies;
+  adoption of editor-written files. Old history copies are pruned
+  (`policy_editor.history_keep_days`, `history_keep_min`).
+- **Off by default, and report-only until writes are enabled**
+  (`policy_editor.enabled`, `policy_editor.write_enabled`). SIGHUP does not
+  reload policies in the engine, so after a change the daemon is restarted.
+- **Permissions:** `policy.view`, `policy.edit`, `policy.reconcile`,
+  `policy.approve`; roles `policy-editor` and `policy-approver`; data
+  managers may view policies.
+- **Packaging:** the `lamplighter-webui` RPM owns
+  `/var/lib/lamplighter/policies.d` (and its history and quarantine
+  directories), and the service may write only there.
+- **Not yet tested on a real filesystem.** Everything was tested in the
+  development environment, including a purge approved by a second person
+  and run by the real daemon, which deleted exactly the 2,688 files the
+  preview predicted. Part 2 of `doc/policy-editor.md` is the first
+  real-world test.
+
 ## 1.1.1 (unreleased)
 
 ### Fixes

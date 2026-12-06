@@ -92,6 +92,10 @@ DOC_SHOTS = [
     ("carol", "/reports/{report}", "dark", 1440, "reports"),
     ("erin", "/browse", "light", 1440, "browse-own"),
     (None, "/auth/login", "dark", 1440, "sign-in"),
+    # the Policy Editor: a policy with its summary and impact, and a purge
+    # draft as the second person sees it (tools/seed_policies.py)
+    ("dave", "/policy-editor/edit/stale_genomics", "dark", 1440, "policy-editor"),
+    ("carol", "/policy-editor/edit/purge_old_genomics", "light", 1440, "policy-approval"),
     # the Blue theme (1.1)
     ("dave", "/", "blue", 1440, "overview-blue"),
     ("dave", "/triage", "blue", 1440, "triage-blue"),

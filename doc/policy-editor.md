@@ -1,7 +1,10 @@
 # Policy Editor: design and first real-world test
 
-Status: design draft, updated 2026-12-05. Being built on branch
-`policyeditor/0-foundation`.
+Status: built on `master` (2026-12-05): the foundation, the impact preview,
+and the report and purge types with two-person approval. Not yet released, and
+not yet tested on a real filesystem (Part 2). Tested in the development
+environment, where an approved purge run by the real daemon deleted exactly
+the files the impact preview predicted.
 
 This document has two parts:
 - Part 1, the design: what the Policy Editor does and how it is built.
@@ -44,13 +47,14 @@ hand-written config.
 
 ## Branch plan
 - Branch prefix: `policyeditor/<n>-<name>`, parallel to `rust/<n>-<name>`.
-- `policyeditor/0-foundation`: everything not specific to one policy type:
-  schema mechanism, config generator, validator interface, state table and
-  reconcile, atomic write path, group-based authorization, audit log.
-- `policyeditor/1-impact`: the impact preview (see "Impact preview").
-- One branch per supported policy type afterwards (`policyeditor/2-purge`,
-  `policyeditor/3-archive`, ...), mostly adding schema entries and small UI
-  details.
+- `policyeditor/0-foundation` (merged): everything not specific to one
+  policy type: schema mechanism, config generator, validator interface, state
+  table and reconcile, atomic write path, group-based authorization, audit
+  log, the pages and the packaging. The `report` type proves it.
+- `policyeditor/1-impact` (merged): the impact preview (see "Impact preview").
+- `policyeditor/2-purge` (merged): the purge type and the two-person rule.
+- One branch per further policy type (`policyeditor/3-archive`, ...), mostly
+  adding schema entries and small UI details.
 - Editor and Rust conversion should be able to proceed in parallel with few
   merge conflicts. Likely friction points: shared build files (Makefile.am,
   configure.ac, spec file, webui dependency manifests), CLAUDE.md, ChangeLog.
@@ -72,12 +76,14 @@ The code will be committed before it can be tested for real. Layers:
    accepts.
 4. Reconcile tests: temp directory, test database, stubbed validator; one case
    per rule in "State and reconciliation", including the identity guard.
-5. Optional behavior test: a container with MariaDB and a scratch directory
-   (POSIX mode): scan a small tree and run a policy in dry-run or log-only mode
-   to check which files a rule selects. Verify feasibility in the fork first.
-6. Safeguard until the first live test: ship the write path and the startup
-   reconcile behind a config flag, with reconcile in REPORT-ONLY mode
-   ("would regenerate X, would quarantine Y") by default.
+5. Behavior test (done in the development environment, which has MariaDB and a
+   scanned tmpfs tree in POSIX mode): a report policy written by the editor was
+   run by the real daemon and acted on exactly the files a SQL count predicted;
+   a purge approved by a second person deleted exactly the files the impact
+   preview predicted, and nothing else.
+6. Safeguard until the first live test: the write path and the startup
+   reconcile are behind `policy_editor.write_enabled`, off by default, with
+   reconcile in REPORT-ONLY mode ("would regenerate X, would quarantine Y").
 Then run Part 2 of this document on the test node.
 
 ## Flow
@@ -580,8 +586,13 @@ Same discipline as Phase 6 of the core plan; each step gated on the last.
 2. Log-only, one file: `--run="<policy>(target=file:<path>)" --once`.
    Verify a log line, and that `stat` shows no change.
 3. Log-only, `target=all`: the acted-on set must equal the inventory exactly.
-4. Real action, one file, then verify only that file changed.
-5. Real action, `target=all`, then a `--readlog`, then verify the count is zero.
+4. Real action: change the policy's type to purge (or create a purge with the
+   same rules), and have a second person approve it in the UI (the drafter's
+   own approval must be refused). Confirm the file appears only after the
+   approval, then restart the daemon. Then one file, and verify only that file
+   changed.
+5. Real action, `target=all`, then a `--readlog`, then verify the count is zero,
+   and that the number of files acted on equals the impact preview's count.
 Reminders: a policy with no trigger and no `--target` is silently disabled
 (exit 0, nothing done). A log-only action does not mark entries as handled, so
 it is the right rehearsal. After a policy's own action the database is stale
@@ -626,10 +637,12 @@ directory and the history/quarantine directories before and after.
 ## Phase F: Authorization and audit
 Sign in through the real Keycloak/LDAP path with accounts in each group.
 1. A viewer can see policies and cannot create, edit or delete.
-2. An editor can create and edit non-destructive types.
-3. Creating or changing a destructive type (purge, rmdir) by an editor does
-   not take effect until an approver approves it; the drafter cannot approve
-   their own.
+2. An editor (role `policy-editor`) can create and edit non-destructive types,
+   and can save purge drafts that change nothing on disk.
+3. Creating or changing a destructive type (purge) does not take effect until
+   an approver (role `policy-approver`) approves it; nobody who wrote any part
+   of the change can approve it, admins included, and the approval panel hides
+   its button for them. Disabling or deleting a purge takes effect at once.
 4. Every create, update and delete appears in the audit log with who, when and
    the before/after config.
 Report back: screenshots or output per role, and the audit log entries.

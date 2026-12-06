@@ -170,6 +170,7 @@ PY
         # a few pages into doc/screenshots (committed).
         "$SELF" collect >/dev/null && "$SELF" jobstats >/dev/null || exit 1
         compose exec -T webui python /devenv/tools/seed_reports.py >/dev/null || exit 1
+        compose exec -T webui python /devenv/tools/seed_policies.py >/dev/null || exit 1
         rm -rf .shots/docs
         # one retry: headless Chromium can stall at start-up
         for attempt in 1 2; do

@@ -10,8 +10,8 @@ were proposed, not a priority.
 **Release plan (decided 2026-11-28):**
 - **1.1:** the Blue theme (item 1, done) and the first steps of the Rust
   work (item 2).
-- **Not in 1.1:** the policy editor (item 3), quota emails (item 4) and
-  support tickets (item 5).
+- **Not in 1.1:** the policy editor (item 3; built on `master` since),
+  quota emails (item 4) and support tickets (item 5).
 
 **Before tagging 1.1 (done 2026-12-02):**
 - Screenshots of the Blue theme for `README.md`, next to the existing
@@ -73,7 +73,7 @@ rule "leave the C engine alone" stands.
 
 ---
 
-## 3. Policy editor
+## 3. Policy editor (built on master, 2026-12-05; not yet released)
 
 **Idea:** create, edit and delete policies from the web UI, without
 hand-editing configuration files.
@@ -82,26 +82,39 @@ hand-editing configuration files.
 mistakes in purge policies are costly. A form with validation, previews
 and an audit trail is safer.
 
-**Design:** `doc/policy-editor.md` (written 2026-12-02, to revisit
-before any code). In short:
-- UI-managed policies are generated from structured specs into their
-  own files under `/var/lib/lamplighter/policies.d/<fs>/`, pulled in by
-  one `%include` of an index file. Hand-written configuration is never
-  touched, and its policies are protected.
-- A type catalog, then a form limited to that type, with a summary
-  sentence, the generated text, and a preview of example files (never
-  a count, so never a full scan).
-- Two-tier validation: a shared schema, then the real parser.
-- Roles (decided): a new read-only `manager` role; `data-manager` may
-  edit every type except rmdir and checksum; `admin` does everything,
-  including approval.
-- Every change is a change request in `lamplighter_webui`. Destructive
-  ones need an admin's approval, bound to the content hash.
-- A root helper on the daemon host pulls approved changes, re-checks
-  them against its own rules (the type catalog, no `cmd`, run limits at
-  or below a site ceiling it alone holds), validates the whole
-  configuration, installs atomically with history, restarts the
-  daemon, and rolls back if the restart fails.
+**Built** (design and test plan: `doc/policy-editor.md`, rewritten
+2026-12-05; branches `policyeditor/0-foundation`, `1-impact`, `2-purge`,
+all merged):
+- Policies stored in `lamplighter_webui` and rendered to their own files
+  in `/var/lib/lamplighter/policies.d/`, pulled in by one `%include` of
+  `index.conf`; hand-written configuration is never touched.
+- A type catalog, then a form limited to that type, with a plain-English
+  summary, the exact generated text, and an impact preview (a range from
+  the collector's histogram, or a bounded sample; never a full scan).
+- Two-tier validation: one shared schema, then the engine's own parser.
+- Types: report and purge. Purge needs a second person's approval.
+- Reconcile, identity guard, adoption, history and quarantine; off by
+  default and report-only until writes are enabled.
+
+**Changed from the first design (2026-12-02):** the web UI writes the
+files itself (no root helper on the daemon host), permissions are
+`policy.*` with roles `policy-editor` and `policy-approver` (not a
+`manager` role, and not admin-only approval), and the preview shows
+counts from the collector's histogram instead of example files.
+
+**Still open:**
+- The first test on a real filesystem (`doc/policy-editor.md`, Part 2).
+- More types (archive, rmdir, checksum), each on its own branch.
+- Decided 2026-12-02, not yet built: policy editing and approval only with
+  an OIDC sign-in (Keycloak, with its second factor), so a site on LDAP
+  password login can view policies but not change them
+  (`doc/webui-design.md`, 4.1).
+- From the first design, not carried into the rewrite: a site-wide ceiling
+  on run limits, and approvals a separate process could verify (a signed
+  token bound to the content), so that a compromised web UI could not
+  forge one.
+- The daemon does not reload policies on SIGHUP; restarting it after a
+  change is manual.
 
 **Fit:** Robinhood configuration files keep working unchanged when
 copied to `/etc/lamplighter.d/`; the editor is an optional addition,
