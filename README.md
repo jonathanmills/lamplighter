@@ -154,7 +154,7 @@ A tool that shows who owns every file on a shared filesystem needs proper access
 
 ### Policies from the web interface, safely (new in 1.2)
 
-Writing purge policies by hand on a production server is error-prone, and a mistake deletes data. The **Policy Editor** lets administrators create, change and delete policies in the web UI instead, with every step checked:
+Writing purge policies by hand on a production server is error-prone, and a mistake deletes data. The **Policy Editor** lets data managers create, change and delete policies in the web UI instead, with every step checked, and management confirms any that delete data:
 
 - **Your configuration is never edited.** Each policy made in the UI is written to its own file in `/var/lib/lamplighter/policies.d/`, which your hand-written configuration pulls in with one `%include` line. The files are ordinary Robinhood configuration.
 - **Nothing is written that the engine would reject.** Each change is checked by a schema as you type, then by the engine's own configuration parser (`lamplighter --test-syntax`) against your whole configuration.
@@ -162,7 +162,7 @@ Writing purge policies by hand on a production server is error-prone, and a mist
 - **Two people for anything that deletes.** A purge policy deletes data owned by others, so it is a draft until a second person, who wrote no part of the change, confirms it: data managers identify what to delete, and management confirms. System administrators do not approve unless the site says so. Disabling or deleting one takes effect at once.
 - **Safe by default.** The editor is off until enabled, and writes no files until an administrator turns writes on: until then it only reports what it would do. Every change is audited and kept in a history.
 
-Policy types so far: **report** (logs what matches, changes nothing), **purge** (deletes the files that match), **remove empty directories** (rmdir; never recursive), **checksum** (computes and verifies file checksums) and **archive** (Lustre HSM: copies new and modified files to the archive). Purge and rmdir need the second person's approval. Checksum and archive add columns to Robinhood's database (archive shares them with the site's other HSM policies), so it takes effect only through a maintenance step the page spells out (`lamplighter --alter-db`), and the editor never lets the daemon fail to start over it. The design and the first real-world test plan are in [doc/policy-editor.md](doc/policy-editor.md).
+Policy types so far: **report** (logs what matches, changes nothing), **purge** (deletes the files that match), **remove empty directories** (rmdir; never recursive), **checksum** (computes and verifies file checksums) and **archive** (Lustre HSM: copies new and modified files to the archive). Purge and rmdir delete data, so management confirms them before they take effect ([who can do what](#who-can-do-what-and-who-can-delete-data)). Checksum and archive add columns to Robinhood's database (archive shares them with the site's other HSM policies), so it takes effect only through a maintenance step the page spells out (`lamplighter --alter-db`), and the editor never lets the daemon fail to start over it. The design and the first real-world test plan are in [doc/policy-editor.md](doc/policy-editor.md).
 
 ### Who can do what, and who can delete data
 
