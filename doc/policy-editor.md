@@ -1,6 +1,7 @@
 # Policy Editor: design and first real-world test
 
-Status: design draft, updated 2026-12-05. Nothing here is built yet.
+Status: design draft, updated 2026-12-05. Being built on branch
+`policyeditor/0-foundation`.
 
 This document has two parts:
 - Part 1, the design: what the Policy Editor does and how it is built.
@@ -11,8 +12,8 @@ This document has two parts:
 Related documents: `lamplighter-test-plan.md` (the core test plan, whose
 conventions Part 2 follows).
 
-Items under "Open questions" in Part 1 must be verified before building;
-Phase A of Part 2 answers the ones that need a real node.
+"Syntax checker and parser" in Part 1 records what the spike found in the
+dev environment; Phase A of Part 2 confirms it on a real node.
 
 ---
 
@@ -126,7 +127,7 @@ Then run Part 2 of this document on the test node.
      swapped in). Only Tier 2 may authorize a write.
    - v1 implementation of Tier 2: shell out to the core's syntax-check mode,
      `lamplighter -f <conf> --test-syntax` (it parses and exits; see the core
-     test plan, Phase 2). Wrap it behind a small interface,
+     test plan, Phase 2, and "Syntax checker and parser" below). Wrap it behind a small interface,
      `validate(candidate_config) -> ok | list of errors`, so it can later be
      swapped for a faster stdin/library entry point from the Rust work.
    - Calling the checker: argument list (never a shell string), unprivileged,
@@ -147,7 +148,9 @@ Then run Part 2 of this document on the test node.
    - Filename comes from a validated slug [a-z0-9_-]+, never raw user text.
    - Write to a temp file in the target directory, fsync, then atomic rename.
    - Before overwrite or delete, keep a backup (move to a disabled/history dir).
-   - Make the running daemon pick up the change (mechanism to be confirmed).
+   - Make the running daemon pick up the change: SIGHUP does not reload
+     policies, so the editor reports "restart required" (see "Syntax checker
+     and parser" below).
 
 ## State and reconciliation
 Classical Robinhood keeps state only in static config files. Lamplighter's
@@ -157,42 +160,38 @@ webui adds a state store, WITHOUT changing how the core works.
   definitions ("desired state"). Config files in the UI-managed directory are
   rendered output.
 - The core still reads only the files. The core never reads this table.
-- DECISION (2026-12-05): the state lives in ONE EXTRA TABLE in the existing
-  Lamplighter database, not in a separate schema. This keeps configuration,
-  backup and restore simple (one database, one dump, one set of credentials).
-  The trade-off is that the table shares the lifecycle of a database that is
-  otherwise a rebuildable mirror, so the guards below are REQUIRED:
-  1. Distinct table name: prefix `webui_` (e.g. `webui_policies`), so it is
-     clearly not part of the Robinhood schema. Verify on the test node that
-     the core's own schema tools (alter/recreate commands) leave unknown
-     tables alone.
-  2. Table-level grants: the editor's database user gets SELECT on the
-     metadata tables (impact preview only) and read/write only on the
-     `webui_` table(s). It must not be able to write to the mirror tables.
-  3. Identity guard against restored copies: each row records the filesystem
-     name and the database name it was written under. On startup, if the
-     configured values do not match what the rows recorded (for example a
-     production dump restored under a different name for testing), the editor
-     stays in report-only mode, writes no files, and requires an explicit
-     operator confirmation to proceed. This prevents a test copy from
-     regenerating production policy files.
-  4. Separate small backup of just the `webui_` table(s), taken before ANY
-     restore or recreate of the mirror, and kept independently. Restoring the
-     mirror from an older dump would otherwise silently roll back policy
-     edits. The table is tiny, so this can run often.
+- DECISION (2026-12-05, revised the same day): the state lives in the web
+  UI's own schema, `lamplighter_webui` (the `store` database in the web UI's
+  `config.yaml`), next to the collector's tables and the audit log. It does
+  NOT go in Robinhood's database: the web UI only reads that one (the
+  `database` connection, ideally a replica), and Robinhood's schema is never
+  changed. The tables are added by a numbered migration like every other
+  `lamplighter_webui` table, so they are created, upgraded and backed up the
+  same way. Restoring or recreating Robinhood's database (a rebuildable
+  mirror) therefore cannot roll back policy edits, and the core's schema
+  tools never see these tables.
+- Identity guard against restored copies (still REQUIRED): each row records
+  the filesystem name and the Robinhood database name it was written under.
+  On startup, if the configured values do not match what the rows recorded
+  (for example a production `lamplighter_webui` dump restored on a test node),
+  the editor stays in report-only mode, writes no files, and requires an
+  explicit operator confirmation to proceed. This prevents a test copy from
+  regenerating production policy files.
 
-Schema (deliberately simple, no complex relational design):
+Schema (deliberately simple, no complex relational design), table
+`policies` in `lamplighter_webui`:
 - `id`: primary key, the validated slug.
-- `created_at`, `modified_at`.
+- `created_at`, `modified_at`, `modified_by`.
 - `fs_name`, `db_name`: the identity recorded for the guard above.
-- `doc`: the whole policy as a JSON document (use `JSON` or `LONGTEXT`;
-  FULLTEXT is a search index, not a storage type, and is not needed).
-  The document includes `schema_version` so the generator can migrate old
-  documents, and the policy type.
+- `doc`: the whole policy as a JSON document (`LONGTEXT` with a `JSON_VALID`
+  check). The document includes `schema_version` so the generator can
+  migrate old documents, and the policy type.
 - `revision`: integer, incremented on each change, for optimistic concurrency
   (detect two admins editing the same policy).
-- Optional: `enabled` flag; a separate append-only history table, also
-  `webui_`-prefixed, for audit (may replace file backups).
+- `enabled` flag.
+- `policy_history`: append-only, one row per change (revision, who, when,
+  the document and the rendered text before and after). The general
+  `audit_log` also records each change.
 
 Rendering must be deterministic: the same document always produces
 byte-identical file text, so reconcile can compare rendered text (or hashes)
@@ -215,8 +214,19 @@ Reconcile on webui startup:
    syntax): do NOT write it, flag it prominently in the UI, and keep starting
    up. A missing purge policy is safe (it simply does not run); a wrongly
    regenerated one is not.
-8. One-time first-run "adopt existing files" step, so existing policies are
-   imported into the table instead of being quarantined.
+8. Editor-written files with no row (the first run, or rows lost to a restore
+   of `lamplighter_webui`) are never quarantined automatically: nothing in the
+   directory changes, saves included, until an operator adopts them into the
+   table (or moves them away).
+9. `index.conf` always exists: the package creates it empty, and the web UI
+   recreates it if missing, in every mode (writes off included). The core does
+   not start when an included file is missing, and an empty index loads no
+   policy.
+10. Replacing a file never leaves a gap: the old file is copied to history, then
+   the new one is renamed over it. A file with a wanted name that cannot be
+   read (a symlink, non-UTF-8 bytes, too large) is quarantined and rewritten.
+11. A checker run that cannot complete (timeout, busy) blames no policy: the
+   reconcile stops with "checker unavailable" and changes nothing.
 
 Other triggers: a periodic or on-demand drift check (to catch `rm -f` while the
 webui is running). If the daemon is running when files are regenerated, it
@@ -276,13 +286,13 @@ Details:
   "Generated by the Lamplighter Policy Editor. Do not edit by hand; changes
   will be overwritten. Edit this policy in the web UI." The header must NOT
   contain a timestamp or anything else that varies between renders, or the
-  byte-for-byte comparison in reconcile breaks. Confirm the config syntax's
-  comment character first (open question).
+  byte-for-byte comparison in reconcile breaks. The header uses `#`
+  (confirmed by the spike).
 - The package should own `/var/lib/lamplighter` (and `policies.d`), as it now
   owns `/var/log/lamplighter` (core test plan, Finding 8). Owned by the editor's
   service user; readable by the daemon's user.
-- The files are regenerable from the database, so the database (including the
-  separate `webui_` table backup) is what needs backing up, not this directory.
+- The files are regenerable from the database, so the `lamplighter_webui`
+  schema is what needs backing up, not this directory.
 - SELinux enforcing is out of scope for v1 (see Scope and boundaries).
 
 ## Relationship to the C-to-Rust conversion
@@ -291,22 +301,75 @@ The config parser is a natural early Rust target. A validate-only entry point
 authoritative Tier 2 check essentially for free. That change touches the core,
 so it belongs on a `rust/` branch; the editor must not depend on it for v1.
 
-## Open questions
-Verify before building. Phase A of Part 2 answers the ones that need a real
-node.
-- Does %include accept a directory or wildcard, or one explicit file per line?
-  If the latter, the editor must also maintain an index file.
-- How does the config parser take its input (filename only, or stdin /
-  library call)?
-- How does the running daemon reload config (signal, restart, next run)?
-- The syntax-check command is `lamplighter -f <conf> --test-syntax`. Still to
-  confirm: its exit codes, whether its error output includes line numbers,
-  whether it needs a database connection, and whether it follows %include.
-- Do the core's schema tools (alter/recreate) leave an extra `webui_` table
-  alone?
-- Which comment syntax does the config accept, so the generated-file header
-  parses cleanly?
-- Which policy types, attributes, and trigger kinds to support in v1.
+## Syntax checker and parser: answers from the spike (2026-12-05)
+Found by reading the core's source and running `lamplighter --test-syntax`
+(the 1.1.0 C build, POSIX flavor) in the dev environment. Phase A of Part 2
+confirms them on a real node with the deployed build.
+
+- **`%include` takes one file, never a directory or a wildcard** (a directory
+  makes the scanner fail with exit 2; a wildcard is "No such file"). A
+  relative name is relative to the including file, and includes nest up to 10
+  deep. So the editor maintains `index.conf` in the managed directory, with one
+  relative `%include` per enabled policy, and the hand-written config needs
+  exactly one line: `%include "/var/lib/lamplighter/policies.d/index.conf"`.
+  An index with no includes is valid. The line may be in the main config or
+  in any file it includes.
+- **Comments:** `#` and `//` both work, anywhere outside quoted strings. The
+  generated header uses `#`. Each file also carries its document as one
+  base64 comment line, which makes a file adoptable and shows whether it was
+  edited. A line over 20 KB is fine.
+- **Exit codes:** 0 and "Configuration file '...' has been read successfully"
+  when accepted; 1 and "Error reading configuration file '...': ..." when not;
+  other codes for scanner failures (2: "input in flex scanner failed").
+- **An unknown parameter is only a WARNING, with exit 0.** The checker treats
+  every WARNING line as an error.
+- **Line numbers:** lexer and include errors name the file and the line.
+  Policy-level errors (unknown fileclass or attribute, a bad value, duplicate
+  rule) give only "line N", without the file. The editor maps a line to a form
+  field when the message names the policy, one of its rules or fileclasses.
+  Otherwise it shows the error at the policy level.
+- **No database connection is needed**, but **it opens the ListManager
+  `password_file` and fails if it cannot.** The web UI must never be able to
+  read Robinhood's database password. So the checker runs on a scratch copy
+  of the site's config and every file it includes, in which two things are
+  redirected: the managed index include (to the candidate set) and every
+  `password_file` (to an empty dummy), wherever the ListManager block lives.
+  Errors name the site's own files, not the copies. The web UI user needs
+  read access to the config files (not to the password file). At most two
+  checker processes run at once, and previews beyond that are refused (the
+  page retries).
+- **Input:** a file name (`-f`). `/dev/stdin` works for a single file, but not
+  with `%include`, so v1 uses a scratch directory. It runs as an unprivileged
+  user and writes no log file.
+- **Duplicates are errors:** policy names (including clashes with hand-written
+  policies), rule names within a policy, and fileclass declarations. **A
+  fileclass can be the target of only one rule per policy**, so the schema
+  enforces this as well. A rule with no fileclass must be named `default`.
+- **Entry type names:** the parser accepts `file, directory, symlink, char,
+  block, fifo, socket`. Its error message wrongly lists `chr, blk, sock`. (The
+  property test found this.)
+- **Reload: SIGHUP does not reload policy definitions or rules.**
+  `reload_policies()` in `src/policies/policy_loader.c` is a TODO, and it says
+  "program restart required" when the policy count changes. Only some trigger
+  parameters are reloaded. So every change that touches the files reports
+  "restart required", and the operator restarts `lamplighter@<fs>`. The web UI
+  runs unprivileged and does not restart the daemon itself. (A narrow sudo or
+  polkit rule could come later.)
+- **v1 scope:** one policy type, `report` (action `common.log`, status manager
+  `none`: it changes nothing, and adds no column to Robinhood's database). Its
+  attributes are those of the core's criteria table (Lustre-only ones are
+  offered when `policy_editor.lustre` is true), and its triggers are
+  `periodic`, `scheduled` and `global_usage`. Purge, archive and the other
+  types come on their own branches, and need the approver role (two-person
+  rule) before they are written.
+
+Still open:
+- The live impact preview (matching count and size) must not scan `ENTRIES`
+  on a request (the web UI's scale rule). It needs a bounded design, for
+  example counts from the collector's fileclass totals, or an estimate. Not
+  built yet.
+- Pruning of the history directory (one file per change; the table's
+  `policy_history` keeps the same text).
 
 ---
 
@@ -328,7 +391,7 @@ is covered here.
 1. Test node only. Never a production Lamplighter, never a production DB.
 2. Back up first: `cp -a /etc/lamplighter.d ~/pe-backup/etc-lamplighter.d`
    (check with `ls -la`; the DB password file is a dotfile). Also dump the
-   editor's `webui_` table(s) on their own (see ground rule 8).
+   `lamplighter_webui` schema (see ground rule 8).
 3. Never run real policies against a shared filesystem. Bound every run with
    `--target`, and keep test files under a sandbox directory
    (e.g. `/testfs/lamplighter-sandbox`).
@@ -338,16 +401,16 @@ is covered here.
 5. Ship the editor's write path and startup reconcile with the safety flag ON:
    reconcile in report-only mode ("would regenerate X, would quarantine Y"),
    writes disabled. Turn them on only at the phase that says so.
-6. The editor's state is ONE EXTRA TABLE (prefix `webui_`) in the existing
-   Lamplighter database. Its database user must have SELECT only on the
-   metadata tables (impact preview) and read/write only on the `webui_`
-   table(s), via table-level grants. Verify this in Phase A.
+6. The editor's state lives in the web UI's own `lamplighter_webui` schema,
+   never in Robinhood's database. The web UI's `database` user must have
+   SELECT only on Robinhood's database; only its `store` user writes, and only
+   to `lamplighter_webui`. Verify this in Phase A.
 7. After any step that could have touched the daemon, check
    `systemctl is-active lamplighter@<fs>` and `pgrep -a lamplighter`. A
    package upgrade stops the daemon and does not restart it.
-8. Before ANY restore, drop or recreate of the metadata database, dump the
-   `webui_` table(s) separately and keep the dump. Restoring the mirror from an
-   older dump would otherwise roll back policy edits.
+8. Before ANY restore of `lamplighter_webui`, dump the current one and keep
+   the dump: policy definitions live there. Restoring or recreating Robinhood's
+   database does not touch them.
 
 ## Phase A: Preconditions (read-only, answers the design's open questions)
 Record each answer in the results table at the end.
@@ -362,13 +425,11 @@ Record each answer in the results table at the end.
 3. Reload: how does the running daemon pick up a changed policy file
    (SIGHUP, restart, or next run)? Change a log-only policy file, send the
    signal, and see from the daemon's log whether it was re-read. Do not guess.
-4. Database grants: confirm the editor's user cannot write to a metadata table
-   (try an INSERT or UPDATE on a copy or throwaway; it must fail), can write to
-   its `webui_` table, and `SHOW GRANTS` shows table-level grants only.
-5. Core schema tools: run the core's schema check/alter tool (read-only form if
-   there is one) with the `webui_` table present, on a test database copy.
-   Confirm it neither errors on, drops nor alters the table. If it does, stop and
-   report: the single-database decision needs revisiting.
+4. Database grants: `SHOW GRANTS` for the web UI's `database` user shows
+   SELECT only on Robinhood's database (an INSERT or UPDATE must fail), and the
+   `store` user's grants cover `lamplighter_webui` only.
+5. (Removed: the editor adds nothing to Robinhood's database, so the core's
+   schema tools are unaffected.)
 6. Comment syntax: confirm which comment character(s) the config accepts, by
    putting a header comment (as the generated files will have) at the top of an
    included scratch file and running `--test-syntax`.
@@ -424,7 +485,7 @@ Report back: the log lines and counts at each step.
 ## Phase E: State table and reconcile
 Gate: the reconcile behaves exactly as the design says. Run each case first in
 report-only mode and read the report, then repeat with writes enabled.
-Take a dump of the `webui_` table(s) first. For each case record what the
+Take a dump of `lamplighter_webui` first. For each case record what the
 report said and what actually happened on disk.
 1. Missing file: `rm -f` a managed policy file with the daemon stopped, start
    the editor. Expected: file regenerated, byte-identical to the rendered text,
@@ -444,14 +505,15 @@ report said and what actually happened on disk.
 7. File removed while the editor is running: wait for the periodic or
    on-demand drift check. Expected: regenerated; and, if the daemon was
    running, reloaded (per the Phase A answer).
-8. Identity guard: restore a dump of the database under a DIFFERENT database
-   name (as the core plan does for testing) and start the editor against it.
+8. Identity guard: point the web UI's `database` setting at a Robinhood
+   database restored under a DIFFERENT name (as the core plan does for
+   testing), keep the same `lamplighter_webui`, and start the editor.
    Expected: report-only, NO files written, an explicit operator confirmation
    required. Also change the configured filesystem name and repeat. Verify the
    managed directory is untouched in both cases.
-9. Restore safety: dump the `webui_` table, make and save a policy edit,
-   restore the mirror from the older full dump, then restore the saved
-   `webui_` dump. Expected: the edit is back, none lost.
+9. Restore safety: make and save a policy edit, then restore Robinhood's
+   database from an older dump. Expected: the edit is untouched (it lives in
+   `lamplighter_webui`), and reconcile changes nothing.
 Report back: for each case, the reconcile report and `ls -la` of the managed
 directory and the history/quarantine directories before and after.
 
@@ -479,9 +541,9 @@ managed directory before and after.
 1. Turn the editor's write path and reconcile flags off.
 2. Remove the `%include` line from the config (or restore the backup).
 3. Restore `/etc/lamplighter.d` from `~/pe-backup/` if anything else changed.
-4. Remove or quarantine the managed directory's contents. The `webui_`
-   table(s) can stay; they hold only policy documents and the core never
-   reads them. Restore them from the separate dump if anything damaged them.
+4. Remove or quarantine the managed directory's contents. The policy tables
+   in `lamplighter_webui` can stay; they hold only policy documents and the
+   core never reads them. Restore them from the dump if anything damaged them.
 5. Check `systemctl is-active lamplighter@<fs>`, `pgrep -a lamplighter`, and
    that the daemon's log shows no new errors.
 
@@ -493,8 +555,7 @@ managed directory before and after.
 | Syntax check needs a DB connection? Follows %include? | | |
 | %include accepts a directory or wildcard? | | |
 | How the running daemon reloads policy files | | |
-| Editor DB user: read-only on metadata tables, read/write on `webui_` only? | | |
-| Core schema tools leave the `webui_` table alone? | | |
+| Web UI `database` user read-only on Robinhood's DB; `store` user limited to `lamplighter_webui`? | | |
 | Comment syntax accepted (for the generated-file header) | | |
 | SELinux mode (`getenforce`) | | |
 | `lamplighter --version` and build flavor | | |

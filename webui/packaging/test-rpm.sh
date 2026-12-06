@@ -58,6 +58,15 @@ curl -s -b $J https://localhost/ | grep -q "id=\"root\"" && ok "front end served
 su -s /bin/bash lamplighter-webui -c "LAMPLIGHTER_WEBUI_CONFIG=/etc/lamplighter.d/webui/config.yaml /opt/lamplighter-webui/bin/lamplighter-collector run" 2>&1 | grep -q "ok:" && ok "collector runs as lamplighter-webui"
 su -s /bin/bash lamplighter-webui -c "LAMPLIGHTER_WEBUI_CONFIG=/etc/lamplighter.d/webui/config.yaml /opt/lamplighter-webui/bin/lamplighter-reports" >/dev/null 2>&1 && ok "lamplighter-reports runs as lamplighter-webui"
 [[ $(stat -c "%a %U:%G" /var/spool/lamplighter-jobstats) == "2770 lamplighter-webui:lamplighter-jobstats" ]] && ok "jobstats spool is 2770 lamplighter-webui:lamplighter-jobstats"
+[[ $(stat -c "%a %U:%G" /var/lib/lamplighter/policies.d) == "755 lamplighter-webui:lamplighter-webui" \
+   && $(stat -c "%a %U" /var/lib/lamplighter/policies.history /var/lib/lamplighter/policies.quarantine | sort -u) == "750 lamplighter-webui" ]] \
+   && ok "policy editor directories owned by lamplighter-webui (policies.d 755, history and quarantine 750)"
+su -s /bin/bash lamplighter-webui -c "touch /var/lib/lamplighter/policies.d/.probe && rm /var/lib/lamplighter/policies.d/.probe" \
+   && ! su -s /bin/bash lamplighter-webui -c "touch /var/lib/lamplighter/.probe" 2>/dev/null \
+   && ok "lamplighter-webui writes policies.d only, not /var/lib/lamplighter itself"
+[[ $(stat -c "%a %U" /var/lib/lamplighter/policies.d/index.conf) == "644 lamplighter-webui" ]] \
+   && ! grep -q "^%include" /var/lib/lamplighter/policies.d/index.conf \
+   && ok "an empty policies.d/index.conf exists from install (a config can include it at once)"
 # A delivering account (the account a Lustre server delivers snapshots with) joins lamplighter-jobstats only.
 useradd -r -G lamplighter-jobstats -s /bin/bash jsdeliver
 su -s /bin/bash jsdeliver -c "/opt/lamplighter-webui/bin/python /devenv/tools/gen_jobstats.py /var/spool/lamplighter-jobstats" >/dev/null 2>&1 \

@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Jonathan Mills
+"""Policy Editor API (policyeditor/; doc/policy-editor.md).
+
+policy.view reads policies, their config text and the last reconcile
+report; policy.edit previews, creates, changes and deletes them;
+policy.reconcile applies a reconcile, adopts editor-written files and
+confirms the identity after a restore. Every change is audited, and
+policy_history keeps the config text before and after.
+
+Request bodies are checked against the one schema (policyeditor/schema.py)
+before anything else happens: unknown fields, and values outside their
+patterns, are refused with the field they belong to.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from .acl import Perm
+from .audit import audit
+from .auth import Principal, require
+from .config import Settings
+from .policyeditor.checker import CoreSyntaxChecker
+from .policyeditor.managed import ManagedDir
+from .policyeditor.reconcile import Editor, Identity, parse_doc, schema_errors
+from .policyeditor.render import render, summary
+from .policyeditor.schema import ID_RE, catalog
+from .policyeditor.state import Conflict, SqlPolicyRepo
+from .store import policy_counts
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/v1/policy-editor")
+PolicyIdPath = Path(pattern=ID_RE.pattern)
+
+
+def make_editor(settings: Settings, store_engine) -> Editor | None:
+    pe = settings.policy_editor
+    if pe is None or not pe.enabled:
+        return None
+    checker = CoreSyntaxChecker(binary=pe.core_binary, main_config=pe.core_config,
+                                managed_dir=pe.managed_dir, timeout=pe.check_timeout_seconds,
+                                extra_env=dict(pe.checker_env))
+    managed = ManagedDir.at(pe.managed_dir, pe.history_dir, pe.quarantine_dir)
+    return Editor(SqlPolicyRepo(store_engine), managed, checker,
+                  Identity(pe.fs_name, settings.database.name), write_enabled=pe.write_enabled)
+
+
+def start_reconcile(editor: Editor) -> threading.Thread:
+    """Start-up reconcile, in the background (the checker may take seconds)."""
+    def run():
+        # The directories and an empty index.conf, even with writes off: the
+        # hand-written config includes index.conf, and the core does not
+        # start without it. An empty index loads no policy.
+        try:
+            editor.managed.ensure()
+            editor.ensure_index()
+        except OSError as e:
+            log.error("policy editor: cannot prepare %s: %s", editor.managed.root, e)
+        editor.reconcile(apply=editor.write_enabled)
+    t = threading.Thread(target=run, name="policy-reconcile", daemon=True)
+    t.start()
+    return t
+
+
+def _editor(request: Request) -> Editor:
+    ed = getattr(request.app.state, "policy_editor", None)
+    if ed is None:
+        raise HTTPException(404, "The policy editor is not enabled (policy_editor.enabled).")
+    return ed
+
+
+def _client(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+def _tier1(raw: Any):
+    if not isinstance(raw, dict):
+        return None, [{"field": None, "message": "a policy document (JSON object) is expected"}]
+    try:
+        return parse_doc(raw), []
+    except ValidationError as e:
+        return None, schema_errors(e)
+
+
+def _invalid(errors: list[dict]) -> JSONResponse:
+    return JSONResponse({"detail": "The policy does not match the schema.", "errors": errors}, status_code=422)
+
+
+@router.get("/schema")
+def schema(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
+    ed = _editor(request)
+    pe = request.app.state.settings.policy_editor
+    # Fileclasses seen by the newest collector run (a cheap read of the
+    # collector's own table), with their size: suggestions and a ceiling
+    # for what a rule can select. Not the impact preview.
+    try:
+        counts = policy_counts(request.app.state.store_engine)
+    except Exception:       # noqa: BLE001 - suggestions only
+        counts = None
+    fileclasses = ([{"name": k, "entries": v["entries"], "bytes": v["bytes"]}
+                    for k, v in sorted(counts["fileclasses"].items()) if k]
+                   if counts else [])
+    return {**catalog(lustre=pe.lustre),
+            "fileclasses": fileclasses, "fileclasses_as_of": counts["as_of"] if counts else None,
+            "editor": {"write_enabled": ed.write_enabled, "fs_name": ed.identity.fs_name,
+                       "db_name": ed.identity.db_name, "managed_dir": pe.managed_dir,
+                       "index_include": f'%include "{pe.managed_dir.rstrip("/")}/index.conf"'}}
+
+
+@router.get("/policies")
+def list_policies(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
+    ed = _editor(request)
+    docs, bad = ed.stored_docs()
+    by_id = {d.id: d for d in docs}
+    rep = ed.last_report
+    invalid = {**(rep.invalid if rep else {}), **bad}
+    out = []
+    for row in ed.repo.all():
+        d = by_id.get(row.id)
+        out.append({"id": row.id, "type": row.doc.get("type"), "description": row.doc.get("description", ""),
+                    "enabled": row.enabled, "revision": row.revision, "modified_at": row.modified_at,
+                    "modified_by": row.modified_by,
+                    "destructive": d.policy_type.destructive if d else None,
+                    "summary": summary(d) if d else None, "problems": invalid.get(row.id, [])})
+    return {"policies": out, "write_enabled": ed.write_enabled,
+            "restart_required": bool(rep and rep.restart_required)}
+
+
+@router.get("/policies/{policy_id}")
+def get_policy(request: Request, policy_id: str = PolicyIdPath,
+               p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
+    ed = _editor(request)
+    row = ed.repo.get(policy_id)
+    if row is None:
+        raise HTTPException(404, f"No policy {policy_id}.")
+    doc, errors = _tier1(row.doc)
+    return {"id": row.id, "revision": row.revision, "doc": row.doc, "modified_at": row.modified_at,
+            "modified_by": row.modified_by, "errors": errors,
+            "text": render(doc).text if doc else None, "summary": summary(doc) if doc else None,
+            "history": [{k: v for k, v in h.items() if k not in ("text_before", "text_after")}
+                        for h in ed.repo.history(policy_id, limit=20)]}
+
+
+# Previews run the checker (seconds, possibly) in the shared worker threads:
+# at most this many at once, the rest are refused (503) and the page retries.
+_PREVIEW_SLOTS = threading.BoundedSemaphore(2)
+
+
+@router.post("/preview")
+def preview(request: Request, body: dict = Body(...),
+            p: Principal = Depends(require(Perm.POLICY_EDIT))) -> Any:
+    """Realtime: Tier 1 always; Tier 2 (the core's parser) unless ``tier2`` is false."""
+    ed = _editor(request)
+    doc, errors = _tier1(body.get("doc"))
+    if doc is None:
+        return {"valid": False, "errors": errors, "text": None, "summary": None, "check": None}
+    out = {"valid": True, "errors": [], "summary": summary(doc), "text": render(doc).text, "check": None}
+    if body.get("tier2", True):
+        if not _PREVIEW_SLOTS.acquire(blocking=False):
+            return JSONResponse({"detail": "The syntax checker is busy; try again."}, status_code=503,
+                                headers={"Retry-After": "2"})
+        try:
+            out.update(ed.preview(doc))
+        finally:
+            _PREVIEW_SLOTS.release()
+        out["valid"] = out["check"]["ok"]
+    return out
+
+
+def _save(request: Request, p: Principal, raw: Any, revision: int | None, path_id: str | None) -> Any:
+    ed = _editor(request)
+    doc, errors = _tier1(raw)
+    if doc is None:
+        return _invalid(errors)
+    if path_id is not None and doc.id != path_id:
+        return _invalid([{"field": "id", "message": "a policy cannot be renamed: create a new one"}])
+    event = "policy.create" if revision is None else "policy.update"
+    try:
+        result = ed.save(doc, revision, p.user.uid)
+    except Conflict as e:
+        audit(event, user=p.user.uid, outcome="conflict", client=_client(request), policy=doc.id)
+        raise HTTPException(409, str(e))
+    if not result["saved"]:
+        audit(event, user=p.user.uid, outcome="rejected", client=_client(request), policy=doc.id,
+              errors=[e["message"] for e in result["check"]["errors"]][:5])
+        return JSONResponse({"detail": "The core's parser rejected the policy.", **result}, status_code=422)
+    audit(event, user=p.user.uid, client=_client(request), policy=doc.id, type=doc.type,
+          revision=result["revision"], written=result["files"].get("written"))
+    return result
+
+
+@router.post("/policies")
+def create_policy(request: Request, body: dict = Body(...),
+                  p: Principal = Depends(require(Perm.POLICY_EDIT))) -> Any:
+    return _save(request, p, body.get("doc"), None, None)
+
+
+@router.put("/policies/{policy_id}")
+def update_policy(request: Request, policy_id: str = PolicyIdPath, body: dict = Body(...),
+                  p: Principal = Depends(require(Perm.POLICY_EDIT))) -> Any:
+    rev = body.get("revision")
+    if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
+        return _invalid([{"field": "revision", "message": "the revision you edited is required"}])
+    return _save(request, p, body.get("doc"), rev, policy_id)
+
+
+@router.delete("/policies/{policy_id}")
+def delete_policy(request: Request, policy_id: str = PolicyIdPath, revision: int = Query(..., ge=1),
+                  p: Principal = Depends(require(Perm.POLICY_EDIT))) -> dict:
+    ed = _editor(request)
+    try:
+        result = ed.delete(policy_id, revision, p.user.uid)
+    except Conflict as e:
+        audit("policy.delete", user=p.user.uid, outcome="conflict", client=_client(request), policy=policy_id)
+        raise HTTPException(409, str(e))
+    audit("policy.delete", user=p.user.uid, client=_client(request), policy=policy_id,
+          revision=revision, written=result["files"].get("written"))
+    return result
+
+
+@router.get("/reconcile")
+def last_reconcile(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
+    rep = _editor(request).last_report
+    return {"report": rep.as_dict() if rep else None}
+
+
+@router.post("/reconcile")
+def run_reconcile(request: Request, body: dict = Body(default={}),
+                  p: Principal = Depends(require(Perm.POLICY_RECONCILE))) -> dict:
+    """Report (default), or apply; ``adopt`` imports unedited editor files with no row."""
+    ed = _editor(request)
+    apply, adopt = body.get("apply") is True, body.get("adopt") is True
+    if apply and not ed.write_enabled:
+        raise HTTPException(409, "Writes are disabled (policy_editor.write_enabled): only a report is possible.")
+    rep = ed.reconcile(apply=apply, adopt=adopt)
+    audit("policy.reconcile", user=p.user.uid, client=_client(request), mode=rep.mode, adopt=adopt,
+          status=rep.status, actions=len(rep.actions), done=sum(a.done for a in rep.actions))
+    return {"report": rep.as_dict()}
+
+
+@router.post("/confirm-identity")
+def confirm_identity(request: Request, body: dict = Body(default={}),
+                     p: Principal = Depends(require(Perm.POLICY_RECONCILE))) -> dict:
+    """After a restore: the stored policies belong to this filesystem and database."""
+    ed = _editor(request)
+    if body.get("fs_name") != ed.identity.fs_name or body.get("db_name") != ed.identity.db_name:
+        raise HTTPException(422, "Type the configured fs_name and db_name to confirm.")
+    n = ed.confirm_identity(p.user.uid)
+    audit("policy.confirm_identity", user=p.user.uid, client=_client(request),
+          fs_name=ed.identity.fs_name, db_name=ed.identity.db_name, rows=n)
+    return {"updated": n}

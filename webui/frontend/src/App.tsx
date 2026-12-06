@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Jonathan Mills
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api, type Me } from "./api";
 import { NAV, navByPath, type NavItem } from "./nav";
@@ -17,6 +17,7 @@ import Browse from "./pages/Browse";
 import Triage from "./pages/Triage";
 import Policies from "./pages/Policies";
 import Search from "./pages/Search";
+import { PolicyEditorForm, PolicyEditorList, PolicyEditorNew } from "./pages/PolicyEditor";
 import { ComingSoon, Forbidden, NotFound } from "./pages/States";
 
 const MeContext = createContext<Me | null>(null);
@@ -87,6 +88,9 @@ function Shell() {
             <Route path="/reports/new" element={<ReportEditor />} />
             <Route path="/reports/:id" element={<ReportView />} />
             <Route path="/reports/:id/edit" element={<ReportEditor />} />
+            <Route path="/policy-editor/new" element={<Gate perm="policy.edit" title="New policy"><PolicyEditorNew /></Gate>} />
+            <Route path="/policy-editor/new/:type" element={<Gate perm="policy.edit" title="New policy"><PolicyEditorForm /></Gate>} />
+            <Route path="/policy-editor/edit/:id" element={<Gate perm="policy.view" title="Policy"><PolicyEditorForm /></Gate>} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </main>
@@ -110,7 +114,15 @@ function Page({ item }: { item: NavItem }) {
   if (item.path === "/triage") return <Triage />;
   if (item.path === "/policies") return <Policies />;
   if (item.path === "/search") return <Search />;
+  if (item.path === "/policy-editor") return <PolicyEditorList />;
   return <ComingSoon item={item} />;
+}
+
+/** A sub-page that needs a permission (the API enforces it as well). */
+function Gate({ perm, title, children }: { perm: string; title: string; children: ReactNode }) {
+  const me = useMe();
+  useEffect(() => { document.title = `${title} · Policy editor · Lamplighter`; }, [title]);
+  return can(me, perm) ? <>{children}</> : <Forbidden perm={perm} />;
 }
 
 function TopBar() {
@@ -118,6 +130,7 @@ function TopBar() {
   const item = navByPath(pathname);
   const userPage = pathname.match(/^\/usage\/user\/([^/]+)$/);
   const reportPage = pathname.match(/^\/reports\/(new|\d+)(\/edit)?$/);
+  const pePage = pathname.match(/^\/policy-editor\/(new|edit)(?:\/([a-z0-9_]+))?$/);
   return (
     <header className="topbar">
       <div className="crumbs" aria-label="Breadcrumb">
@@ -125,6 +138,10 @@ function TopBar() {
                       <span className="sep">›</span><b>{decodeURIComponent(userPage[1])}</b></>
           : reportPage ? <><span>Data</span><span className="sep">›</span><NavLink to="/reports">Reports</NavLink>
                       <span className="sep">›</span><b>{reportPage[1] === "new" ? "New report" : reportPage[2] ? "Edit" : "Report"}</b></>
+          : pePage ? <><span>Data</span><span className="sep">›</span><NavLink to="/policy-editor" end>Policy editor</NavLink>
+                      <span className="sep">›</span>
+                      {pePage[1] === "new" ? (pePage[2] ? <><NavLink to="/policy-editor/new" end>New</NavLink><span className="sep">›</span>
+                        <b>{pePage[2][0].toUpperCase() + pePage[2].slice(1)}</b></> : <b>New policy</b>) : <b>{pePage[2]}</b>}</>
           : item ? <><span>{item.group}</span><span className="sep">›</span><b>{item.title}</b></> : <b>Not found</b>}
       </div>
       <div className="topbar-right"><UserMenu /></div>

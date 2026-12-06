@@ -247,6 +247,40 @@ class ReportsConfig(BaseModel):
     smtp: SmtpConfig | None = None
 
 
+class PolicyEditorConfig(BaseModel):
+    """The Policy Editor (doc/policy-editor.md). Off unless enabled.
+
+    Its state is in the store (lamplighter_webui); it writes only to the
+    managed directory, which the hand-written ``core_config`` pulls in
+    with one line: %include "<managed_dir>/index.conf".
+    """
+    enabled: bool = False
+    fs_name: str = Field(description="The filesystem these policies are for (identity guard)")
+    core_binary: str = "/usr/sbin/lamplighter"
+    core_config: str = Field(description="The hand-written main config, e.g. /etc/lamplighter.d/lustre1.conf")
+    managed_dir: str = "/var/lib/lamplighter/policies.d"
+    history_dir: str = "/var/lib/lamplighter/policies.history"
+    quarantine_dir: str = "/var/lib/lamplighter/policies.quarantine"
+    # Off: saving updates the table only, and reconcile only reports what
+    # it would do. Turn on after the first real-world test (Part 2).
+    write_enabled: bool = False
+    check_timeout_seconds: float = Field(30, gt=0, le=300)
+    # Extra environment for the syntax checker (dev: LD_LIBRARY_PATH).
+    checker_env: dict[str, str] = {}
+    lustre: bool = True                # offer Lustre-only attributes (ost_pool...)
+
+    @model_validator(mode="after")
+    def _paths(self) -> "PolicyEditorConfig":
+        for name in ("core_binary", "core_config", "managed_dir", "history_dir", "quarantine_dir"):
+            v = getattr(self, name)
+            if not v.startswith("/") or ".." in v.split("/"):
+                raise ValueError(f"policy_editor.{name}: an absolute path without '..'")
+        dirs = {self.managed_dir.rstrip("/"), self.history_dir.rstrip("/"), self.quarantine_dir.rstrip("/")}
+        if len(dirs) != 3:
+            raise ValueError("policy_editor: managed, history and quarantine directories must differ")
+        return self
+
+
 class Settings(BaseModel):
     server: ServerConfig
     oidc: OIDCConfig | None = None
@@ -259,6 +293,7 @@ class Settings(BaseModel):
     monitoring: MonitoringConfig | None = None
     jobstats: JobstatsConfig | None = None   # None: triage shows Robinhood's side only
     reports: ReportsConfig = ReportsConfig()
+    policy_editor: PolicyEditorConfig | None = None
 
     @model_validator(mode="after")
     def _need_a_login_method(self) -> "Settings":

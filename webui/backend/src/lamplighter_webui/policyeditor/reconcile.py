@@ -1,0 +1,528 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Jonathan Mills
+"""Saving policies, and keeping the managed directory equal to the table.
+
+The rules (doc/policy-editor.md, "State and reconciliation"):
+
+1. Every write to the managed directory holds one advisory lock, so two
+   web UI instances never race.
+2. Identity guard: if any row was written for another filesystem or
+   Robinhood database (e.g. a restored copy), nothing is written until an
+   operator confirms.
+3. Each stored policy is rendered and validated (schema, then the core's
+   parser in the context of the full include set).
+4. A missing file is regenerated.
+5. A file that differs from its rendered text is moved to the history
+   directory and rewritten: the table wins.
+6. A file with no row is moved to quarantine, never deleted.
+7. A stored policy that fails validation is NOT written (its file, if any,
+   is moved to history and dropped from the index); it is flagged and
+   start-up continues. A missing policy is safe; a wrong one is not.
+8. Editor-written files with no row (first run, or rows lost to a
+   restore): nothing is touched until an operator adopts them.
+
+Writes happen only in "apply" mode, which needs policy_editor.write_enabled.
+Otherwise the same plan is computed and returned as a report ("would
+regenerate X, would quarantine Y"). A running daemon does not reload
+policies on SIGHUP (reload_policies() is a TODO in the core), so any
+change reports that a restart of lamplighter@<fs> is needed.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+
+from pydantic import ValidationError
+
+from .checker import CheckError, CheckResult, SyntaxChecker
+from .managed import ManagedDir, UnsafePath, policy_file
+from .render import INDEX_NAME, canonical_json, embedded_doc, render, render_index
+from .schema import PolicyDoc
+from .state import Conflict, PolicyRepo
+
+log = logging.getLogger("lamplighter_webui.policyeditor")
+LOCK_WAIT = 5        # seconds; below the store connection's 10 s read timeout
+
+
+@dataclass(frozen=True)
+class Identity:
+    fs_name: str
+    db_name: str
+
+
+@dataclass
+class Action:
+    kind: str          # write | replace | remove | quarantine | adopt | write-index
+    target: str        # file name in the managed directory
+    reason: str        # missing | diverged | orphan | disabled | invalid | unexpected | adopted | ...
+    done: bool = False
+    error: str | None = None
+    moved_to: str | None = None
+
+
+@dataclass
+class Report:
+    mode: str                                   # report | apply
+    at: float = field(default_factory=time.time)
+    status: str = "ok"                          # ok | locked | identity-mismatch | adopt-pending | checker-unavailable | check-failed | error
+    message: str = ""
+    actions: list[Action] = field(default_factory=list)
+    invalid: dict[str, list[str]] = field(default_factory=dict)   # policy id -> reasons
+    identity_mismatch: list[dict] = field(default_factory=list)
+    adoptable: list[str] = field(default_factory=list)
+    restart_required: bool = False
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def _errors_text(errors) -> list[str]:
+    return [(f"line {e.line}: " if e.line else "") + e.message for e in errors]
+
+
+def parse_doc(raw: dict) -> PolicyDoc:
+    return PolicyDoc.model_validate(raw)
+
+
+def schema_errors(e: ValidationError) -> list[dict]:
+    """Pydantic errors as {field, message}, for the form."""
+    out = []
+    for err in e.errors(include_url=False):
+        # drop union tags and validator wrappers: keep the document's own path
+        parts = [p for i, p in enumerate(err["loc"])
+                 if not (isinstance(p, str) and (p.startswith("function-")
+                                                 or (p in ("cond", "group") and i and isinstance(err["loc"][i - 1], int))))]
+        loc = "".join(f"[{p}]" if isinstance(p, int) else (f".{p}" if i else str(p))
+                      for i, p in enumerate(parts))
+        msg = err["msg"].removeprefix("Value error, ")
+        out.append({"field": loc or None, "message": msg})
+    return out
+
+
+class Editor:
+    """Everything that reads or changes editor-managed policies."""
+
+    def __init__(self, repo: PolicyRepo, managed: ManagedDir, checker: SyntaxChecker,
+                 identity: Identity, write_enabled: bool = False):
+        self.repo = repo
+        self.managed = managed
+        self.checker = checker
+        self.identity = identity
+        self.write_enabled = write_enabled
+        self.last_report: Report | None = None
+        self._mutex = threading.Lock()       # within this process; the DB lock covers instances
+
+    # --- validation -------------------------------------------------------
+
+    @staticmethod
+    def files_for(docs: list[PolicyDoc]) -> dict[str, str]:
+        """The full managed directory for these documents (enabled ones only)."""
+        enabled = sorted((d for d in docs if d.enabled), key=lambda d: d.id)
+        files = {policy_file(d.id): render(d).text for d in enabled}
+        files[INDEX_NAME] = render_index([d.id for d in enabled])
+        return files
+
+    def _valid_set(self, docs: list[PolicyDoc]) -> tuple[list[PolicyDoc], dict[str, list[str]], CheckResult]:
+        """Split documents into those the core accepts together and the rest.
+
+        One checker run when all is well; on failure each policy is checked
+        on its own to find the culprits, then the rest again together.
+        """
+        result = self.checker.validate(self.files_for(docs))
+        if result.ok or not result.available:
+            return (docs if result.ok else []), {}, result
+        if docs:
+            baseline = self.checker.validate(self.files_for([]))
+            if not baseline.ok:
+                # the site's own config fails: no policy is to blame
+                return [], {}, baseline
+        else:
+            return [], {}, result
+        bad: dict[str, list[str]] = {}
+        good = []
+        for d in docs:
+            if not d.enabled:
+                good.append(d)
+                continue
+            r = self.checker.validate(self.files_for([d]))
+            if not r.available:
+                # a timeout or a busy checker blames no policy: stop here
+                return [], {}, r
+            if r.ok:
+                good.append(d)
+            else:
+                bad[d.id] = _errors_text(r.errors)
+        # Each culprit is out; the rest must pass together. If they fail
+        # only together, result stays failed and nothing is written.
+        result = self.checker.validate(self.files_for(good))
+        return good, bad, result
+
+    def stored_docs(self) -> tuple[list[PolicyDoc], dict[str, list[str]]]:
+        """Stored documents that pass the schema, and the reasons for the others."""
+        docs, bad = [], {}
+        for row in self.repo.all():
+            try:
+                d = parse_doc(row.doc)
+            except ValidationError as e:
+                bad[row.id] = [f"{x['field']}: {x['message']}" for x in schema_errors(e)]
+                continue
+            if d.id != row.id:
+                bad[row.id] = [f"document id {d.id!r} does not match the row"]
+                continue
+            docs.append(d)
+        return docs, bad
+
+    def preview(self, doc: PolicyDoc) -> dict:
+        """Render, summarize and Tier-2 check a candidate (no writes)."""
+        r = render(doc)
+        stored, _ = self.stored_docs()
+        others = [d for d in stored if d.id != doc.id]
+        # a disabled policy is not on disk: check its text anyway
+        candidate = doc if doc.enabled else doc.model_copy(update={"enabled": True})
+        check = self.checker.validate(self.files_for(others + [candidate]))
+        if not check.ok and check.available and others:
+            # Another stored policy may be what fails (e.g. after a core
+            # upgrade): check against the set reconcile would keep.
+            kept, _, base = self._valid_set(others)
+            if base.ok:
+                check = self.checker.validate(self.files_for(kept + [candidate]))
+        return {"text": r.text, "check": self._check_dict(check, doc, r)}
+
+    @staticmethod
+    def _check_dict(check: CheckResult, doc: PolicyDoc, r) -> dict:
+        errors = []
+        for e in check.errors:
+            ours = e.file == policy_file(doc.id) or (
+                e.file is None and e.line is not None and _mentions(e.message, doc))
+            errors.append({"message": e.message, "line": e.line if ours else None,
+                           "field": r.field_at(e.line) if ours and e.line else None,
+                           "file": e.file})
+        return {"ok": check.ok, "available": check.available, "errors": errors}
+
+    # --- changes from the API ---------------------------------------------
+
+    def save(self, doc: PolicyDoc, revision: int | None, user: str) -> dict:
+        """Create (revision None) or update a policy. Tier 2 must pass first.
+
+        Order: validate, write the row (one transaction), render the file,
+        atomic rename. If the file step fails the row still holds the truth
+        and the next reconcile repairs the disk.
+        """
+        with self._change_lock():
+            preview = self.preview(doc)
+            if not preview["check"]["ok"]:
+                return {"saved": False, **preview}
+            old = self.repo.get(doc.id)
+            text_before = render(parse_doc(old.doc)).text if old and _parses(old.doc) else None
+            payload = canonical_json(doc)
+            if revision is None:
+                if old is not None:
+                    raise Conflict(f"policy {doc.id} already exists")
+                row = self.repo.create(doc.id, payload, self.identity.fs_name, self.identity.db_name,
+                                       user, preview["text"] if doc.enabled else None)
+            else:
+                row = self.repo.update(doc.id, revision, payload, user, text_before,
+                                       preview["text"] if doc.enabled else None)
+            self._forget_problems(doc.id)
+            files = self._sync_files(changed={doc.id})
+            return {"saved": True, "revision": row.revision, **preview, "files": files}
+
+    def delete(self, policy_id: str, revision: int, user: str) -> dict:
+        with self._change_lock():
+            old = self.repo.get(policy_id)
+            if old is None:
+                raise Conflict(f"no policy {policy_id}")
+            text_before = render(parse_doc(old.doc)).text if _parses(old.doc) else None
+            self.repo.delete(policy_id, revision, user, text_before)
+            self._forget_problems(policy_id)
+            return {"deleted": True, "files": self._sync_files(deleted={policy_id})}
+
+    @contextlib.contextmanager
+    def _change_lock(self):
+        """This process's mutex, then the database lock shared by instances.
+
+        Both waits are bounded, and the database wait stays well under the
+        store connection's 10 s read timeout, so a busy lock is a 409
+        ("try again"), never a dropped connection.
+        """
+        if not self._mutex.acquire(timeout=LOCK_WAIT * 3):
+            raise Conflict("another change to the policy files is in progress; try again")
+        try:
+            with self.repo.lock(timeout=LOCK_WAIT) as got:
+                if not got:
+                    raise Conflict("another change to the policy files is in progress; try again")
+                yield
+        finally:
+            self._mutex.release()
+
+    def _forget_problems(self, policy_id: str) -> None:
+        """A save or delete supersedes what the last reconcile said about it."""
+        if self.last_report is not None:
+            self.last_report.invalid.pop(policy_id, None)
+
+    def ensure_index(self) -> bool:
+        """Create an empty index.conf if there is none, in any mode.
+
+        The hand-written config %includes it, and the core refuses to start
+        when an included file is missing. An empty include list loads no
+        policy, so it is always safe, even with writes off. True if created.
+        """
+        if self.managed.exists(INDEX_NAME):
+            return False
+        self.managed.write(INDEX_NAME, render_index([]))
+        log.info("policy editor: created an empty %s", self.managed.root / INDEX_NAME)
+        return True
+
+    def _sync_files(self, changed: set[str] = frozenset(), deleted: set[str] = frozenset()) -> dict:
+        """After a row change: bring that file and the index in line (if allowed)."""
+        if not self.write_enabled:
+            return {"written": False, "reason": "writes are disabled (policy_editor.write_enabled); "
+                    "the file is written when they are enabled"}
+        # The whole directory is reconciled (the table wins everywhere), so
+        # the index never names a file that is not there. The row is already
+        # saved: a failure here is reported, and the next reconcile repairs it.
+        try:
+            report = self._reconcile(apply=True, adopt=False, held=True, changed=changed, deleted=deleted)
+        except Exception as e:      # noqa: BLE001
+            log.exception("writing policy files after a change failed")
+            report = Report(mode="apply", status="error", message=str(e))
+        self.last_report = report
+        self._log(report)
+        return {"written": report.status == "ok", "reason": report.message or None,
+                "actions": [asdict(a) for a in report.actions], "restart_required": report.restart_required}
+
+    # --- reconcile --------------------------------------------------------
+
+    def reconcile(self, apply: bool = False, adopt: bool = False) -> Report:
+        apply = apply and self.write_enabled
+        if not self._mutex.acquire(timeout=LOCK_WAIT * 3):
+            return Report(mode="apply" if apply else "report", status="locked",
+                          message="another change to the policy files is in progress")
+        try:
+            report = self._reconcile(apply=apply, adopt=adopt)
+        except Exception as e:      # noqa: BLE001 - report, never crash start-up
+            log.exception("policy reconcile failed")
+            report = Report(mode="apply" if apply else "report", status="error", message=str(e))
+        finally:
+            self._mutex.release()
+        self.last_report = report
+        self._log(report)
+        return report
+
+    def confirm_identity(self, user: str) -> int:
+        return self.repo.confirm_identity(self.identity.fs_name, self.identity.db_name, user)
+
+    def _reconcile(self, apply: bool, adopt: bool, held: bool = False,
+                   changed: set[str] = frozenset(), deleted: set[str] = frozenset()) -> Report:
+        """``held``: called after a save or delete (lock held); ``changed`` and
+        ``deleted`` name the policies that change made, so their files are
+        "updated"/"deleted" rather than drift."""
+        rep = Report(mode="apply" if apply else "report")
+        lock = _held() if held else self.repo.lock(timeout=0)
+        with lock as got:
+            if not got:
+                rep.status, rep.message = "locked", "another instance holds the policy lock"
+                return rep
+            rows = self.repo.all()
+            rep.identity_mismatch = [{"id": r.id, "fs_name": r.fs_name, "db_name": r.db_name}
+                                     for r in rows if (r.fs_name, r.db_name) !=
+                                     (self.identity.fs_name, self.identity.db_name)]
+            if rep.identity_mismatch:
+                rep.status = "identity-mismatch"
+                rep.message = (f"{len(rep.identity_mismatch)} stored policies were written for another "
+                               f"filesystem or database (configured: {self.identity.fs_name} / "
+                               f"{self.identity.db_name}); nothing is written until an operator confirms")
+                return rep
+
+            files, other = self.managed.listing()
+            docs, rep.invalid = self.stored_docs()
+            row_ids = {r.id for r in rows}
+
+            # adoption candidates: unedited editor files with no row
+            adoptable: dict[str, PolicyDoc] = {}
+            for name, text in files.items():
+                pid = name[:-len(".conf")]
+                if name == INDEX_NAME or pid in row_ids or pid in deleted:
+                    continue
+                raw = embedded_doc(text)
+                try:
+                    d = parse_doc(raw) if raw is not None else None
+                except ValidationError:
+                    d = None
+                if d is not None and d.id == pid and render(d).text == text:
+                    adoptable[pid] = d
+            rep.adoptable = sorted(adoptable)
+            if adoptable and not adopt:
+                # First run, or rows lost (e.g. an older lamplighter_webui
+                # restored): never quarantine editor files a person may still
+                # want. A save or another policy's change waits here too.
+                rep.status = "adopt-pending"
+                rep.message = (f"{len(adoptable)} policy files written by the editor have no stored policy; "
+                               "nothing is changed until an operator adopts them (or moves them away)")
+                return rep
+            if adopt:
+                docs += list(adoptable.values())
+            else:
+                adoptable = {}
+
+            good, bad, check = self._valid_set(docs)
+            if not check.available:
+                rep.status = "checker-unavailable"
+                rep.message = "; ".join(_errors_text(check.errors))
+                return rep
+            rep.invalid.update(bad)
+            if not check.ok:
+                rep.status = "check-failed"
+                rep.message = ("the syntax check fails " + ("even without any editor policy (the site "
+                               "configuration)" if not bad else "for policies that only fail together")
+                               + "; nothing is written: " + "; ".join(_errors_text(check.errors)))
+                return rep
+            for pid in list(adoptable):
+                if pid in bad:
+                    del adoptable[pid]          # quarantined below like any orphan
+            desired = self.files_for(good)
+            disabled = {d.id for d in good if not d.enabled}
+
+            # the plan: policy files first, then the index, then removals
+            writes, removals = [], []
+            for name, text in sorted(desired.items()):
+                if name == INDEX_NAME:
+                    continue
+                if name in other:
+                    writes.append(Action("replace", name, "unreadable"))
+                elif name not in files:
+                    writes.append(Action("write", name, "missing"))
+                elif files[name] != text:
+                    writes.append(Action("replace", name,
+                                         "updated" if name[:-len(".conf")] in changed else "diverged"))
+            for pid in sorted(adoptable):
+                writes.append(Action("adopt", policy_file(pid), "adopted"))
+            index_action = None
+            if files.get(INDEX_NAME) != desired[INDEX_NAME]:
+                index_action = Action("write-index", INDEX_NAME,
+                                      "unreadable" if INDEX_NAME in other
+                                      else "missing" if INDEX_NAME not in files
+                                      else "updated" if held else "diverged")
+            for name in sorted(files):
+                if name == INDEX_NAME or name in desired:
+                    continue
+                pid = name[:-len(".conf")]
+                if pid in disabled:
+                    removals.append(Action("remove", name, "disabled"))
+                elif pid in deleted:
+                    removals.append(Action("remove", name, "deleted"))
+                elif pid in rep.invalid and pid in row_ids:
+                    removals.append(Action("remove", name, "invalid"))
+                elif pid in row_ids:
+                    removals.append(Action("remove", name, "not-wanted"))
+                else:
+                    removals.append(Action("quarantine", name, "orphan"))
+            for name in other:
+                if name not in desired:         # unreadable wanted names are replaced above
+                    removals.append(Action("quarantine", name, "unexpected"))
+            rep.actions = writes + ([index_action] if index_action else []) + removals
+            if rep.invalid:
+                rep.message = f"{len(rep.invalid)} stored policies fail validation and are not written"
+            if not apply:
+                return rep
+
+            for a in writes:
+                self._do(a, lambda a=a: self._write_policy(a, files, desired, adoptable))
+            if any(a.error for a in writes):
+                rep.status = "error"
+                rep.message = "writing policy files failed; the index was left unchanged"
+                return rep
+            if index_action:
+                self._do(index_action, lambda: self._write_index(index_action, files, desired))
+                if index_action.error:
+                    rep.status = "error"
+                    rep.message = "writing the index failed; nothing was removed"
+                    return rep
+            for a in removals:
+                def move(a=a):
+                    dest = self.managed.move_aside(a.target, "quarantine" if a.kind == "quarantine"
+                                                   else "history", a.reason)
+                    a.moved_to = str(dest)
+                self._do(a, move)
+            rep.restart_required = any(a.done for a in rep.actions)
+            if any(a.error for a in rep.actions):
+                rep.status = "error"
+        return rep
+
+    def _write_policy(self, a: Action, files, desired, adoptable) -> None:
+        if a.kind == "adopt":
+            d = adoptable[a.target[:-len(".conf")]]
+            self.repo.create(d.id, canonical_json(d), self.identity.fs_name, self.identity.db_name,
+                             "reconcile", files[a.target], action="adopt")
+            return
+        if a.kind == "replace":
+            self._keep(a)
+            if a.reason == "diverged":
+                log.warning("policy file %s differed from the stored policy: copied to %s and rewritten",
+                            a.target, a.moved_to)
+        self.managed.write(a.target, desired[a.target])
+
+    def _write_index(self, a: Action, files, desired) -> None:
+        if a.reason != "missing":
+            self._keep(a)
+        self.managed.write(INDEX_NAME, desired[INDEX_NAME])
+
+    def _keep(self, a: Action) -> None:
+        """Copy the file about to be replaced; write() then renames over it,
+        so the name never goes missing. What cannot be copied (e.g. a
+        directory in its place) is moved aside first."""
+        to = "quarantine" if a.reason == "unreadable" else "history"
+        try:
+            a.moved_to = str(self.managed.backup(a.target, to, a.reason))
+        except UnsafePath:
+            a.moved_to = str(self.managed.move_aside(a.target, to, a.reason))
+
+    @staticmethod
+    def _do(a: Action, fn) -> None:
+        try:
+            fn()
+            a.done = True
+        except Exception as e:      # noqa: BLE001 - recorded per action
+            a.error = str(e)
+            log.error("policy reconcile: %s %s failed: %s", a.kind, a.target, e)
+
+    @staticmethod
+    def _log(rep: Report) -> None:
+        log.info("policy reconcile (%s): %s%s", rep.mode, rep.status,
+                 f" - {rep.message}" if rep.message else "")
+        for a in rep.actions:
+            verb = "would " if rep.mode == "report" else ("" if a.done else "FAILED ")
+            log.log(logging.WARNING if a.reason in ("diverged", "orphan", "unexpected") else logging.INFO,
+                    "policy reconcile: %s%s %s (%s)%s", verb, a.kind, a.target, a.reason,
+                    f": {a.error}" if a.error else "")
+        for pid, why in rep.invalid.items():
+            log.warning("policy %s fails validation and is not written: %s", pid, "; ".join(why))
+
+
+class _held:
+    """A lock already held by the caller (save/delete)."""
+    def __enter__(self):
+        return True
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _parses(raw: dict) -> bool:
+    try:
+        parse_doc(raw)
+        return True
+    except ValidationError:
+        return False
+
+
+def _mentions(msg: str, doc: PolicyDoc) -> bool:
+    words = {doc.id, *(r.name for r in doc.rules), *(fc for r in doc.rules for fc in r.fileclasses)}
+    return any(f"'{w}'" in msg for w in words)
+
+
+__all__ = ["Action", "CheckError", "Editor", "Identity", "Report", "parse_doc", "schema_errors"]

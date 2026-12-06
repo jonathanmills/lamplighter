@@ -71,6 +71,10 @@ install -D -m 0644 packaging/lamplighter-jobstats.timer    %{buildroot}%{_unitdi
 install -D -m 0644 packaging/lamplighter-reports.service   %{buildroot}%{_unitdir}/lamplighter-reports.service
 install -D -m 0644 packaging/lamplighter-reports.timer     %{buildroot}%{_unitdir}/lamplighter-reports.timer
 install -d %{buildroot}%{_localstatedir}/spool/lamplighter-jobstats
+# the Policy Editor's managed directory, read by the daemon via %%include
+install -d %{buildroot}%{_localstatedir}/lib/lamplighter/policies.d
+install -d %{buildroot}%{_localstatedir}/lib/lamplighter/policies.history
+install -d %{buildroot}%{_localstatedir}/lib/lamplighter/policies.quarantine
 install -D -m 0644 packaging/lamplighter-webui.sysusers          %{buildroot}%{_sysusersdir}/lamplighter-webui.conf
 install -D -m 0640 packaging/config.yaml.example         %{buildroot}%{_sysconfdir}/lamplighter.d/webui/config.yaml
 # Templates are regular files, not %%doc: minimal installs skip documentation.
@@ -87,6 +91,14 @@ id -nG lamplighter-webui | grep -qw lamplighter-jobstats || usermod -a -G lampli
 exit 0
 
 %post
+# An empty Policy Editor index, so a hand-written config can %%include it at
+# once (the core does not start if an included file is missing). Left on
+# erase: the core may still include it. The web UI keeps it up to date.
+idx=%{_localstatedir}/lib/lamplighter/policies.d/index.conf
+if [ ! -e "$idx" ]; then
+    /opt/lamplighter-webui/bin/python -c 'import sys; from lamplighter_webui.policyeditor.render import render_index; open(sys.argv[1], "x").write(render_index([]))' "$idx" \
+        && chown lamplighter-webui:lamplighter-webui "$idx" && chmod 0644 "$idx" || :
+fi
 %systemd_post lamplighter-webui.service lamplighter-collector.timer lamplighter-jobstats.timer lamplighter-reports.timer
 
 %preun
@@ -109,6 +121,12 @@ exit 0
 %{_unitdir}/lamplighter-reports.timer
 # setgid: delivered files stay group lamplighter-jobstats
 %dir %attr(2770,lamplighter-webui,lamplighter-jobstats) %{_localstatedir}/spool/lamplighter-jobstats
+# The Policy Editor: generated policy files (readable by the daemon, which
+# runs as root), and where replaced or unknown files are moved, never deleted.
+%dir %attr(0755,root,root) %{_localstatedir}/lib/lamplighter
+%dir %attr(0755,lamplighter-webui,lamplighter-webui) %{_localstatedir}/lib/lamplighter/policies.d
+%dir %attr(0750,lamplighter-webui,lamplighter-webui) %{_localstatedir}/lib/lamplighter/policies.history
+%dir %attr(0750,lamplighter-webui,lamplighter-webui) %{_localstatedir}/lib/lamplighter/policies.quarantine
 %{_sysusersdir}/lamplighter-webui.conf
 # /etc/lamplighter.d is shared with the engine packages (both own the directory)
 %dir %{_sysconfdir}/lamplighter.d

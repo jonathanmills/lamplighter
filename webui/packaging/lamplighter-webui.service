@@ -22,6 +22,8 @@ RestartSec=5
 # Sandboxing
 NoNewPrivileges=yes
 ProtectSystem=strict
+# The Policy Editor writes only here (doc/policy-editor.md); "-": optional.
+ReadWritePaths=-/var/lib/lamplighter
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

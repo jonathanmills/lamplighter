@@ -65,6 +65,13 @@ SHOTS = [
     ("dave", "/", "blue", 400, "overview-phone-blue"),
     ("dave", "/admin/audit", "dark", 1440, "audit-dark"),
     ("dave", "/admin/audit?outcome=denied", "light", 1440, "audit-light-denied"),
+    ("dave", "/policy-editor", "dark", 1440, "policy-editor-dark"),
+    ("dave", "/policy-editor/new", "dark", 1440, "policy-editor-new-dark"),
+    ("dave", "/policy-editor/edit/stale_genomics", "dark", 1440, "policy-editor-form-dark-raw"),
+    ("dave", "/policy-editor/edit/stale_genomics", "light", 1440, "policy-editor-form-light"),
+    ("dave", "/policy-editor/edit/stale_genomics", "dark", 400, "policy-editor-form-phone"),
+    ("dave", "/policy-editor/new/report", "blue", 1440, "policy-editor-bad-blue-raw"),
+    ("carol", "/policy-editor/edit/stale_genomics", "light", 1440, "policy-editor-readonly-light"),
     ("alice", "/", "dark", 1440, "alice-viewer"),
     ("alice", "/admin/access", "dark", 1440, "alice-forbidden"),
 ]
@@ -148,6 +155,17 @@ def main() -> int:
                 page.fill("#lookup-user", "carol")
                 page.click("button:has-text('Look up')")
                 page.wait_for_selector("text=Can sign in")
+            if path.startswith(("/policy-editor/edit/", "/policy-editor/new/")):
+                page.wait_for_selector("text=What it does")
+                if "-bad" in name:
+                    # a fileclass the site config does not define: the parser's error, on its line
+                    page.fill("input[placeholder='e.g. stale_scratch']", "demo_typo")
+                    page.fill("input[aria-label='Add a fileclass']", "genomix")
+                    page.click("button:has-text('Add')")
+                if name.endswith("-raw"):
+                    page.click("text=Show raw config")
+                    page.wait_for_selector(".pe-code")
+                page.wait_for_timeout(1500)  # the debounced preview
             page.evaluate("window.scrollTo(0, 0)")  # full-page capture from the top
             page.wait_for_timeout(1200)  # let charts finish drawing
             page.screenshot(path=str(OUT / f"{name}.png"), full_page=not DOCS)

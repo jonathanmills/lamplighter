@@ -1,0 +1,7 @@
+{
+  "id": "lustre_only",
+  "type": "report",
+  "description": "ost_pool exists only in Lustre builds: a POSIX build must reject it",
+  "rules": [{"name": "r", "fileclasses": ["scratch"], "condition": {"items": [
+    {"attr": "ost_pool", "op": "==", "value": "fast"}]}}]
+}

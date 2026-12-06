@@ -79,3 +79,17 @@ reports:
     port: 1025
     starttls: false
     from_address: lamplighter@lamplighter.test
+
+# The Policy Editor (doc/policy-editor.md). Its syntax checker is the
+# engine build from the workbench (mounted read-only at /build). Writes
+# are on here only because this is a throwaway dev environment; sites
+# start with write_enabled: false (report-only reconcile).
+policy_editor:
+  enabled: true
+  fs_name: dev
+  core_binary: /build/lamplighter/src/robinhood/lamplighter
+  core_config: /devenv/engine/lamplighter-policies.conf
+  write_enabled: true
+  checker_env:
+    LD_LIBRARY_PATH: /build/lamplighter/src/modules/.libs
+  lustre: false

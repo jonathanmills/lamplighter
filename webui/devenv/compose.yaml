@@ -72,6 +72,7 @@ services:
       - .:/devenv:ro              # this directory
       - ./.certs:/certs:ro
       - lamplighter-build:/build          # out-of-tree copy + build of Robinhood
+      - lamplighter-policies:/var/lib/lamplighter   # policy editor files (written by webui)
     tmpfs:
       - /data:size=4g,mode=0755   # scanned filesystem (sparse test files)
     depends_on:
@@ -92,6 +93,9 @@ services:
       - .:/devenv:ro
       - ./.certs:/certs:ro
       - lamplighter-jobstats-spool:/var/spool/lamplighter-jobstats
+      - lamplighter-build:/build:ro         # the engine build: the policy editor's syntax checker
+      - lamplighter-policies:/var/lib/lamplighter   # the policy editor's managed directory
+      - ../../doc/templates:/src/doc/templates:ro   # included by the dev engine config
     networks:
       default:
         aliases: [webui.test]
@@ -163,3 +167,4 @@ volumes:
   lamplighter-build:
   lamplighter-node-modules:
   lamplighter-jobstats-spool:
+  lamplighter-policies:
