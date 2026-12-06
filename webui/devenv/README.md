@@ -56,10 +56,11 @@ The first run downloads images and takes a few minutes. Later runs take seconds.
 |---|---|---|---|
 | `alice` | proj-astro | lamplighter-viewers | Active analysis: mostly hot data |
 | `bob` | proj-astro, proj-climate | — | Small-file storm in `/data/scratch` in the last 2 hours |
-| `carol` | hpc-staff | lamplighter-data-managers | Staff; also approves destructive policies (policy-approver) |
+| `carol` | hpc-staff | lamplighter-data-managers | Data manager: identifies what to delete (drafts policies) |
 | `dave` | hpc-staff | lamplighter-admins | Staff |
 | `erin` | proj-climate | lamplighter-viewers | Large climate output, 1 month to 1 year old |
 | `frank` | proj-genomics | — | Cold genomics data, untouched for 2 to 6 years |
+| `grace` | hpc-staff | lamplighter-managers | Management: sees everything read only, confirms deletions (manager, management-approver); no files |
 
 - Every user's password is `password`.
 - The LDAP service bind for the web UI is `cn=lamplighter-webui,ou=services,dc=lamplighter,dc=test` with password `webui-bind-secret`.

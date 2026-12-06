@@ -45,7 +45,10 @@ access:
     - cn=lamplighter-admins,ou=groups,dc=example,dc=org
   role_mappings:
     - group: cn=lamplighter-data-managers,ou=groups,dc=example,dc=org
-      roles: [data-manager]
+      roles: [data-manager]                     # identify what to delete (draft policies)
+    # The data managers' own managers: see everything, confirm deletions.
+    # - group: cn=lamplighter-managers,ou=groups,dc=example,dc=org
+    #   roles: [manager, management-approver]
     - group: cn=lamplighter-viewers,ou=groups,dc=example,dc=org
       roles: [viewer]
 
@@ -166,4 +169,10 @@ monitoring:
 #  history_keep_days: 90                 # copies of replaced/removed policy files...
 #  history_keep_min: 5                   # ...and always the newest 5 of each (quarantine: never pruned)
 #  sample_rows: 20000                    # "Count by sampling": rows read per sample
+#  approval:                             # who confirms deletions (doc/policy-editor.md, "Who approves")
+#    peer_approval: false                # default: management (management-approver) confirms every one
+#    peer_max_count_per_day: 100000      # with peer_approval: an approver may confirm policies whose per-run
+#    peer_max_volume_per_day: 10TB       # limits x runs a day (from the triggers) are at most this
+#    max_count: null                     # a ceiling: nothing above it is saved enabled or confirmed
+#    max_volume: null
 

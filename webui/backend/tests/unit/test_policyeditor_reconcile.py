@@ -18,9 +18,10 @@ import pytest
 
 from lamplighter_webui.policyeditor.checker import CheckError, CheckResult
 from lamplighter_webui.policyeditor.managed import ManagedDir
+from lamplighter_webui.policyeditor import approval
 from lamplighter_webui.policyeditor.reconcile import Editor, Identity, SelfApproval
 from lamplighter_webui.policyeditor.render import INDEX_NAME, canonical_json, render, render_index
-from lamplighter_webui.policyeditor.schema import PolicyDoc
+from lamplighter_webui.policyeditor.schema import PolicyDoc, Trigger
 from lamplighter_webui.policyeditor.state import Conflict, StoredPolicy
 
 ID = Identity("lustre1", "robinhood_lustre1")
@@ -65,13 +66,13 @@ class MemoryRepo:
                                       int(time.time()), user, ad, ar, ab, int(time.time()) if ar else None)
         return self.rows[pid]
 
-    def create(self, pid, doc, fs, db, user, text_after, action="create"):
+    def create(self, pid, doc, fs, db, user, text_after, action="create", approved=False):
         if pid in self.rows:
             raise Conflict("exists")
         self.history_rows.append({"id": pid, "action": action, "text_after": text_after, "revision": 1,
                                   "by": user, "doc_after": json.loads(doc)})
         return self._put(pid, doc, fs, db, 1, user,
-                         (json.loads(doc), 1, user) if action == "adopt" else (None, None, None))
+                         (json.loads(doc), 1, user) if approved else (None, None, None))
 
     def approve(self, pid, revision, user, text):
         r = self.rows.get(pid)
@@ -167,6 +168,9 @@ def env(tmp_path):
     repo = MemoryRepo()
     checker = StubChecker()
     ed = Editor(repo, managed, checker, ID, write_enabled=True)
+    # most tests here are about the two-person rule: the approver is management
+    real = ed.approve
+    ed.approve = lambda pid, rev, user, may_approve_large=True: real(pid, rev, user, may_approve_large)
     return ed, repo, managed, checker
 
 
@@ -661,14 +665,17 @@ def test_report_needs_no_approval(env):
         ed.approve("p1", 1, "bob")
 
 
-def test_adopted_purge_counts_as_approved(env):
+def test_adopted_purge_waits_for_confirmation(env):
+    # changed 2026-12-06: finding a purge on disk proves nobody confirmed it under
+    # today's rules (management confirms deletions of others' data)
     ed, repo, managed, _ = env
     managed.write("old_scratch.conf", render(purge()).text)
     managed.write(INDEX_NAME, render_index(["old_scratch"]))
     rep = ed.reconcile(apply=True, adopt=True)
-    assert rep.status == "ok" and rep.pending == {}
-    assert repo.get("old_scratch").approved_revision == 1
-    assert "old_scratch.conf" in disk(managed)
+    assert rep.status == "ok" and rep.pending == {"old_scratch": None}
+    assert repo.get("old_scratch").approved_revision is None
+    assert "old_scratch.conf" not in disk(managed)                   # out of force, kept in history
+    assert any(a.kind == "remove" and a.reason == "awaiting-approval" for a in rep.actions)
 
 
 # --- review findings (2026-12-05 /code-review high) ---------------------------------
@@ -1117,3 +1124,93 @@ def test_the_sites_own_hsm_policies_keep_the_columns(schema_env):
     ed.checker.site_uses_manager = lambda m: m == "lhsm"  # e.g. a hand-written lhsm_release
     ed.delete("arch", 1, "dave")
     assert repo.get("arch") is None
+
+
+# --- who approves: management confirms deletions of others' data (approval.py) -------
+
+def bigpurge(pid="big", **params) -> PolicyDoc:
+    return PolicyDoc.model_validate({"id": pid, "type": "purge", "params": params, "rules": [
+        {"name": "default", "condition": {"items": [{"attr": "last_access", "op": ">", "value": "90d"}]}}]})
+
+
+def test_management_confirms_every_purge_by_default(env):
+    from lamplighter_webui.policyeditor.reconcile import NeedsManagement
+    ed, repo, managed, _ = env
+    ed.save(bigpurge("small", max_action_count=10, max_action_volume="1GB"), None, "carol")
+    with pytest.raises(NeedsManagement, match="data owned by others"):
+        ed.approve("small", 1, "bob", may_approve_large=False)          # an approver, not management
+    assert "small.conf" not in disk(managed)
+    assert ed.approve("small", 1, "grace", may_approve_large=True)["approved"]
+
+
+def test_peer_approval_below_the_thresholds(env):
+    from lamplighter_webui.policyeditor.reconcile import NeedsManagement
+    ed, repo, managed, _ = env
+    ed.approval_rules = approval.Rules(peer_approval=True, peer_max_count_per_day=10**6,
+                                       peer_max_volume_per_day=10 * 1024 ** 4)
+    ed.save(bigpurge(), None, "carol")                                   # no per-run limit
+    with pytest.raises(NeedsManagement, match="no per-run count limit"):
+        ed.approve("big", 1, "bob", may_approve_large=False)
+    ed.save(bigpurge("small", max_action_count=1000, max_action_volume="1TB"), None, "carol")
+    assert ed.approve("small", 1, "bob", may_approve_large=False)["approved"]
+
+
+def test_the_ceiling_refuses_saving_and_approving(env):
+    from lamplighter_webui.policyeditor.reconcile import OverCeiling
+    ed, repo, managed, _ = env
+    ed.save(bigpurge(max_action_count=10**6), None, "carol")            # saved under the old rules
+    ed.approval_rules = approval.Rules(max_count=500_000)
+    with pytest.raises(OverCeiling, match="at most 500,000 files"):
+        ed.approve("big", 1, "grace", may_approve_large=True)
+    with pytest.raises(OverCeiling, match="set a per-run count limit"):
+        ed.save(bigpurge("other"), None, "carol")
+    ed.save(bigpurge("other").model_copy(update={"enabled": False}), None, "carol")   # disabled: fine
+
+
+def test_classify():
+    assert approval.classify(bigpurge(max_action_count=1, max_action_volume="1B"),
+                             approval.Rules()).level == approval.MANAGEMENT          # the default
+    r = approval.Rules(peer_approval=True, peer_max_count_per_day=100, peer_max_volume_per_day=10 * 1024 ** 4)
+    lvl = lambda **p: approval.classify(bigpurge(**p), r)
+    assert lvl().level == approval.MANAGEMENT
+    assert lvl(max_action_count=100).level == approval.MANAGEMENT           # no volume limit
+    assert lvl(max_action_count=100, max_action_volume="10TB").level == approval.PEER   # no trigger: one run
+    assert lvl(max_action_count=101, max_action_volume="1TB").reasons == ["up to 101 files a day, above 100"]
+    rmdir = PolicyDoc.model_validate({"id": "r", "type": "rmdir", "params": {"max_action_count": 50},
+                                      "rules": [{"name": "default", "condition": {"items": [
+                                          {"attr": "last_mod", "op": ">", "value": "30d"}]}}]})
+    assert approval.classify(rmdir, r).level == approval.PEER               # no volume for directories
+    rep = PolicyDoc.model_validate({"id": "x", "type": "report", "rules": [{"name": "default"}]})
+    assert approval.classify(rep, r).level == approval.NONE
+
+
+def test_peer_limits_count_every_run_a_day():
+    r = approval.Rules(peer_approval=True)                                  # 100,000 and 10TB a day
+    d = bigpurge(max_action_count=100_000, max_action_volume="10TB").model_copy(
+        update={"triggers": [Trigger(kind="periodic", check_interval="1min")]})
+    lvl = approval.classify(d, r)
+    assert lvl.level == approval.MANAGEMENT and "1,440 runs a day" in lvl.reasons[0]
+    d = bigpurge(max_action_count=1000, max_action_volume="100GB").model_copy(
+        update={"triggers": [Trigger(kind="periodic", check_interval="1d")]})
+    assert approval.classify(d, r).level == approval.PEER
+
+
+def test_adopted_destructive_files_wait_for_confirmation(env):
+    ed, repo, managed, _ = env
+    d = bigpurge("lost", max_action_count=10, max_action_volume="1GB")
+    managed.write("lost.conf", render(d).text)                        # e.g. after a restore of the table
+    rep = ed.reconcile(apply=True, adopt=True)
+    row = repo.get("lost")
+    assert row is not None and row.approved_revision is None          # a draft, not approved by reconcile
+    assert "lost.conf" not in disk(managed) and "lost" in rep.pending
+    assert ed.approve("lost", 1, "grace")["approved"] and "lost.conf" in disk(managed)
+
+
+def test_zero_limits_are_unlimited():
+    # the engine reads 0 as "unlimited" (policy_run_cfg.c)
+    r = approval.Rules(max_volume=100 * 1024 ** 4)
+    lvl = approval.classify(bigpurge(max_action_count=1000, max_action_volume="0B"), r)
+    assert lvl.level == approval.REFUSED and lvl.fields == ["params.max_action_volume"]
+    lvl = approval.classify(bigpurge(max_action_count=1000, max_action_volume="0B"),
+                            approval.Rules(peer_approval=True))
+    assert lvl.level == approval.MANAGEMENT and "no per-run volume limit" in lvl.reasons

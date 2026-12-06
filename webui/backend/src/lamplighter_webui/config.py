@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def read_secret(path: str) -> str:
@@ -251,6 +251,38 @@ class ReportsConfig(BaseModel):
     smtp: SmtpConfig | None = None
 
 
+class ApprovalConfig(BaseModel):
+    """Who confirms a destructive policy (doc/policy-editor.md, "Who approves").
+
+    By default management (policy.approve_large, role management-approver)
+    confirms every one: it deletes data owned by others. With
+    ``peer_approval`` any approver (policy.approve) may confirm one whose
+    per-run limits are set and, times the most runs its triggers allow a
+    day, at most ``peer_max_count_per_day``/``peer_max_volume_per_day``.
+    Above ``max_count``/``max_volume`` per run (unset: no ceiling) nothing
+    is accepted. Unknown keys are refused: a misspelt ceiling must not
+    vanish silently."""
+    model_config = ConfigDict(extra="forbid")
+    peer_approval: bool = False
+    peer_max_count_per_day: int = Field(100_000, ge=1)
+    peer_max_volume_per_day: str = "10TB"
+    max_count: int | None = Field(None, ge=1)
+    max_volume: str | None = None
+
+    @model_validator(mode="after")
+    def _sizes(self):
+        from .policyeditor.schema import size_bytes
+        for name in ("peer_max_volume_per_day", "max_volume"):
+            v = getattr(self, name)
+            if v is not None:
+                try:
+                    if size_bytes(v) == 0:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError(f"{name}: a size above zero, like 10TB (B, KB, MB, GB, TB, PB)")
+        return self
+
+
 class PolicyEditorConfig(BaseModel):
     """The Policy Editor (doc/policy-editor.md). Off unless enabled.
 
@@ -272,6 +304,7 @@ class PolicyEditorConfig(BaseModel):
     # Extra environment for the syntax checker (dev: LD_LIBRARY_PATH).
     checker_env: dict[str, str] = {}
     lustre: bool = True                # offer Lustre-only attributes (ost_pool...)
+    approval: ApprovalConfig = ApprovalConfig()
     # History copies of replaced or removed policy files (history_dir): kept
     # while younger than history_keep_days, and always the newest
     # history_keep_min of each file. policy_history in the table keeps the

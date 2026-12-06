@@ -74,7 +74,7 @@ SHOTS = [
     ("dave", "/policy-editor/new/report", "blue", 1440, "policy-editor-bad-blue-raw"),
     ("carol", "/policy-editor/edit/stale_genomics", "light", 1440, "policy-editor-readonly-light"),
     ("dave", "/policy-editor/new", "light", 1440, "policy-editor-catalog-light"),
-    ("carol", "/policy-editor/edit/purge_old_genomics", "dark", 1440, "policy-editor-approve-dark"),
+    ("grace", "/policy-editor/edit/purge_old_genomics", "dark", 1440, "policy-editor-approve-dark"),
     ("dave", "/policy-editor/edit/purge_old_genomics", "light", 1440, "policy-editor-own-draft-light"),
     ("alice", "/", "dark", 1440, "alice-viewer"),
     ("alice", "/admin/access", "dark", 1440, "alice-forbidden"),
@@ -95,7 +95,7 @@ DOC_SHOTS = [
     # the Policy Editor: a policy with its summary and impact, and a purge
     # draft as the second person sees it (tools/seed_policies.py)
     ("dave", "/policy-editor/edit/stale_genomics", "dark", 1440, "policy-editor"),
-    ("carol", "/policy-editor/edit/purge_old_genomics", "light", 1440, "policy-approval"),
+    ("grace", "/policy-editor/edit/purge_old_genomics", "light", 1440, "policy-approval"),
     # the Blue theme (1.1)
     ("dave", "/", "blue", 1440, "overview-blue"),
     ("dave", "/triage", "blue", 1440, "triage-blue"),

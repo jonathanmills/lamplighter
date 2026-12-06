@@ -335,7 +335,9 @@ for ACLs. The editor must use the same model:
   policy (purge) is written to disk only as a second person approved it:
   - Saving one stores a draft (a new revision); the files keep the last
     approved revision, or nothing for a policy never approved.
-  - Someone with `policy.approve` (role `policy-approver`) approves exactly
+  - Management (`policy.approve_large`, role `management-approver`; where
+    the site allows peer approval, an `approver` for small, bounded ones;
+    see "Who approves") approves exactly
     the newest revision, after reviewing the diff from the revision in force
     (the encoded document line is left out) and the impact preview. The core's
     parser must still accept it.
@@ -352,11 +354,116 @@ for ACLs. The editor must use the same model:
     old approved revision never comes back on its own.
   - If the checker cannot run during an approval, the answer is "try again"
     (503), never "rejected".
-  - An editor-written file adopted into the table counts as approved: it was
-    on disk, so it was approved when it was written.
+  - An editor-written file adopted into the table counts as approved only if
+    it needs no confirmation (report, checksum, archive). A destructive one
+    is adopted as a draft and taken out of force (copied to the history
+    directory) until it is confirmed: finding it on disk proves nobody
+    confirmed it under today's rules (changed 2026-12-06).
   - Approvals are in `policy_history` (`approve`) and the audit log
     (`policy.approve`, with denials).
 - Audit log for every create/update/delete: who, when, and before/after config.
+
+### Who approves (decided 2026-12-06; branch `policyeditor/6-approval-roles`)
+
+Two principles, the user's, firm:
+
+1. **Users may always delete their own files.** POSIX gives them that right
+   (Lustre too), and Lamplighter respects it: no approval, ever, for a user
+   deleting what the filesystem already lets them delete. Self-service
+   deletion is a separate design, not built yet (below).
+2. **Deleting data owned by others needs gravitas and safety.** Someone
+   asserts that another person's files should go: there can be good reasons,
+   but it takes two people. The **data manager** (the expert in the data
+   sets) identifies what to delete, by drafting the policy; a **manager**
+   who also holds the approval role **confirms** it. An editor policy runs
+   as root over everyone's files, so every destructive editor policy is
+   this case.
+
+The roles follow the people:
+
+| Role | For | Policy Editor |
+|---|---|---|
+| `user` | everyone with an account | nothing (their own files elsewhere in the UI) |
+| `viewer` | read-only staff | nothing |
+| `manager` | the data managers' own managers | sees everything (all users, paths, cold data, every policy with its impact and history), read only: no edits, no exports, no confirmation on its own |
+| `data-manager` | the experts in the data sets | sees everything, and drafts policies (`policy.edit`): identifies what to delete |
+| `policy-editor` | sites that keep drafting apart | drafts policies |
+| `management-approver` | management | confirms destructive policies (`policy.approve`, `policy.approve_large`) |
+| `approver` | peers, only where the site allows it | confirms small, bounded ones (`policy.approve`), with `peer_approval` on |
+| `admin` | system administrators | everything technical, **not confirmation**: they know the systems, not the data; a site may map its admins to an approver role on purpose |
+
+Approval is a role of its own, mapped alongside the reader role: one LDAP
+group may carry several roles. The usual mapping is managers
+`[manager, management-approver]` and data managers `[data-manager]`.
+
+**By default, management confirms every destructive policy.** A site may
+let an ordinary `approver` (for example another data manager) confirm a
+policy whose limits are set and small (`peer_approval`). "Small" is judged
+by what the policy can do in a day, from its parameters, never by the impact
+estimate (a guess): its per-run count limit (`max_action_count`) times the
+most runs its triggers allow a day (each trigger may start a run every
+`check_interval`; a policy with no trigger counts as one run) at most
+`peer_max_count_per_day`, and, for types that delete files, the same for
+its volume limit (`max_action_volume`) and `peer_max_volume_per_day`. So a
+small per-run limit on a trigger checked every minute is not small. A limit
+of 0 is "unlimited" to the engine, and counts as none. The approval panel says who
+must confirm and why; the impact estimate is shown as information.
+
+```yaml
+policy_editor:
+  approval:
+    peer_approval: false            # true: an approver may confirm small, bounded policies
+    peer_max_count_per_day: 100000  # files or directories a day (per-run limit x runs a day)
+    peer_max_volume_per_day: 10TB   # bytes a day, types that delete files
+    max_count: null                 # a ceiling per run: above it, nothing is saved enabled or confirmed
+    max_volume: null
+```
+
+Unknown keys in this block are refused at startup: a misspelt ceiling must
+not vanish silently.
+
+- The ceiling (`max_count`, `max_volume`) is checked when a destructive
+  policy is saved enabled, previewed and confirmed; a disabled one may be
+  saved, to be fixed before it is enabled.
+- The level is decided when the confirmation is given: changing these
+  settings later does not revoke one in force (disable the policy to stop it).
+- The two-person rule holds at every level: nobody confirms a change they
+  wrote any part of.
+- Approvals that a process outside the web UI can verify (a signed
+  approval, against a compromised web UI host): deferred.
+
+### Self-service deletion (decided 2026-12-06; not built)
+
+Users may always delete their own files, and that right is exactly POSIX's:
+deleting a file needs write and search permission on its **directory**
+(plus ownership of the file, or of the directory, where the sticky bit is
+set), not ownership of the file alone. So a user may own a file they cannot
+delete (in a directory they cannot write), and, without the sticky bit, may
+delete someone else's file from a directory they can write.
+
+The engine runs policies as root, so a policy merely restricted to
+`owner == <user>` would let a user delete files the filesystem refuses
+them. Self-service deletion is therefore **done as the user**: a helper
+takes the user's uid, gid and supplementary groups before each `unlink`
+(or `rmdir`), so the kernel (and Lustre) decides, exactly as for `rm`.
+Nothing is granted beyond what the user already has, so no approval is
+involved.
+
+This honours an uncomfortable fact of POSIX, which the design acknowledges
+rather than hides: owning a file does not guarantee being able to delete it.
+Deleting removes a name from a directory, so the directory decides, not the
+file's own mode. A user's file may sit in a directory owned by someone else
+(a PI, a project account, root) that they cannot write, under a sticky bit,
+or be marked immutable (`chattr +i`, root's doing). In each case the owner
+of the namespace overrides the owner of the file, which can feel like losing
+ownership of one's own data. Lamplighter follows the filesystem's rules all
+the same, as `rm` would, and owes the user an explanation: a refused
+deletion says why (for example "you own this file, but `/proj/x/results`
+belongs to `pi_smith` and is not writable by you") and whom to ask (the
+directory's owner, or a data manager). Open questions for its design: where the helper runs (a Lustre
+client, under the user's identity), how the user's identity reaches it
+from a web session, one-off deletions of a listed set (for example from
+Cold data) versus a standing policy, and the audit trail.
 
 ## Security rules
 - NEVER build config text by concatenating user strings. Always generate it
@@ -767,10 +874,16 @@ Sign in through the real Keycloak/LDAP path with accounts in each group.
 2. An editor (role `policy-editor`) can create and edit non-destructive types,
    and can save purge drafts that change nothing on disk.
 3. Creating or changing a destructive type (purge) does not take effect until
-   an approver (role `policy-approver`) approves it; nobody who wrote any part
-   of the change can approve it, admins included, and the approval panel hides
+   management (role `management-approver`) confirms it; nobody who wrote any
+   part of the change can confirm it, an `approver` cannot (unless
+   `peer_approval` is on and the policy is small and bounded), and admins
+   cannot at all unless mapped to an approver role; the approval panel hides
    its button for them. Disabling or deleting a purge takes effect at once.
-4. Every create, update and delete appears in the audit log with who, when and
+4. A data manager drafts a purge; a `manager` without the approval role sees
+   it all and cannot change or confirm anything; a manager with
+   `management-approver` confirms it. Map the site's real groups this way and
+   check each.
+5. Every create, update and delete appears in the audit log with who, when and
    the before/after config.
 Report back: screenshots or output per role, and the audit log entries.
 

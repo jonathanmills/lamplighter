@@ -32,27 +32,43 @@ class Perm(str, Enum):
     POLICY_EDIT = "policy.edit"
     POLICY_RECONCILE = "policy.reconcile"
     POLICY_APPROVE = "policy.approve"
+    POLICY_APPROVE_LARGE = "policy.approve_large"
     ADMIN_LDAP = "admin.ldap"
     ADMIN_ACL = "admin.acl"
     ADMIN_AUDIT_VIEW = "admin.audit.view"
 
 
 P = Perm
+# Everything a reader can see, changing nothing (no exports, no edits).
+_READ_ALL = frozenset({
+    P.DASHBOARD_VIEW, P.USAGE_VIEW_AGGREGATES, P.USAGE_VIEW_ALL_USERS, P.PATHS_VIEW_OWN, P.PATHS_VIEW_ALL,
+    P.COLD_VIEW, P.TRIAGE_VIEW, P.COLLECTOR_STATUS_VIEW, P.POLICY_VIEW, P.ADMIN_AUDIT_VIEW})
+_APPROVE = frozenset({P.DASHBOARD_VIEW, P.POLICY_VIEW, P.POLICY_APPROVE})
+
 BUILTIN_ROLES: dict[str, frozenset[Perm]] = {
     "user": frozenset({P.DASHBOARD_VIEW, P.PATHS_VIEW_OWN}),
     "viewer": frozenset({P.DASHBOARD_VIEW, P.USAGE_VIEW_AGGREGATES, P.PATHS_VIEW_OWN}),
+    # Oversight (e.g. the data managers' own managers): sees everything,
+    # changes nothing. Approving is a separate role mapped alongside.
+    "manager": _READ_ALL,
+    # The experts in the data: what to keep and what to purge. They draft
+    # policies; a second person approves the destructive ones.
     "data-manager": frozenset({
         P.DASHBOARD_VIEW, P.USAGE_VIEW_AGGREGATES, P.USAGE_VIEW_ALL_USERS,
         P.PATHS_VIEW_OWN, P.PATHS_VIEW_ALL, P.COLD_VIEW, P.COLD_EXPORT,
-        P.COLLECTOR_STATUS_VIEW, P.REPORTS_MANAGE, P.POLICY_VIEW}),
-    # Writes editor-managed policies; destructive types (purge) also need an
-    # approver, who is never the person who drafted the change.
+        P.COLLECTOR_STATUS_VIEW, P.REPORTS_MANAGE, P.POLICY_VIEW, P.POLICY_EDIT}),
+    # Writes editor-managed policies (for sites that want drafting apart).
     "policy-editor": frozenset({P.DASHBOARD_VIEW, P.POLICY_VIEW, P.POLICY_EDIT}),
-    # Approves destructive policies (purge, rmdir) drafted by someone else.
-    "policy-approver": frozenset({P.DASHBOARD_VIEW, P.POLICY_VIEW, P.POLICY_APPROVE}),
-    "admin": frozenset(Perm),
+    # Approves bounded destructive policies (purge, rmdir) drafted by
+    # someone else; never their own change.
+    "approver": _APPROVE,
+    # Also approves large ones: no per-run limit, or limits above the site's
+    # threshold (policy_editor.approval). Usually mapped with "manager".
+    "management-approver": _APPROVE | {P.POLICY_APPROVE_LARGE},
+    # Everything technical. Not approval: system administrators know the
+    # systems, not the data. A site may map its admins to an approver role.
+    "admin": frozenset(Perm) - {P.POLICY_APPROVE, P.POLICY_APPROVE_LARGE},
 }
-
 
 @dataclass(frozen=True)
 class Grants:

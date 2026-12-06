@@ -360,7 +360,7 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
     PolicyType(
         key="purge", title="Purge",
         description="Delete the files that match (common.unlink). Changes take effect only after a second "
-                    "person approves them.",
+                    "person confirms them.",
         destructive=True, action="common.unlink", scope="type != directory", status_manager="none",
         sort_attrs=("last_access", "last_mod", "size", "creation", "none"),
         attributes=_COMMON_ATTRS, triggers=TRIGGER_KINDS,
@@ -371,7 +371,7 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
     PolicyType(
         key="rmdir", title="Remove empty directories",
         description="Remove empty directories that match (common.rmdir). Changes take effect only after a "
-                    "second person approves them.",
+                    "second person confirms them.",
         destructive=True, action="common.rmdir", scope="type == directory and dircount == 0",
         status_manager="none", sort_attrs=("last_mod", "last_access", "creation", "none"),
         # size, type and dircount mean nothing for an empty directory, and a

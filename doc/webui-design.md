@@ -165,17 +165,19 @@ The model follows Checkmk's: **permissions** are grouped into **roles**, and rol
   - `triage.view`
   - `collector.status.view`
   - `admin.ldap`, `admin.acl`, `admin.audit.view`
-  - `policy.view`, `policy.edit`, `policy.reconcile`, `policy.approve` (the Policy Editor, `doc/policy-editor.md`)
+  - `policy.view`, `policy.edit`, `policy.reconcile`, `policy.approve`, `policy.approve_large` (the Policy Editor, `doc/policy-editor.md`)
 - **Built-in roles**, editable and cloneable, plus custom roles:
 
   | Role | Typical permissions |
   |---|---|
   | `viewer` | Dashboards and aggregates; no file paths outside their own data |
   | `user` (self-service) | Their **own** usage, cold data and files only |
-  | `data-manager` | Cold-data explorer, owner details, exports of candidate lists; can see editor-managed policies |
+  | `manager` | Oversight (the data managers' own managers): sees everything, read only; changes, exports and confirms nothing on its own |
+  | `data-manager` | Cold-data explorer, owner details, exports of candidate lists; drafts editor-managed policies (identifies what to delete) |
   | `policy-editor` | Create, change and delete editor-managed policies (destructive ones as drafts) |
-  | `policy-approver` | Approve destructive policies (purge) drafted by someone else |
-  | `admin` | Everything, including triage, collector status, LDAP settings and ACL management |
+  | `management-approver` | Confirm destructive policies (purge, rmdir) drafted by someone else; usually mapped with `manager` |
+  | `approver` | Confirm small, bounded ones, only where the site turns on `peer_approval` |
+  | `admin` | Everything technical, including triage, collector status, LDAP settings and ACL management; not policy approval (a site maps admins to an approver role on purpose) |
 
 - **Data scope** is the second axis, separate from permissions. A role can be restricted to the user's own files (by `uidNumber`), to the user's Unix groups (`gidNumber`), or to specific path prefixes or projects. So a group's PI can see only their project's data.
 - **Mapping:** LDAP group DN to one or more roles, managed in the UI's admin pages and stored in `lamplighter_webui`. A bootstrap admin group is set in the configuration file, so the first login can configure the rest.
@@ -270,7 +272,7 @@ Create, change and delete policies in the web UI (Data › Policy editor). The d
 - **Storage:** tables `policies` and `policy_history` in `lamplighter_webui` (migrations 009 and 011), rendered to one file per policy in `/var/lib/lamplighter/policies.d/` and an `index.conf` the site's configuration `%include`s. Never Robinhood's database, never hand-written configuration.
 - **Checks:** one schema (`policyeditor/schema.py`, served to the form) as you type; then the engine's own parser (`lamplighter --test-syntax`) on a scratch copy of the whole configuration, at most two runs at once.
 - **Impact:** a range from the collector's `impact_hist` (section 6.1), or a bounded sample of `ENTRIES` on request; never a scan on a request.
-- **Permissions:** `policy.view` (data managers), `policy.edit` (role `policy-editor`), `policy.approve` (role `policy-approver`; nobody approves a change they wrote any part of), `policy.reconcile`. Every change is audited.
+- **Permissions:** `policy.view` (managers, data managers), `policy.edit` (data managers, role `policy-editor`, admins), `policy.approve` and `policy.approve_large` (role `management-approver`: management confirms every deletion of others' data; `approver`, with `policy.approve` alone, only small bounded ones where the site allows it; nobody confirms a change they wrote any part of; `doc/policy-editor.md` "Who approves"), `policy.reconcile`. Users deleting their own files is a separate, self-service design (done as the user, never as root). Every change is audited.
 
 ## 6. Collector design (`lamplighter-collector`)
 

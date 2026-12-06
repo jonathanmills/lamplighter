@@ -198,6 +198,8 @@ export interface PeSchema {
   duration_units: string[]; size_units: string[];
   patterns: { policy_id: string; rule: string; fileclass: string; string: string };
   limits: { rules: number; triggers: number; conditions: number; depth: number };
+  approval_rules?: { peer_approval: boolean; peer_max_count_per_day: number; peer_max_volume_per_day: number;
+    max_count: number | null; max_volume: number | null };
   fileclasses: { name: string; entries: number; bytes: number }[]; fileclasses_as_of: number | null;
   maintenance: string[];
   editor: { write_enabled: boolean; fs_name: string; db_name: string; managed_dir: string; index_include: string };
@@ -213,12 +215,15 @@ export interface PeDoc { schema_version?: number; id: string; type: string; desc
 export interface PeFieldError { field: string | null; message: string }
 export interface PeCheckError { message: string; line: number | null; field: string | null; file: string | null }
 export interface PeCheck { ok: boolean; available: boolean; errors: PeCheckError[] }
-export interface PePreview { valid: boolean; errors: PeFieldError[]; text: string | null; summary: string | null; check: PeCheck | null }
+// Who approves a destructive policy: any approver ("peer"), or management ("management": policy.approve_large)
+export interface PeLevel { level: "none" | "peer" | "management" | "refused"; reasons: string[] }
+export interface PePreview { valid: boolean; errors: PeFieldError[]; text: string | null; summary: string | null; check: PeCheck | null;
+  approval?: PeLevel }
 export interface PeAction { kind: string; target: string; reason: string; done: boolean; error: string | null; moved_to: string | null }
 export interface PeFiles { written: boolean; reason: string | null; actions?: PeAction[]; restart_required?: boolean }
 export interface PeSaved extends PePreview { saved: boolean; revision?: number; files?: PeFiles; pending_approval?: boolean;
   approved_revision?: number | null }
-export interface PeApproval { destructive: boolean; pending_approval: boolean; author: string;
+export interface PeApproval { destructive: boolean; pending_approval: boolean; author: string; approval: PeLevel | null;
   approved_revision: number | null; approved_by: string | null; approved_at: number | null;
   /** types that add columns to Robinhood's database (checksum, archive) */
   changes_schema: boolean; schema: "ready" | "staged" | "pending" | "unknown" | null }
