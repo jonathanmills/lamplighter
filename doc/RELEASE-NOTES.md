@@ -56,8 +56,9 @@ without editing configuration files by hand. Design and test plan:
   policies); management confirms it (`management-approver`, usually mapped
   with the new read-only `manager` role, which sees everything and changes
   nothing). With `policy_editor.approval.peer_approval` a site may let an
-  `approver` confirm small, bounded policies (per-run limits at most
-  100,000 entries and 10 TB by default); an optional ceiling refuses
+  `approver` confirm small, bounded policies (their per-run limits times
+  the most runs a day their triggers allow, at most 100,000 entries and
+  10 TB a day by default); an optional ceiling refuses
   anything above it. Admins do not approve unless mapped to an approver
   role.
 - **Packaging:** the `lamplighter-webui` RPM owns

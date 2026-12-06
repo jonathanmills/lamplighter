@@ -198,6 +198,8 @@ export interface PeSchema {
   duration_units: string[]; size_units: string[];
   patterns: { policy_id: string; rule: string; fileclass: string; string: string };
   limits: { rules: number; triggers: number; conditions: number; depth: number };
+  approval_rules?: { peer_approval: boolean; peer_max_count_per_day: number; peer_max_volume_per_day: number;
+    max_count: number | null; max_volume: number | null };
   fileclasses: { name: string; entries: number; bytes: number }[]; fileclasses_as_of: number | null;
   maintenance: string[];
   editor: { write_enabled: boolean; fs_name: string; db_name: string; managed_dir: string; index_include: string };

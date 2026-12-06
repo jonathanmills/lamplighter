@@ -14,7 +14,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api, ApiError, PeRejected, PeSchemaChange, type PeAttribute, type PeCheck, type PeCondition, type PeDoc, type PeFieldError,
-  type PeFiles, type PeLevel, type PeGroup, type PeImpact, type PeSaved, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
+  type Me, type PeFiles, type PeLevel, type PeGroup, type PeImpact, type PeSaved, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
   type PeSample, type PeSchema, type PeTrigger, type PeType,
 } from "../api";
 import { useMe, can } from "../App";
@@ -105,7 +105,7 @@ export function PolicyEditorList() {
       <Banners writeEnabled={list.write_enabled} restart={list.restart_required} fsName={schema.editor.fs_name} />
       {waiting.length > 0 && <p className="note pe-warn">{waiting.length} destructive polic{waiting.length === 1 ? "y waits" : "ies wait"} for
         confirmation: {waiting.map((p, i) => <span key={p.id}>{i ? ", " : ""}<Link to={`/policy-editor/edit/${p.id}`}><code>{p.id}</code></Link></span>)}.
-        {can(me, "policy.approve_large") ? " Open one to review the change and confirm it." : " Management (policy.approve_large) confirms them."}</p>}
+        {waitingNote(waiting, me)}</p>}
 
       <section className="panel" aria-label="Policies">
         <div className="panel-head"><h2>Policies</h2><span className="meta">{list.policies.length} stored · filesystem <code>{schema.editor.fs_name}</code></span></div>
@@ -424,8 +424,9 @@ export function PolicyEditorForm() {
 
       {ptype.destructive && (
         <p className="note pe-bad"><b>This policy deletes {ptype.noun} owned by others.</b> A saved change is a draft: nothing on disk
-          changes until management (<code>policy.approve_large</code>) reviews and confirms it, never the person who made it (a site may
-          let an approver confirm small, bounded ones). Disabling or deleting it takes effect at once.</p>)}
+          changes until management (<code>policy.approve_large</code>) reviews and confirms it, never the person who made it
+          {schema.approval_rules?.peer_approval ? " (this site lets an approver confirm small, bounded ones)" : ""}. Disabling or
+          deleting it takes effect at once.</p>)}
       {ptype.changes_schema && (stored
         ? <SchemaPanel p={stored} onChange={() => api.pePolicy(stored.id).then(setStored).catch(() => {})} />
         : <p className="note pe-warn">This type adds columns to Robinhood's database. Once saved, it is written only after an operator
@@ -807,6 +808,19 @@ function SchemaPanel({ p, onChange }: { p: PePolicy; onChange: () => void }) {
 }
 
 // ---- two-person approval ---------------------------------------------------
+
+// the list's note on waiting drafts: who confirms them, from each one's level
+function waitingNote(waiting: PeListItem[], me: Me): string {
+  const level = (p: PeListItem) => p.approval?.level;
+  const mine = waiting.filter((p) => (level(p) === "peer" && can(me, "policy.approve"))
+    || (level(p) === "management" && can(me, "policy.approve_large")));
+  const refused = waiting.filter((p) => level(p) === "refused").length;
+  const out = [mine.length ? ` Open ${mine.length === waiting.length ? "one" : "those you may confirm"} to review the change and confirm it.`
+    : waiting.some((p) => level(p) === "management") ? " Management (policy.approve_large) confirms them."
+    : waiting.some((p) => level(p) === "peer") ? " An approver (policy.approve) confirms them." : ""];
+  if (refused) out.push(` ${refused} ${refused === 1 ? "is" : "are"} above the site's ceiling and must be edited first.`);
+  return out.join("");
+}
 
 // who must approve, in words (doc/policy-editor.md, "Who approves")
 function approverOf(level?: PeLevel | null): string {

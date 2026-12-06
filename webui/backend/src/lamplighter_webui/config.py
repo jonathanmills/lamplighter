@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def read_secret(path: str) -> str:
@@ -257,19 +257,22 @@ class ApprovalConfig(BaseModel):
     By default management (policy.approve_large, role management-approver)
     confirms every one: it deletes data owned by others. With
     ``peer_approval`` any approver (policy.approve) may confirm one whose
-    per-run limits are set and at most ``peer_max_count``/``peer_max_volume``
-    (null: no threshold). Above ``max_count``/``max_volume`` (unset: no
-    ceiling) nothing is accepted."""
+    per-run limits are set and, times the most runs its triggers allow a
+    day, at most ``peer_max_count_per_day``/``peer_max_volume_per_day``.
+    Above ``max_count``/``max_volume`` per run (unset: no ceiling) nothing
+    is accepted. Unknown keys are refused: a misspelt ceiling must not
+    vanish silently."""
+    model_config = ConfigDict(extra="forbid")
     peer_approval: bool = False
-    peer_max_count: int | None = Field(100_000, ge=1)
-    peer_max_volume: str | None = "10TB"
+    peer_max_count_per_day: int = Field(100_000, ge=1)
+    peer_max_volume_per_day: str = "10TB"
     max_count: int | None = Field(None, ge=1)
     max_volume: str | None = None
 
     @model_validator(mode="after")
     def _sizes(self):
         from .policyeditor.schema import size_bytes
-        for name in ("peer_max_volume", "max_volume"):
+        for name in ("peer_max_volume_per_day", "max_volume"):
             v = getattr(self, name)
             if v is not None:
                 try:

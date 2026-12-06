@@ -354,8 +354,11 @@ for ACLs. The editor must use the same model:
     old approved revision never comes back on its own.
   - If the checker cannot run during an approval, the answer is "try again"
     (503), never "rejected".
-  - An editor-written file adopted into the table counts as approved: it was
-    on disk, so it was approved when it was written.
+  - An editor-written file adopted into the table counts as approved only if
+    it needs no confirmation (report, checksum, archive). A destructive one
+    is adopted as a draft and taken out of force (copied to the history
+    directory) until it is confirmed: finding it on disk proves nobody
+    confirmed it under today's rules (changed 2026-12-06).
   - Approvals are in `policy_history` (`approve`) and the audit log
     (`policy.approve`, with denials).
 - Audit log for every create/update/delete: who, when, and before/after config.
@@ -395,24 +398,29 @@ group may carry several roles. The usual mapping is managers
 
 **By default, management confirms every destructive policy.** A site may
 let an ordinary `approver` (for example another data manager) confirm a
-policy whose per-run limits are set and small (`peer_approval`). "Small"
-is judged by what the policy can do in one run (its parameters), never by
-the impact estimate, which is a guess, while a policy keeps running run
-after run: a per-run count limit (`max_action_count`) at most
-`peer_max_count`, and, for types that delete files, a volume limit
-(`max_action_volume`) at most `peer_max_volume`. A limit of 0 is
-"unlimited" to the engine, and counts as none. The approval panel says who
+policy whose limits are set and small (`peer_approval`). "Small" is judged
+by what the policy can do in a day, from its parameters, never by the impact
+estimate (a guess): its per-run count limit (`max_action_count`) times the
+most runs its triggers allow a day (each trigger may start a run every
+`check_interval`; a policy with no trigger counts as one run) at most
+`peer_max_count_per_day`, and, for types that delete files, the same for
+its volume limit (`max_action_volume`) and `peer_max_volume_per_day`. So a
+small per-run limit on a trigger checked every minute is not small. A limit
+of 0 is "unlimited" to the engine, and counts as none. The approval panel says who
 must confirm and why; the impact estimate is shown as information.
 
 ```yaml
 policy_editor:
   approval:
-    peer_approval: false     # true: an approver may confirm small, bounded policies
-    peer_max_count: 100000   # files or directories per run (null: no threshold)
-    peer_max_volume: 10TB    # per run, types that delete files (null: no threshold)
-    max_count: null          # a ceiling: above it, nothing is saved enabled or confirmed
+    peer_approval: false            # true: an approver may confirm small, bounded policies
+    peer_max_count_per_day: 100000  # files or directories a day (per-run limit x runs a day)
+    peer_max_volume_per_day: 10TB   # bytes a day, types that delete files
+    max_count: null                 # a ceiling per run: above it, nothing is saved enabled or confirmed
     max_volume: null
 ```
+
+Unknown keys in this block are refused at startup: a misspelt ceiling must
+not vanish silently.
 
 - The ceiling (`max_count`, `max_volume`) is checked when a destructive
   policy is saved enabled, previewed and confirmed; a disabled one may be

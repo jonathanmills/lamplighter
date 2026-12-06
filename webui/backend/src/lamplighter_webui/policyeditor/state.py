@@ -48,7 +48,7 @@ class PolicyRepo(Protocol):
     def all(self) -> list[StoredPolicy]: ...
     def get(self, policy_id: str) -> StoredPolicy | None: ...
     def create(self, policy_id: str, doc: str, fs: str, db: str, user: str, text_after: str | None,
-               action: str = "create") -> StoredPolicy: ...
+               action: str = "create", approved: bool = False) -> StoredPolicy: ...
     def update(self, policy_id: str, revision: int, doc: str, user: str,
                text_before: str | None, text_after: str | None, clear_approval: bool = False,
                reset_schema_staged: bool = False) -> StoredPolicy: ...
@@ -98,9 +98,9 @@ class SqlPolicyRepo:
                   {"p": policy_id, "r": revision, "a": action, "u": user, "db": doc_before,
                    "da": doc_after, "tb": text_before, "ta": text_after})
 
-    def create(self, policy_id, doc, fs, db, user, text_after, action="create") -> StoredPolicy:
-        # An adopted file was on disk already, so it was approved when written.
-        approved = action == "adopt"
+    def create(self, policy_id, doc, fs, db, user, text_after, action="create", approved=False) -> StoredPolicy:
+        # approved: an adopted file that needs no confirmation (never a
+        # destructive one: reconcile adopts those as drafts)
         try:
             with self.engine.begin() as c:
                 c.execute(text("INSERT INTO policies (id, fs_name, db_name, doc, revision, enabled, modified_by, "

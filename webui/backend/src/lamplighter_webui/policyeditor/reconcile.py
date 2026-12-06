@@ -636,6 +636,13 @@ class Editor:
             for pid in list(adoptable):
                 if pid in bad:
                     del adoptable[pid]          # quarantined below like any orphan
+            # A destructive file is adopted as a draft, out of force until
+            # it is confirmed (management, by default): finding it on disk
+            # proves nobody confirmed it under today's rules.
+            adopt_drafts = {pid for pid, d in adoptable.items() if _needs_approval(d)}
+            for pid in adopt_drafts:
+                rep.pending[pid] = None
+            good = [d for d in good if d.id not in adopt_drafts]
             columns = self._columns(fresh=True)
             schema_files = {n for n, t in files.items() if _status_manager_of(t)}
             if columns is None and (schema_files or any(d.policy_type.changes_schema for d in good)):
@@ -675,7 +682,7 @@ class Editor:
                 elif pid in rep.invalid and pid in row_ids:
                     removals.append(Action("remove", name, "invalid"))
                 elif pid in rep.pending:
-                    removals.append(Action("remove", name, "awaiting-approval"))
+                    removals.append(Action("remove", name, "awaiting-approval"))   # adopted drafts too
                 elif pid in row_ids:
                     removals.append(Action("remove", name, "not-wanted"))
                 else:
@@ -776,7 +783,7 @@ class Editor:
         if a.kind == "adopt":
             d = adoptable[a.target[:-len(".conf")]]
             self.repo.create(d.id, canonical_json(d), self.identity.fs_name, self.identity.db_name,
-                             "reconcile", files[a.target], action="adopt")
+                             "reconcile", files[a.target], action="adopt", approved=not _needs_approval(d))
             return
         if a.kind == "replace":
             self._keep(a)
