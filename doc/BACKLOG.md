@@ -7,17 +7,59 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-**Release plan (decided 2026-11-28):**
-- **1.1:** the Blue theme (item 1, done) and the first steps of the Rust
-  work (item 2).
-- **Not in 1.1:** the policy editor (item 3; built on `master` since),
-  quota emails (item 4) and support tickets (item 5).
+## Where things stand (updated 2026-12-06, at a pause)
 
-**Before tagging 1.1 (done 2026-12-02):**
-- Screenshots of the Blue theme for `README.md`, next to the existing
-  gallery (`doc/screenshots/`, made with
-  `webui/devenv/tools/screenshot.py`): at least the overview, and a few
-  of the other pages, so the README shows all three themes.
+Start here to pick the work up again.
+
+**Releases:** 1.0.0 (2026-11-28), 1.1.0 (2026-12-02: the Blue theme, the
+Rust `lux-find`, `lux-du` and `lamplighter-report`), **1.2.0 (2026-12-06,
+current)**: the Policy Editor (item 3), the roles that say who can delete
+data (`doc/ROLES.md`), and the engine fixes from the first real-Lustre
+runs (prepared as 1.1.1, never released). Each release has both source
+RPMs, the Checkmk MKP and `SHA256SUMS` on GitHub.
+
+**The rule from here (the maintainer's, 2026-12-06):** bugs found in 1.2
+ship as **1.2.x point releases**; new features wait for the next minor
+release.
+
+**Next, in order:**
+1. **The maintainer's real-node test of the Policy Editor**
+   (`doc/policy-editor.md`, Part 2, Phases A to G; the week of 2026-12-07).
+   Phase D step 6 is archive on Lustre HSM, Phase F the roles against the
+   site's real LDAP groups. Findings are fixed and shipped as 1.2.x.
+2. **The Rust stages resume** (`doc/RUST-PLAN.md`): `rust/5-scan` is 33
+   commits behind `master`; merge `master` into it first. 5b is done on
+   POSIX except the configuration reload on SIGHUP; 5c (the changelog
+   reader) and the FID parts need Lustre.
+3. **Web UI candidates** (none started): item 8 (views for what only
+   `lamplighter-report` shows; recommended first), item 12 (the
+   self-service deletion design, as a document), item 9 (users and groups
+   from NSS versus LDAP, better after the real-site test).
+
+**Decided 2026-12-06 (firm, the maintainer's):**
+- Every user may always delete their own files (POSIX); Lamplighter
+  never takes that away. Self-service from the web UI is done as the
+  user, never as root (item 12).
+- Deleting files owned by others takes two people: a data manager
+  identifies, management confirms (`management-approver`). Admins do not
+  confirm unless a site maps them to an approver role. Peer approval is a
+  site opt-in, judged per day.
+- Policy editing is not tied to a login method (OIDC or LDAP is the
+  site's choice).
+
+**Loose ends:**
+- `doc/tutorial-keycloak-oidc.md` (the maintainer's, 2026-12-04) is only
+  on `rust/5-scan`, not on `master` or in 1.2.0: bring it to `master` if
+  it should ship before the Rust stage merges.
+- Not tested yet: the Policy Editor on a real filesystem, archive on
+  Lustre HSM, the Checkmk plug-in on a live site, production scale
+  (item 6), x86-64 rebuilds of the 1.2.0 source RPMs (built on ARM).
+- Deferred: approvals that a process outside the web UI can verify
+  (signed); the daemon does not reload policies on SIGHUP.
+
+**Earlier release plans (done):** 1.1 was the Blue theme (item 1) and
+the first Rust work (item 2); the policy editor, quota emails (item 4)
+and support tickets (item 5) were kept out of it.
 
 ---
 
@@ -104,16 +146,20 @@ managers identify what to delete, management confirms; admins do not
 approve), and the preview shows
 counts from the collector's histogram instead of example files.
 
+**Also built after the rewrite (2026-12-06):** `policyeditor/3-rmdir`,
+`4-checksum`, `5-archive` and `6-approval-roles`, all merged and released
+in 1.2.0.
+
 **Still open:**
 - The first test on a real filesystem (`doc/policy-editor.md`, Part 2).
 - Archive's end-to-end test on a node with Lustre HSM (Part 2, Phase D). HSM release and hsm_remove (which free data) are not offered.
 - Dropped 2026-12-06: tying policy editing and approval to an OIDC sign-in.
   A site may lack OIDC, and an LDAP sign-in may be needed to bootstrap it;
   the choice of login method is the site's (`doc/webui-design.md`, 4.1).
-- From the first design, not carried into the rewrite: a site-wide ceiling
-  on run limits, and approvals a separate process could verify (a signed
-  token bound to the content), so that a compromised web UI could not
-  forge one.
+- Done 2026-12-06: a site-wide ceiling on run limits
+  (`policy_editor.approval.max_count`, `max_volume`).
+- Deferred: approvals a separate process could verify (a signed token
+  bound to the content), so that a compromised web UI could not forge one.
 - The daemon does not reload policies on SIGHUP; restarting it after a
   change is manual.
 

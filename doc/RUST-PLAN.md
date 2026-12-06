@@ -53,10 +53,15 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress; merged to `master` unfinished for 1.1 (see below) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (paused 2026-12-06): 5a done; 5b done on POSIX except the SIGHUP reload; 5c and the FID parts wait for Lustre. Merged to `master` unfinished for 1.1 (test programs only); the branch is behind `master` (see below) |
 | last | | Policy runs and their actions | deletes data | |
 
-**Target for 1.1:** stages 0 to 2. Stage 3 is a stretch goal.
+**Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
+
+**To resume (2026-12-06):** 1.2.0 shipped no Rust changes beyond the
+`lux-du -s` fix. Merge `master` into `rust/5-scan` (33 commits behind,
+including 1.2.0), run `webui/devenv/devenv.sh rust-test`, then continue
+with the configuration reload on SIGHUP (the last POSIX piece of 5b).
 
 Stages 5 and later need a real Lustre test system (not a production
 site), and a review by the maintainer of anything that deletes data.
