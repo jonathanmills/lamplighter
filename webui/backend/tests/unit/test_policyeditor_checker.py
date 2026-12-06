@@ -28,7 +28,7 @@ def test_policy_error_has_line_but_no_file():
     out = (f"Error reading configuration file '{S}/main.conf': Error 22 reading policies configuration:\n"
            "Policy rule references unknown fileclass 'nonexistent_class', line 83.")
     (e,) = parse_output(out, 1, S, M)
-    assert "unknown fileclass 'nonexistent_class'" in e.message
+    assert e.message.startswith("Policy rule references unknown fileclass 'nonexistent_class'")
     assert e.line == 83 and e.file is None
 
 

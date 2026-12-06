@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Literal, Union
 
-from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StrictInt,
-                      StrictStr, field_validator, model_validator)
+from pydantic import (AfterValidator, BaseModel, ConfigDict, Discriminator, Field, StrictInt,
+                      StrictStr, Tag, field_validator, model_validator)
 
 SCHEMA_VERSION = 1
 
@@ -202,11 +202,26 @@ class Condition(BaseModel):
         return self
 
 
+def _item_kind(v) -> str:
+    """A group has "items" or "match"; anything else is a condition. (A
+    tagged union: errors name the field, not every union member.)"""
+    if isinstance(v, dict):
+        return "group" if ("items" in v or "match" in v) else "cond"
+    return "group" if isinstance(v, Group) else "cond"
+
+
+Item = Annotated[Union[Annotated[Condition, Tag("cond")], Annotated["Group", Tag("group")]],
+                 Discriminator(_item_kind)]
+
+
 class Group(BaseModel):
     """Conditions joined by AND ("all") or OR ("any"); groups nest."""
     model_config = _STRICT
     match: Literal["all", "any"] = "all"
-    items: list[Union[Condition, "Group"]] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    items: list[Item] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+
+
+Group.model_rebuild()
 
 
 def _walk(g: Group, depth: int = 1) -> tuple[int, int]:

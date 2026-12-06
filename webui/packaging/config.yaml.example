@@ -136,3 +136,27 @@ monitoring:
 #    from_address: lamplighter@example.org
 #    username: lamplighter             # optional
 #    password_file: /etc/lamplighter.d/webui/smtp.secret
+
+# The Policy Editor (doc/policy-editor.md): policies made in the web UI,
+# stored in lamplighter_webui and written one file each to managed_dir.
+# Off by default. To enable it:
+#   1. add ONE line to the filesystem's hand-written config (core_config):
+#        %include "/var/lib/lamplighter/policies.d/index.conf"
+#   2. let this service read that config and the files it includes (not the
+#      database password file, which the editor never needs), e.g.
+#        chgrp lamplighter-webui /etc/lamplighter.d/lustre1.conf
+#        chmod 0640 /etc/lamplighter.d/lustre1.conf
+#   3. start with write_enabled: false: saving updates the stored policies
+#      only, and reconcile reports what it would write. Turn writes on after
+#      the first real-world test (doc/policy-editor.md, Part 2).
+# After a change, restart lamplighter@<fs>: the daemon does not reload
+# policies on SIGHUP.
+#policy_editor:
+#  enabled: true
+#  fs_name: lustre1                      # identity guard: this filesystem
+#  core_config: /etc/lamplighter.d/lustre1.conf
+#  core_binary: /usr/sbin/lamplighter    # its --test-syntax is the checker
+#  write_enabled: false
+#  check_timeout_seconds: 30
+#  lustre: true                          # offer Lustre-only attributes
+

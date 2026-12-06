@@ -58,8 +58,10 @@ class ManagedDir:
         return p
 
     def ensure(self) -> None:
-        for d in (self.root, self.history, self.quarantine):
-            d.mkdir(mode=0o755, parents=True, exist_ok=True)
+        for d, mode in ((self.root, 0o755), (self.history, 0o750), (self.quarantine, 0o750)):
+            if not d.exists():
+                d.mkdir(parents=True)
+                os.chmod(d, mode)        # explicit: the service runs with UMask=0077
             st = os.lstat(d)
             if not stat.S_ISDIR(st.st_mode):
                 raise UnsafePath(f"{d} is not a directory")

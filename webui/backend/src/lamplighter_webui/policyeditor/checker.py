@@ -113,6 +113,7 @@ def parse_output(output: str, rc: int, scratch: str, managed_dir: str) -> tuple[
         return None, (int(m.group("line")) if m else None)
 
     def clean(msg: str) -> str:
+        msg = re.sub(r"^Error \d+ reading [a-z ]+configuration:\s*", "", msg)
         msg = msg.replace(scratch + "/policies.d", managed_dir)
         return msg.replace(scratch + "/main.conf", "<main config>").strip()
 

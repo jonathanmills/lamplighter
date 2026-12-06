@@ -90,8 +90,12 @@ def schema_errors(e: ValidationError) -> list[dict]:
     """Pydantic errors as {field, message}, for the form."""
     out = []
     for err in e.errors(include_url=False):
+        # drop union tags and validator wrappers: keep the document's own path
+        parts = [p for i, p in enumerate(err["loc"])
+                 if not (isinstance(p, str) and (p.startswith("function-")
+                                                 or (p in ("cond", "group") and i and isinstance(err["loc"][i - 1], int))))]
         loc = "".join(f"[{p}]" if isinstance(p, int) else (f".{p}" if i else str(p))
-                      for i, p in enumerate(err["loc"]))
+                      for i, p in enumerate(parts))
         msg = err["msg"].removeprefix("Value error, ")
         out.append({"field": loc or None, "message": msg})
     return out

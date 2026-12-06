@@ -187,6 +187,62 @@ export interface Triage {
   };
 }
 
+// ---- Policy Editor (policyeditor_api.py; doc/policy-editor.md) ----------
+export type PeKind = "size" | "duration" | "int" | "pattern" | "name" | "type";
+export interface PeAttribute { name: string; kind: PeKind; label: string; ops: string[]; lustre: boolean; advanced: boolean }
+export interface PeType { key: string; title: string; description: string; destructive: boolean; action: string;
+  sort_attrs: string[]; triggers: string[]; attributes: string[] }
+export interface PeSchema {
+  schema_version: number; types: PeType[]; attributes: PeAttribute[]; entry_types: string[];
+  duration_units: string[]; size_units: string[];
+  patterns: { policy_id: string; rule: string; fileclass: string; string: string };
+  limits: { rules: number; triggers: number; conditions: number; depth: number };
+  fileclasses: { name: string; entries: number; bytes: number }[]; fileclasses_as_of: number | null;
+  editor: { write_enabled: boolean; fs_name: string; db_name: string; managed_dir: string; index_include: string };
+}
+export interface PeCondition { attr: string; op: string; value: string | number }
+export interface PeGroup { match: "all" | "any"; items: (PeCondition | PeGroup)[] }
+export interface PeRule { name: string; fileclasses: string[]; condition: PeGroup }
+export interface PeTrigger { kind: string; check_interval: string; high_pct?: number | null; low_pct?: number | null }
+export interface PeParams { nb_threads?: number | null; max_action_count?: number | null;
+  max_action_volume?: string | null; lru_sort_attr?: string | null }
+export interface PeDoc { schema_version?: number; id: string; type: string; description: string; enabled: boolean;
+  rules: PeRule[]; triggers: PeTrigger[]; params: PeParams }
+export interface PeFieldError { field: string | null; message: string }
+export interface PeCheckError { message: string; line: number | null; field: string | null; file: string | null }
+export interface PeCheck { ok: boolean; available: boolean; errors: PeCheckError[] }
+export interface PePreview { valid: boolean; errors: PeFieldError[]; text: string | null; summary: string | null; check: PeCheck | null }
+export interface PeAction { kind: string; target: string; reason: string; done: boolean; error: string | null; moved_to: string | null }
+export interface PeFiles { written: boolean; reason: string | null; actions?: PeAction[]; restart_required?: boolean }
+export interface PeSaved extends PePreview { saved: boolean; revision?: number; files?: PeFiles }
+export interface PeListItem { id: string; type: string; description: string; enabled: boolean; revision: number;
+  modified_at: number; modified_by: string; destructive: boolean | null; summary: string | null; problems: string[] }
+export interface PeReport { mode: "report" | "apply"; at: number; status: string; message: string; actions: PeAction[];
+  invalid: Record<string, string[]>; identity_mismatch: { id: string; fs_name: string; db_name: string }[];
+  adoptable: string[]; restart_required: boolean }
+export interface PePolicy { id: string; revision: number; doc: PeDoc; modified_at: number; modified_by: string;
+  errors: PeFieldError[]; text: string | null; summary: string | null;
+  history: { revision: number; action: string; at: number; by: string }[] }
+
+/** A save refused with 422 carries the preview (or the schema errors). */
+export class PeRejected extends Error {
+  constructor(public body: PeSaved & { detail: string }) { super(body.detail); }
+}
+async function peSend(method: string, path: string, body: unknown): Promise<PeSaved> {
+  const r = await fetch("/api/v1/policy-editor" + path, { method, credentials: "same-origin",
+    headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (r.status === 422) {
+    const b = await r.json();
+    throw new PeRejected({ saved: false, valid: false, text: null, summary: null, check: null, errors: [], ...b });
+  }
+  if (!r.ok) {
+    let detail = r.statusText;
+    try { detail = (await r.json()).detail ?? detail; } catch { /* not JSON */ }
+    throw new ApiError(r.status, detail);
+  }
+  return r.json();
+}
+
 export const api = {
   me: () => get<Me>("/me"),
   status: () => get<Status>("/status"),
@@ -218,6 +274,18 @@ export const api = {
   updateReport: (id: number, d: ReportDef) => send<{ id: number }>("PUT", `/reports/${id}`, d),
   deleteReport: (id: number) => send<{ deleted: number }>("DELETE", `/reports/${id}`),
   runReport: (id: number) => send<ReportRunSummary>("POST", `/reports/${id}/run`),
+  peSchema: () => get<PeSchema>("/policy-editor/schema"),
+  pePolicies: () => get<{ policies: PeListItem[]; write_enabled: boolean; restart_required: boolean }>("/policy-editor/policies"),
+  pePolicy: (id: string) => get<PePolicy>(`/policy-editor/policies/${encodeURIComponent(id)}`),
+  pePreview: (doc: PeDoc, tier2 = true) => send<PePreview>("POST", "/policy-editor/preview", { doc, tier2 }),
+  peCreate: (doc: PeDoc) => peSend("POST", "/policies", { doc }),
+  peUpdate: (doc: PeDoc, revision: number) => peSend("PUT", `/policies/${encodeURIComponent(doc.id)}`, { doc, revision }),
+  peDelete: (id: string, revision: number) =>
+    send<{ deleted: boolean; files: PeFiles }>("DELETE", `/policy-editor/policies/${encodeURIComponent(id)}?revision=${revision}`),
+  peReport: () => get<{ report: PeReport | null }>("/policy-editor/reconcile"),
+  peReconcile: (apply: boolean, adopt = false) => send<{ report: PeReport }>("POST", "/policy-editor/reconcile", { apply, adopt }),
+  peConfirmIdentity: (fs_name: string, db_name: string) =>
+    send<{ updated: number }>("POST", "/policy-editor/confirm-identity", { fs_name, db_name }),
 };
 
 /** The collector's six age bands, grouped into the four shown in charts

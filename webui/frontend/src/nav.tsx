@@ -39,6 +39,8 @@ export const NAV: NavItem[] = [
   { path: "/reports", title: "Reports", group: "Data",
     perm: ["reports.manage", "usage.view_aggregates", "cold.view", "triage.view", "paths.view_all"],
     icon: I("M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 17v-3M12 17v-6M16 17v-4") },
+  { path: "/policy-editor", title: "Policy editor", group: "Data", perm: "policy.view",
+    icon: I("M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z") },
   { path: "/admin/access", title: "Access control", group: "Administration", perm: "admin.acl",
     icon: I("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z") },
   { path: "/admin/directory", title: "Directory", group: "Administration", perm: "admin.ldap",

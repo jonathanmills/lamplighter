@@ -33,6 +33,7 @@ from .policyeditor.reconcile import Editor, Identity, parse_doc, schema_errors
 from .policyeditor.render import render, summary
 from .policyeditor.schema import ID_RE, catalog
 from .policyeditor.state import Conflict, SqlPolicyRepo
+from .store import policy_counts
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/policy-editor")
@@ -93,7 +94,18 @@ def _invalid(errors: list[dict]) -> JSONResponse:
 def schema(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
     ed = _editor(request)
     pe = request.app.state.settings.policy_editor
+    # Fileclasses seen by the newest collector run (a cheap read of the
+    # collector's own table), with their size: suggestions and a ceiling
+    # for what a rule can select. Not the impact preview.
+    try:
+        counts = policy_counts(request.app.state.store_engine)
+    except Exception:       # noqa: BLE001 - suggestions only
+        counts = None
+    fileclasses = ([{"name": k, "entries": v["entries"], "bytes": v["bytes"]}
+                    for k, v in sorted(counts["fileclasses"].items()) if k]
+                   if counts else [])
     return {**catalog(lustre=pe.lustre),
+            "fileclasses": fileclasses, "fileclasses_as_of": counts["as_of"] if counts else None,
             "editor": {"write_enabled": ed.write_enabled, "fs_name": ed.identity.fs_name,
                        "db_name": ed.identity.db_name, "managed_dir": pe.managed_dir,
                        "index_include": f'%include "{pe.managed_dir.rstrip("/")}/index.conf"'}}
