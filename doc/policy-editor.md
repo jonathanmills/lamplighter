@@ -539,7 +539,21 @@ confirms them on a real node with the deployed build.
      before anything is written.
   9. **A staging is used once:** it is cleared when the columns appear, and
      when the policy's type changes, so an old staging never writes a file
-     years later.
+     years later. Unstaging is always allowed.
+  10. **Removals are recorded until done** (`policy_schema_drops`, migration
+      013): every delete, and every confirmed schema drop (a change of type of
+      a policy whose columns exist). If the change's own file sync cannot
+      finish (writes off, a busy lock, a write error), the next reconcile still
+      carries it out, and a leftover file is never offered for adoption. A
+      record is cleared only once the file is gone, or no longer defines the
+      policy's columns.
+  11. **Protected files are reported, not "changes":** the reconcile report
+      lists them separately (and the log warns), and they never count as
+      pending or failed actions.
+
+  The impact sample does not read a status manager's information (its
+  columns exist only once the policy is ready): conditions on it count as
+  unevaluated, giving a range.
 - **Checksum, end to end in the dev environment (2026-12-05):** saved
   (pending, nothing written); staging refused until the name was typed, then
   written, after which the daemon refused to start (4 columns to add); the

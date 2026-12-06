@@ -339,7 +339,9 @@ def load_cells(store: Engine) -> tuple[int, int, list[Cell]] | None:
 # --- tier 2: sampling ---------------------------------------------------------------
 
 PATH_ATTRS = {"path", "tree", "name", "iname"}
-SAMPLE_UNSUPPORTED = {"depth", "ost_pool", "ost_index"}
+# Not read by the sample: depth and the Lustre attributes, and a status
+# manager's own information (its columns exist only once the policy is ready)
+SAMPLE_UNSUPPORTED = {"depth", "ost_pool", "ost_index", "last_check", "last_success"}
 _COLUMNS = {"owner": "uid", "group": "gid", "nlink": "nlink", "projid": "projid", "dircount": "dircount"}
 _TIME_COLUMNS = {"last_access": "last_access", "last_mod": "last_mod", "creation": "creation_time",
                  "last_mdchange": "last_mdchange"}
@@ -385,8 +387,10 @@ class Row:
 
 def row_atom(c: Condition, row: Row, now: int, unevaluated: set[str]) -> bool | None:
     a = ATTRIBUTES[c.attr]
-    if c.attr in SAMPLE_UNSUPPORTED or (c.attr == "dircount" and "dircount" not in row.values):
-        unevaluated.add(a.label)
+    if (c.attr in SAMPLE_UNSUPPORTED or a.status or (c.attr == "dircount" and "dircount" not in row.values)
+            or (a.kind is Kind.DURATION and c.attr not in _TIME_COLUMNS)
+            or (a.kind is Kind.INT and c.attr not in _COLUMNS)):
+        unevaluated.add(a.label)              # never a KeyError: unknown here means unevaluated
         return None
     if c.attr == "type":
         return (row.type == CONFIG_TO_DB_TYPE[c.value]) == (c.op == "==")

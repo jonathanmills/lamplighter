@@ -181,3 +181,13 @@ def test_empty_scope_reads_one_entry():
     rmdir = PolicyDoc.model_validate({"id": "r", "type": "rmdir", "rules": [{"name": "default", "condition": {
         "items": [{"attr": "last_mod", "op": ">", "value": "1d"}]}}]})
     assert _dircount_cap(rmdir) == 1
+
+
+def test_sample_never_fails_on_a_status_attribute():
+    from lamplighter_webui.policyeditor.impact import Row, row_atom
+    from lamplighter_webui.policyeditor.schema import Condition
+    row = Row("+genomics+", "file", 10, {"last_mod": 0})
+    seen: set = set()
+    for attr in ("last_check", "last_success"):
+        assert row_atom(Condition(attr=attr, op="==", value="0s"), row, 1000, seen) is None
+    assert seen == {"Last check", "Last successful check"}

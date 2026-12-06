@@ -226,7 +226,7 @@ export interface PeListItem extends PeApproval { id: string; type: string; descr
   modified_at: number; modified_by: string; summary: string | null; problems: string[] }
 export interface PeReport { mode: "report" | "apply"; at: number; status: string; message: string; actions: PeAction[];
   invalid: Record<string, string[]>; identity_mismatch: { id: string; fs_name: string; db_name: string }[];
-  adoptable: string[]; restart_required: boolean; pruned: string[] }
+  adoptable: string[]; restart_required: boolean; pruned: string[]; protected: string[] }
 export interface PePolicy extends PeApproval { id: string; revision: number; doc: PeDoc; modified_at: number; modified_by: string; diff?: string;
   draft_authors?: string[] | null; maintenance: string[];
   errors: PeFieldError[]; text: string | null; summary: string | null;

@@ -80,6 +80,7 @@ class Report:
     pruned: list[str] = field(default_factory=list)    # history copies past retention (pruned, or would be)
     pending: dict[str, int | None] = field(default_factory=dict)   # awaiting approval -> approved revision in force
     schema: dict[str, str] = field(default_factory=dict)           # schema-changing policies -> ready|staged|pending
+    protected: list[str] = field(default_factory=list)             # files kept: they define existing columns
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -332,6 +333,8 @@ class Editor:
                     raise Conflict(f"policy {doc.id} was deleted by someone else")
                 self._guard_schema_drop(old, doc, confirm_schema_change)
                 type_changed = old.doc.get("type") != doc.type
+                if confirm_schema_change and type_changed:
+                    self.repo.add_schema_drop(doc.id, user)  # honoured until the file no longer defines it
                 row = self.repo.update(doc.id, revision, payload, user, text_before,
                                        preview["text"] if doc.enabled else None,
                                        clear_approval=old.approved_revision is not None
@@ -380,6 +383,10 @@ class Editor:
             if old is None:
                 raise Conflict(f"no policy {policy_id}")
             self._guard_schema_drop(old, None, confirm_schema_change)
+            # Recorded until its file is gone, so a delete whose own sync could
+            # not finish (writes off, a busy lock) is still carried out later,
+            # and the leftover file is never offered for adoption.
+            self.repo.add_schema_drop(policy_id, user)
             text_before = render(parse_doc(old.doc)).text if _parses(old.doc) else None
             self.repo.delete(policy_id, revision, user, text_before)
             self._forget_problems(policy_id)
@@ -431,8 +438,8 @@ class Editor:
             before = parse_doc(old.doc)
         except ValidationError:
             before = None                           # decided from the file on disk below
-        if before is not None and new is not None and new.type == before.type:
-            return                                  # same type: same columns (disabling keeps them)
+        if new is not None and old.doc.get("type") == new.type:
+            return                                  # same type: same columns (even if the stored doc is broken)
         on_disk = _status_manager_of(self.managed.read(policy_file(old.id)) or "")
         typed = before is not None and before.policy_type.changes_schema
         if not typed and not on_disk:
@@ -462,7 +469,7 @@ class Editor:
             columns = self._columns(fresh=True)
             if columns is None:
                 raise Conflict("Robinhood's database schema cannot be read just now; try again")
-            if self.schema_ready(doc, columns):
+            if staged and self.schema_ready(doc, columns):
                 raise Conflict("its columns exist already: nothing to stage")
             self.repo.set_schema_staged(policy_id, staged)
             return {"staged": staged, "files": self._sync_files(changed={policy_id})}
@@ -552,12 +559,13 @@ class Editor:
             files, other = self.managed.listing()
             docs, rep.invalid, rep.pending = self.stored_docs()
             row_ids = {r.id for r in rows}
+            recorded = self.repo.schema_drops()   # confirmed deletes / schema drops not yet on disk
 
             # adoption candidates: unedited editor files with no row
             adoptable: dict[str, PolicyDoc] = {}
             for name, text in files.items():
                 pid = name[:-len(".conf")]
-                if name == INDEX_NAME or pid in row_ids or pid in deleted:
+                if name == INDEX_NAME or pid in row_ids or pid in deleted or pid in recorded:
                     continue
                 raw = embedded_doc(text)
                 try:
@@ -603,6 +611,8 @@ class Editor:
                                "nothing is written")
                 return rep
             columns = columns or set()
+            # confirmed schema drops, including those whose own sync could not finish
+            drops = set(schema_drop) | recorded
             on_disk, definition_only, rep.schema = self._disk_plan(good, {r.id: r for r in rows}, columns)
             desired = self.files_for(on_disk, definition_only)
             disabled = {d.id for d in good if not d.enabled and d.id not in definition_only}
@@ -627,7 +637,7 @@ class Editor:
                 pid = name[:-len(".conf")]
                 if pid in disabled:
                     removals.append(Action("remove", name, "disabled"))
-                elif pid in deleted:
+                elif pid in deleted or (pid in recorded and pid not in row_ids):
                     removals.append(Action("remove", name, "deleted"))
                 elif pid in rep.invalid and pid in row_ids:
                     removals.append(Action("remove", name, "invalid"))
@@ -648,7 +658,7 @@ class Editor:
             for a in removals:
                 defined = _status_manager_of(files.get(a.target, ""))
                 if (defined and self.has_columns(defined, columns)
-                        and a.target[:-len(".conf")] not in deleted | schema_drop):
+                        and a.target[:-len(".conf")] not in deleted | drops):
                     kept.append(Action("keep", a.target, "schema-protected"))
                 else:
                     kept.append(a)
@@ -664,7 +674,8 @@ class Editor:
                                       "unreadable" if INDEX_NAME in other
                                       else "missing" if INDEX_NAME not in files
                                       else "updated" if held else "diverged")
-            rep.actions = writes + ([index_action] if index_action else []) + removals + protected
+            rep.actions = writes + ([index_action] if index_action else []) + removals
+            rep.protected = [a.target for a in protected]
             notes = []
             if rep.invalid:
                 notes.append(f"{len(rep.invalid)} stored policies fail validation and are not written")
@@ -712,6 +723,12 @@ class Editor:
                     a.moved_to = str(dest)
                 self._do(a, move)
             rep.restart_required = any(a.done for a in rep.actions)
+            for pid in self.repo.schema_drops():
+                text = self.managed.read(policy_file(pid))
+                # done once the file is gone (a delete), or the still-existing
+                # policy's file no longer defines those columns (a type change)
+                if text is None or (pid in row_ids and _status_manager_of(text) != pid):
+                    self.repo.clear_schema_drop(pid)
             if any(a.error for a in rep.actions):
                 rep.status = "error"
             elif to_prune:
@@ -770,6 +787,9 @@ class Editor:
                     f": {a.error}" if a.error else "")
         for pid, why in rep.invalid.items():
             log.warning("policy %s fails validation and is not written: %s", pid, "; ".join(why))
+        for name in rep.protected:
+            log.warning("policy reconcile: %s kept: it defines columns in Robinhood's database "
+                        "(removing it is a confirmed schema change)", name)
 
 
 def _needs_approval(doc: PolicyDoc) -> bool:

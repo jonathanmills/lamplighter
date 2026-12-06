@@ -57,6 +57,9 @@ class PolicyRepo(Protocol):
     def approve(self, policy_id: str, revision: int, user: str, rendered: str | None) -> StoredPolicy: ...
     def revisions(self, policy_id: str) -> list[tuple[int, str, str, dict | None]]: ...
     def set_schema_staged(self, policy_id: str, staged: bool) -> None: ...
+    def add_schema_drop(self, policy_id: str, user: str) -> None: ...
+    def schema_drops(self) -> set[str]: ...
+    def clear_schema_drop(self, policy_id: str) -> None: ...
     def history(self, policy_id: str, limit: int = 50) -> list[dict]: ...
     def lock(self, timeout: int = 0) -> contextlib.AbstractContextManager[bool]: ...
 
@@ -165,6 +168,19 @@ class SqlPolicyRepo:
                       {"u": user, "i": policy_id})
             self._history(c, policy_id, revision, "approve", user, row[2], row[0], None, rendered)
         return self.get(policy_id)
+
+    def add_schema_drop(self, policy_id, user) -> None:
+        with self.engine.begin() as c:
+            c.execute(text("REPLACE INTO policy_schema_drops (policy_id, confirmed_by) VALUES (:p, :u)"),
+                      {"p": policy_id, "u": user})
+
+    def schema_drops(self) -> set[str]:
+        with self.engine.connect() as c:
+            return {r[0] for r in c.execute(text("SELECT policy_id FROM policy_schema_drops"))}
+
+    def clear_schema_drop(self, policy_id) -> None:
+        with self.engine.begin() as c:
+            c.execute(text("DELETE FROM policy_schema_drops WHERE policy_id = :p"), {"p": policy_id})
 
     def set_schema_staged(self, policy_id, staged) -> None:
         with self.engine.begin() as c:

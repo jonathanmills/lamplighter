@@ -132,3 +132,13 @@ def test_sample_counts_only_directories_a_rule_can_select(settings, run, monkeyp
             {"i": i}).first()]
         dirs = c.execute(text("SELECT COUNT(*) FROM ENTRIES WHERE type = 'dir'")).scalar()
     assert bad == [] and len(seen) < dirs                     # never a directory no rule targets
+
+
+def test_sample_of_a_checksum_policy(settings, run):
+    _, as_of, cells = run
+    total = sum(x.entries for x in cells)
+    d = PolicyDoc.model_validate({"id": "it_ck", "type": "checksum", "rules": [{"name": "default", "condition": {
+        "items": [{"attr": "last_mod", "op": ">", "value": "1d"},
+                  {"attr": "last_success", "op": "==", "value": "0s"}]}}]})
+    s = I.sample(make_engine(settings.database), d, total, budget=total + 10, now=as_of)
+    assert "Last successful check" in s.unevaluated and s.high[0] > 0     # a range, not a failure

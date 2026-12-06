@@ -46,6 +46,17 @@ class MemoryRepo:
     def set_schema_staged(self, pid, staged):
         self.staged[pid] = staged
 
+    drops: set = set()
+
+    def add_schema_drop(self, pid, user):
+        self.drops = self.drops | {pid}
+
+    def schema_drops(self):
+        return set(self.drops)
+
+    def clear_schema_drop(self, pid):
+        self.drops = self.drops - {pid}
+
     def _put(self, pid, doc, fs, db, rev, user, approved=None):
         old = self.rows.get(pid)
         ad, ar, ab = approved if approved else ((old.approved_doc, old.approved_revision, old.approved_by)
@@ -886,7 +897,7 @@ def test_files_defining_existing_columns_are_never_moved_away(schema_env):
     store(repo, mk("p1"))
     managed.write("ck.conf", render(ck()).text.replace("last_mod > 1d", "last_mod > 2d"))   # no row: orphan
     rep = ed.reconcile(apply=True)
-    assert ("keep", "ck.conf", "schema-protected") in {(a.kind, a.target, a.reason) for a in rep.actions}
+    assert rep.protected == ["ck.conf"] and all(a.target != "ck.conf" for a in rep.actions)
     assert "ck.conf" in disk(managed) and moved(managed.quarantine) == []
     assert "schema change" in rep.message
 
@@ -984,3 +995,67 @@ def test_both_notes_are_kept(schema_env):
     repo.rows["ck"] = StoredPolicy("ck", ID.fs_name, ID.db_name, bad, 2, True, 0, "dave")
     rep = ed.reconcile(apply=True)
     assert "fail validation" in rep.message and "schema change" in rep.message
+
+
+# --- second checksum review (2026-12-05 /code-review high) ---------------------------
+
+def test_a_confirmed_drop_survives_writes_being_off(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    assert "ck.conf" in disk(managed)
+    ed.write_enabled = False
+    disabled_report = PolicyDoc.model_validate({**ck(enabled=False).model_dump(mode="json"), "type": "report"})
+    ed.save(disabled_report, 1, "dave", confirm_schema_change=True)   # its own sync cannot write
+    assert "ck" in repo.schema_drops()
+    ed.write_enabled = True
+    rep = ed.reconcile(apply=True)
+    assert rep.protected == [] and "ck.conf" not in disk(managed)    # the confirmation was honoured
+    assert repo.schema_drops() == set()                               # and is used up
+
+
+def test_a_confirmed_delete_survives_writes_being_off(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    ed.write_enabled = False
+    ed.delete("ck", 1, "dave", confirm_schema_change=True)
+    ed.write_enabled = True
+    ed.reconcile(apply=True)
+    assert "ck.conf" not in disk(managed) and repo.schema_drops() == set()
+
+
+def test_fixing_a_broken_checksum_of_the_same_type_needs_no_confirmation(schema_env):
+    ed, repo, managed, cols = schema_env
+    cols |= CK_COLUMNS
+    ed.save(ck(), None, "dave")
+    broken = ck().model_dump(mode="json")
+    broken["rules"][0]["condition"]["items"][0]["value"] = "1 day"      # no longer valid
+    repo.rows["ck"] = StoredPolicy("ck", ID.fs_name, ID.db_name, broken, 1, True, 0, "dave")
+    assert ed.save(ck(), 1, "erin")["saved"]                          # erin has no policy.reconcile
+
+
+def test_unstaging_is_always_allowed(schema_env):
+    ed, repo, managed, cols = schema_env
+    ed.save(ck(), None, "dave")
+    ed.stage_schema("ck", True, "dave")
+    cols |= CK_COLUMNS
+    repo.staged["ck"] = True
+    assert ed.stage_schema("ck", False, "dave")["staged"] is False
+
+
+def test_a_failed_removal_keeps_the_record(env, monkeypatch):
+    ed, repo, managed, _ = env
+    ed.save(mk("p1"), None, "dave")
+    ed.write_enabled = False
+    ed.delete("p1", 1, "dave")
+    ed.write_enabled = True
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+    monkeypatch.setattr(managed, "move_aside", boom)
+    ed.reconcile(apply=True)
+    assert "p1" in repo.schema_drops() and "p1.conf" in disk(managed)     # not lost
+    monkeypatch.undo()
+    ed.reconcile(apply=True)
+    assert "p1" not in repo.schema_drops() and "p1.conf" not in disk(managed)

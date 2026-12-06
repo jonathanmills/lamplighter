@@ -14,7 +14,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api, ApiError, PeRejected, PeSchemaChange, type PeAttribute, type PeCheck, type PeCondition, type PeDoc, type PeFieldError,
-  type PeFiles, type PeGroup, type PeImpact, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
+  type PeFiles, type PeGroup, type PeImpact, type PeSaved, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
   type PeSample, type PeSchema, type PeTrigger, type PeType,
 } from "../api";
 import { useMe, can } from "../App";
@@ -195,6 +195,9 @@ function ReconcileReport({ report }: { report: PeReport }) {
         <div><b>Not written (fail validation):</b>
           <ul className="pe-list">{Object.entries(report.invalid).map(([id, why]) =>
             <li key={id}><Link to={`/policy-editor/edit/${id}`}><code>{id}</code></Link>: {why.join("; ")}</li>)}</ul></div>)}
+      {report.protected.length > 0 && (
+        <p className="note pe-warn pe-small">Kept in place: {report.protected.map((n) => <code key={n}> {n}</code>)}. Each defines columns in
+          Robinhood's database; removing it is a schema change (delete the policy, confirming it, during maintenance).</p>)}
       {report.pruned.length > 0 && (
         <p className="muted pe-small">History: {report.pruned.length} old cop{report.pruned.length === 1 ? "y" : "ies"} past
           retention {report.mode === "report" ? "would be" : "were"} deleted (the stored history keeps their text).</p>)}
@@ -352,27 +355,33 @@ export function PolicyEditorForm() {
     const body = clean(doc);
     (isNew ? api.peCreate(body) : api.peUpdate(body, stored!.revision))
       .then((r) => {
-        // a draft's own file is not written; show the file outcome only if it says something
-        const files = r.pending_approval && r.files?.written && !r.files.actions?.length ? undefined : r.files;
-        setSaveMsg({ ok: true, files,
-          text: !r.pending_approval ? `Saved as revision ${r.revision}.`
-            : r.approved_revision ? `Saved as revision ${r.revision}, a draft. Revision ${r.approved_revision} stays in force (and keeps deleting what it matches) until another person with policy.approve approves this one.`
-            : `Saved as revision ${r.revision}, a draft. It deletes nothing until another person with policy.approve approves it.` });
+        savedMsg(r);
         if (isNew) nav(`/policy-editor/edit/${body.id}`, { replace: true });
         else api.pePolicy(body.id).then(setStored).catch(() => {});
       })
       .catch((e) => {
-        if (e instanceof PeSchemaChange && !isNew && confirmSchema(e, body.id)) {
-          api.peUpdate(body, stored!.revision, true)
-            .then((r) => { setSaveMsg({ ok: true, text: `Saved as revision ${r.revision}. ${MAINT_NOTE}`, files: r.files });
-                           api.pePolicy(body.id).then(setStored).catch(() => {}); })
-            .catch((e2) => setSaveMsg({ ok: false, text: String(e2.message ?? e2) }));
-          return;
+        if (e instanceof PeSchemaChange) {
+          // a delete-like change of a policy whose columns exist: confirm it,
+          // or leave the explanation confirmSchema gave (no overwrite)
+          if (isNew || !confirmSchema(e, body.id)) return;
+          return api.peUpdate(body, stored!.revision, true).then((r) => {
+            savedMsg(r, MAINT_NOTE);
+            api.pePolicy(body.id).then(setStored).catch(() => {});
+          }).catch((e2) => setSaveMsg({ ok: false, text: String(e2.message ?? e2) }));
         }
         if (e instanceof PeRejected) { setPreview({ ...e.body, valid: false }); setSaveMsg({ ok: false, text: e.body.detail }); }
         else setSaveMsg({ ok: false, text: String(e.message ?? e) });
       })
       .finally(() => setSaving(false));
+  };
+  // the outcome of a save: a draft awaiting approval says so (never a bare "saved")
+  const savedMsg = (r: PeSaved, extra = "") => {
+    const files = r.pending_approval && r.files?.written && !r.files.actions?.length ? undefined : r.files;
+    setSaveMsg({ ok: true, files,
+      text: (!r.pending_approval ? `Saved as revision ${r.revision}.`
+        : r.approved_revision ? `Saved as revision ${r.revision}, a draft. Revision ${r.approved_revision} stays in force (and keeps deleting what it matches) until another person with policy.approve approves this one.`
+        : `Saved as revision ${r.revision}, a draft. It deletes nothing until another person with policy.approve approves it.`)
+        + (extra ? ` ${extra}` : "") });
   };
   const confirmSchema = (e: PeSchemaChange, id: string) => {
     if (!can(me, "policy.reconcile")) {

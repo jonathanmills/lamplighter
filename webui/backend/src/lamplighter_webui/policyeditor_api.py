@@ -16,6 +16,7 @@ patterns, are refused with the field they belong to.
 from __future__ import annotations
 
 import difflib
+import shlex
 import logging
 import threading
 from typing import Any
@@ -121,7 +122,7 @@ def schema(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) 
     fileclasses = ([{"name": k, "entries": v["entries"], "bytes": v["bytes"]}
                     for k, v in sorted(counts["fileclasses"].items()) if k]
                    if counts else [])
-    return {**catalog(lustre=pe.lustre), "maintenance": _maintenance(request, "<policy>"),
+    return {**catalog(lustre=pe.lustre), "maintenance": _maintenance(request),
             "fileclasses": fileclasses, "fileclasses_as_of": counts["as_of"] if counts else None,
             "editor": {"write_enabled": ed.write_enabled, "fs_name": ed.identity.fs_name,
                        "db_name": ed.identity.db_name, "managed_dir": pe.managed_dir,
@@ -136,12 +137,13 @@ def _schema(ed: Editor, row, doc, columns: set[str] | None) -> dict:
     return {"changes_schema": True, "schema": state or "unknown"}
 
 
-def _maintenance(request: Request, policy_id: str) -> list[str]:
-    """The operator's steps for a schema change of this filesystem."""
+def _maintenance(request: Request) -> list[str]:
+    """The operator's steps for a schema change of this filesystem (shell-quoted)."""
     pe = request.app.state.settings.policy_editor
-    return [f"systemctl stop lamplighter@{pe.fs_name}",
-            f"lamplighter -f {pe.core_config} --alter-db --check-thresholds --once",
-            f"systemctl start lamplighter@{pe.fs_name}"]
+    unit = shlex.quote(f"lamplighter@{pe.fs_name}")
+    return [f"systemctl stop {unit}",
+            f"lamplighter -f {shlex.quote(pe.core_config)} --alter-db --check-thresholds --once",
+            f"systemctl start {unit}"]
 
 
 def _approval(row, latest) -> dict:
@@ -187,7 +189,7 @@ def get_policy(request: Request, policy_id: str = PolicyIdPath,
     out = {"id": row.id, "revision": row.revision, "doc": row.doc, "modified_at": row.modified_at,
            "modified_by": row.modified_by, "errors": errors, **_approval(row, doc),
            **_schema(ed, row, doc, ed._columns() if doc and doc.policy_type.changes_schema else None),
-           "maintenance": _maintenance(request, row.id),
+           "maintenance": _maintenance(request),
            "text": text, "summary": summary(doc) if doc else None,
            "history": [{k: v for k, v in h.items() if k not in ("text_before", "text_after")}
                        for h in ed.repo.history(policy_id, limit=20)]}
@@ -270,7 +272,7 @@ def preview(request: Request, body: dict = Body(...),
 def _schema_conflict(request: Request, p: Principal, policy_id: str, e: SchemaChange) -> JSONResponse:
     audit("policy.schema_change", user=p.user.uid, outcome="refused", client=_client(request), policy=policy_id)
     return JSONResponse({"detail": str(e), "code": "schema-change",
-                         "maintenance": _maintenance(request, policy_id)}, status_code=409)
+                         "maintenance": _maintenance(request)}, status_code=409)
 
 
 def _confirmed(request: Request, p: Principal, flag: Any) -> bool:
@@ -428,7 +430,7 @@ def stage_schema(request: Request, policy_id: str = PolicyIdPath, body: dict = B
         raise HTTPException(409, str(e))
     audit("policy.schema_change", user=p.user.uid, client=_client(request), policy=policy_id,
           staged=staged, written=result["files"].get("written"))
-    return {**result, "maintenance": _maintenance(request, policy_id)}
+    return {**result, "maintenance": _maintenance(request)}
 
 
 @router.get("/reconcile")
