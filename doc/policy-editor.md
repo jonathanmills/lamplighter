@@ -379,7 +379,7 @@ Two principles, the user's, firm:
    as root over everyone's files, so every destructive editor policy is
    this case.
 
-The roles follow the people:
+The roles follow the people (every permission of every role: `doc/ROLES.md`):
 
 | Role | For | Policy Editor |
 |---|---|---|

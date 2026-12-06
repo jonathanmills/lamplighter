@@ -166,7 +166,7 @@ The model follows Checkmk's: **permissions** are grouped into **roles**, and rol
   - `collector.status.view`
   - `admin.ldap`, `admin.acl`, `admin.audit.view`
   - `policy.view`, `policy.edit`, `policy.reconcile`, `policy.approve`, `policy.approve_large` (the Policy Editor, `doc/policy-editor.md`)
-- **Built-in roles**, editable and cloneable, plus custom roles:
+- **Built-in roles** (the authoritative chart of every role's permissions, and of who can delete data, is `doc/ROLES.md`, checked against the code):
 
   | Role | Typical permissions |
   |---|---|

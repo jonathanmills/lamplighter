@@ -143,6 +143,9 @@ PY
         ;;
     test)
         python3 tools/check_names.py || exit 1   # the naming rule (bin: lux-, else lamplighter)
+        # doc/ROLES.md's chart must match the roles the code enforces
+        compose exec -T webui python -c 'import json; from lamplighter_webui.acl import BUILTIN_ROLES as R; print(json.dumps({k: sorted(p.value for p in v) for k, v in R.items()}))' \
+            | python3 tools/check_roles.py || exit 1
         wait_keycloak
         wb bash /devenv/smoke-test.sh
         ;;

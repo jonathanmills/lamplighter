@@ -145,7 +145,7 @@ A tool that shows who owns every file on a shared filesystem needs proper access
 
 - **Single sign-on with OpenID Connect**, against Keycloak, or an optional direct LDAP bind.
 - **Identity and groups come from your directory:** LDAP over TLS only, with configurable base DNs and filters, and both RFC 2307 and RFC 2307bis.
-- **Permissions are granted to roles, and roles to LDAP groups.** They are enforced in the API, not just hidden in the interface, and every sign-in and sensitive view is audited.
+- **Permissions are granted to roles, and roles to LDAP groups.** They are enforced in the API, not just hidden in the interface, and every sign-in and sensitive view is audited. See [who can do what](#who-can-do-what-and-who-can-delete-data) below.
 
 ### Insight operations staff need
 
@@ -163,6 +163,28 @@ Writing purge policies by hand on a production server is error-prone, and a mist
 - **Safe by default.** The editor is off until enabled, and writes no files until an administrator turns writes on: until then it only reports what it would do. Every change is audited and kept in a history.
 
 Policy types so far: **report** (logs what matches, changes nothing), **purge** (deletes the files that match), **remove empty directories** (rmdir; never recursive), **checksum** (computes and verifies file checksums) and **archive** (Lustre HSM: copies new and modified files to the archive). Purge and rmdir need the second person's approval. Checksum and archive add columns to Robinhood's database (archive shares them with the site's other HSM policies), so it takes effect only through a maintenance step the page spells out (`lamplighter --alter-db`), and the editor never lets the daemon fail to start over it. The design and the first real-world test plan are in [doc/policy-editor.md](doc/policy-editor.md).
+
+### Who can do what, and who can delete data
+
+**No one can delete a file from the web UI.** It has no delete button for files. Data is deleted only by the `lamplighter` daemon running a destructive policy (purge, or remove empty directories), and a policy made in the web UI is put in force only by **two different people**: one identifies what to delete, and management confirms it.
+
+| | `user` | `viewer` | `manager` | `data-manager` | `policy-editor` | `approver` | `management-approver` | `admin` |
+|---|---|---|---|---|---|---|---|---|
+| See their own files | yes | yes | yes | yes | – | – | – | yes |
+| See everyone's files, usage and cold data | – | – | yes | yes | – | – | – | yes |
+| Export lists of paths and owners | – | – | – | yes | – | – | – | yes |
+| See policies, their impact and history | – | – | yes | yes | yes | yes | yes | yes |
+| **Draft** a purge or rmdir policy (deletes nothing) | – | – | – | yes | yes | – | – | yes |
+| **Confirm** a purge or rmdir drafted by someone else: **puts the deletion in force** | – | – | – | – | – | only small, bounded ones, and only if the site allows it | **yes** | – |
+| **Stop** a deletion: disable or delete the policy (at once) | – | – | – | yes | yes | – | – | yes |
+| Directory settings, policy file maintenance | – | – | – | – | – | – | – | yes |
+| Read the audit log | – | – | yes | – | – | – | – | yes |
+
+- **Nobody confirms their own change**, and **administrators cannot confirm deletions** unless the site deliberately gives them an approver role. A `manager` sees everything and changes nothing; managers confirm by holding `management-approver` as well.
+- Roles are mapped to LDAP groups in the web UI's configuration file only; no one can change them from the web UI.
+- **Outside the web UI these roles do not apply:** users delete their own files with `rm` as the filesystem allows, and root on the Lamplighter host can write purge policies by hand in the site configuration.
+
+The full chart, every permission of every role, and every path by which data can be deleted, is [doc/ROLES.md](doc/ROLES.md). It is checked against the code on every test run.
 
 ### One alerting tool: yours
 
