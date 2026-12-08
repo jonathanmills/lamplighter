@@ -26,9 +26,12 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     vars = ["LastScanStatus"]   # variables in `vars` are compared
     rc = 0                 # the reference's expected exit code (default 0,
                            # or 128 + the signal)
-    then = [{ signal = "USR1", after = 2.0 }, { open_db = true, after = 1.0 }]
+    then = [{ signal = "USR1", after = 2.0 }, { open_db = true, when = "updated" }]
                            # optional: more signals, in order; `open_db`
-                           # opens the database gate instead (below)
+                           # opens the database gate instead (below);
+                           # `when` (a regex): first wait for a log line
+                           # that matches it (both sides log it); the
+                           # step's own signal takes a `when` too
     queries = ["SELECT fileclass, COUNT(*) FROM ENTRIES GROUP BY fileclass"]
                            # optional, on the real clock: queries whose
                            # results are compared (timestamps vary there)
@@ -37,7 +40,12 @@ A step with an `open_db` reaches the database through a port that
 refuses connections until `open_db` opens it (then forwards to MariaDB):
 the engine waits in its first connection's retries (three, a second
 apart), with its signal thread running, so a reload sent then is done
-before the scan starts and the whole scan runs with its values.
+before the scan starts and the whole scan runs with its values. The gate
+opens on the line the reload logs for the value it changes (`when`), and
+SIGHUP is sent on the engine's first failed connection (the step's
+`when`): after it has read its configuration. Fixed delays failed on a
+busy machine: an engine slow to start read the edited file at start-up
+(the reload then changed nothing), or C gave up its retries (exit 6).
 
 The steps run in lockstep: each step changes the tree once, then both
 sides scan it, so both see the same files with the same inode numbers
@@ -221,14 +229,16 @@ def freeze_atimes(tree: Path) -> None:
 
 
 def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
-        signals: list[tuple[int | None, float, list[list[str]] | None]] | None = None) -> tuple[int, str, str]:
+        signals: list[tuple[int | None, float, list[list[str]] | None, str | None]] | None = None) \
+        -> tuple[int, str, str]:
     """Run an engine. With `signals` (number, delay, edits), on the real
     clock: each signal is sent after its delay, counted from the previous
     one (the daemons poll for signals every second of time(), which the
     fixed clock stops). With edits, the configuration file is changed just
     before that signal (for SIGHUP), and restored once the engine ends.
     A signal number None opens the database gate instead; it is closed
-    again when the engine ends."""
+    again when the engine ends. With `when`, the gate opens once a log
+    line matches it (or the engine has ended, or 10 seconds passed)."""
     env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
     env.pop("LL_SQL_LOG", None)
     if not signals:
@@ -236,15 +246,27 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
         p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
                            timeout=600, cwd="/tmp")
         return p.returncode, p.stdout, p.stderr
+    import threading
     import time
     env.pop("LL_FAKE_TIME", None)
     original = conf.read_text()
     p = subprocess.Popen(cmd + args + ["-f", str(conf)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          errors="replace", env=env, cwd="/tmp")
+    # stdout and stderr read as they come, so `when` can watch the log
+    bufs: dict[str, list[str]] = {"out": [], "err": []}
+    readers = [threading.Thread(target=lambda f=f, b=b: b.extend(iter(f.readline, "")), daemon=True)
+               for f, b in ((p.stdout, bufs["out"]), (p.stderr, bufs["err"]))]
+    for t in readers:
+        t.start()
     try:
         text = original
-        for number, delay, edits in signals:
+        for number, delay, edits, when in signals:
             time.sleep(delay)
+            if when is not None:
+                pat, limit = re.compile(when), time.monotonic() + 10
+                while not any(pat.search(l) for l in list(bufs["err"])) and p.poll() is None \
+                        and time.monotonic() < limit:
+                    time.sleep(0.05)
             for old, new in edits or []:
                 if old not in text:
                     p.kill()
@@ -256,11 +278,13 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
                 GATE.open()
             else:
                 p.send_signal(number)
-        out, err = p.communicate(timeout=600)
+        p.wait(timeout=600)
+        for t in readers:
+            t.join()
     finally:
         GATE.close()
         conf.write_text(original)
-    return p.returncode, out, err
+    return p.returncode, "".join(bufs["out"]), "".join(bufs["err"])
 
 
 def query(side: str, sql: str) -> list[str]:
@@ -306,12 +330,13 @@ def main() -> int:
                 # the signals, in order: the step's own (`signal`, `after`,
                 # `reload`), then those of `then` (a list of the same keys)
                 import signal as signals
-                sends = [dict(signal=step["signal"], after=step.get("after", 1.0), reload=step.get("reload"))] \
+                sends = [{k: step[k] for k in ("signal", "after", "reload", "when") if k in step}] \
                     if "signal" in step else []
                 sends += step.get("then", [])
-                sig = [(getattr(signals, "SIG" + x["signal"]) if "signal" in x else None, x.get("after", 1.0),
-                        x.get("reload")) for x in sends] or None
-                cf = gated if any(n is None for n, _, _ in sig or []) else confs
+                sig = [(getattr(signals, "SIG" + x["signal"]) if "signal" in x else None,
+                        x.get("after", 0.0 if "when" in x else 1.0), x.get("reload"), x.get("when"))
+                       for x in sends] or None
+                cf = gated if any(n is None for n, _, _, _ in sig or []) else confs
                 r = run(ref_cmd, cf["ref"], step["args"], a.ref, now, sig)
                 c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, sig)
                 if sig is None:
@@ -339,7 +364,7 @@ def main() -> int:
                 # the reference must do what the step expects (both sides
                 # failing alike, on a broken setup, is not a pass)
                 # (SIGHUP and SIGUSR1 do not end the program)
-                ends = [n for n, _, _ in sig or [] if n not in (None, signals.SIGHUP, signals.SIGUSR1)]
+                ends = [n for n, _, _, _ in sig or [] if n not in (None, signals.SIGHUP, signals.SIGUSR1)]
                 want = step.get("rc", 128 + ends[-1] if ends else 0)
                 if r[0] != want:
                     bad.append(("reference exit code (expected)", [str(want)], [str(r[0])]))

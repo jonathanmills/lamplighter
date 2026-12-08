@@ -144,7 +144,8 @@ vars = ["ScanInterval"]
 
 # The new values reach a whole scan: the engine waits for the database
 # (its first connection's retries, the database gate closed), the reload
-# is done then, and the gate opens; the scan that follows runs with the
+# is done then, and the gate opens once the reload has logged the value
+# (`when`); the scan that follows runs with the
 # new values only. Compared: what the scan wrote (queries without
 # timestamps), and the log lines a value provokes.
 
@@ -154,9 +155,9 @@ replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
 [[case.step]]
 args = ["--scan", "--once"]
 signal = "HUP"
-after = 1.0
+when = "Failed to connect"
 reload = [["nb_threads = 4;", "nb_threads = 4; match_classes = no;"]]
-then = [{ open_db = true, after = 1.0 }]
+then = [{ open_db = true, when = "match_classes updated" }]
 keep = ["^(ReloadConfig|EntryProc_Config) \\|"]
 queries = ["SELECT type, fileclass, COUNT(*) FROM ENTRIES GROUP BY type, fileclass"]
 
@@ -168,9 +169,9 @@ replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
 [[case.step]]
 args = ["--scan", "--once"]
 signal = "HUP"
-after = 1.0
+when = "Failed to connect"
 reload = [["fs_type = tmpfs;", "fs_type = tmpfs; last_access_only_atime = yes;"]]
-then = [{ open_db = true, after = 1.0 }]
+then = [{ open_db = true, when = "last_access_only_atime updated" }]
 keep = ["^(ReloadConfig|GlobalConfig) \\|"]
 queries = ["SELECT type, COUNT(*), SUM(last_access), MIN(last_access) FROM ENTRIES GROUP BY type"]
 
@@ -185,9 +186,9 @@ args = ["--scan", "--once"]
 [[case.step]]
 args = ["--scan", "--once"]
 signal = "HUP"
-after = 1.0
+when = "Failed to connect"
 reload = [["nb_threads = 4;", "nb_threads = 4; detect_fake_mtime = yes;"]]
-then = [{ open_db = true, after = 1.0 }]
+then = [{ open_db = true, when = "detect_fake_mtime updated" }]
 keep = ["^(ReloadConfig|EntryProc_Config) \\|", "Fake mtime"]
 queries = ["SELECT COUNT(*) FROM ENTRIES"]
 
@@ -200,9 +201,9 @@ replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
 [[case.step]]
 args = ["--scan", "--once"]
 signal = "HUP"
-after = 1.0
+when = "Failed to connect"
 reload = [["%include \"/src/doc/templates/includes/alerts.inc\"",
            "%include \"/src/doc/templates/includes/alerts.inc\"\ndb_update_params { fileclass_update = periodic(30d); }"]]
-then = [{ open_db = true, after = 1.0 }]
+then = [{ open_db = true, when = "fileclass_update updated" }]
 keep = ["^(ReloadConfig|UpdtParams) \\|"]
 queries = ["SELECT type, COUNT(*), COUNT(class_update) FROM ENTRIES GROUP BY type"]
