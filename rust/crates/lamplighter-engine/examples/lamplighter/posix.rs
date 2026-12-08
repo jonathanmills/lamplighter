@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: CECILL-C
 // Copyright (C) 2026 Jonathan Mills
-// Translated from Robinhood's src/robinhood/rbh_daemon.c (main, for
-// --scan --once) (Copyright (C) CEA/DAM, CeCILL-C).
+// Translated from Robinhood's src/robinhood/rbh_daemon.c (main, and
+// create_pid_file) (Copyright (C) CEA/DAM, CeCILL-C).
 
-//! The one-shot scan (see main.rs), POSIX or Lustre. What lives as long
-//! as the daemon (the configuration, the schema, the entry processor and
-//! the scanner) is 'static, for the daemon's detached threads.
+//! The daemon (see main.rs), POSIX or Lustre: the scan and the changelog
+//! readers, one-shot (--once) or as a daemon, which runs until a signal
+//! ends it. Policy runs are not translated yet. What lives as long as the
+//! daemon (the configuration, the schema, the entry processor and the
+//! scanner) is 'static, for the daemon's detached threads.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
@@ -30,8 +32,28 @@ use crate::daemon::{self, Daemon, MODULE_MASK_ENTRY_PROCESSOR, MODULE_MASK_FS_SC
 const MAIN_TAG: &str = "Main";
 
 fn usage() -> ! {
-    eprintln!("usage: lamplighter {{--scan[=DIR] [--no-gc] | --readlog[=MDT_INDEX]}} --once [-L LOGFILE] -f FILE");
+    eprintln!("usage: lamplighter [--scan[=DIR] [--no-gc]] [--readlog[=MDT_INDEX]] [--once] [-d] [-p PIDFILE] \
+        [-L LOGFILE] -f FILE");
     std::process::exit(2);
+}
+
+/// create_pid_file
+fn create_pid_file(log: &logs::LogState, path: &[u8]) {
+    use std::os::unix::ffi::OsStrExt;
+    let p = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+    let mut opts = std::fs::OpenOptions::new();
+    std::os::unix::fs::OpenOptionsExt::mode(opts.create(true).truncate(true).write(true), 0o644);
+    match opts.open(p) {
+        Err(e) => logs::display(log, LVL_CRIT, MAIN_TAG, &cat!(b"WARNING: Could not open pid file ", path, b": ",
+            lamplighter_tools::strerror(e.raw_os_error().unwrap_or(0)).as_bytes())),
+        Ok(mut f) => {
+            // SAFETY: getpid
+            if let Err(e) = writeln!(f, "{}", unsafe { libc::getpid() }) {
+                logs::display(log, LVL_CRIT, MAIN_TAG, &cat!(b"ERROR writing pid file ", path, b": ",
+                    lamplighter_tools::strerror(e.raw_os_error().unwrap_or(0)).as_bytes()));
+            }
+        }
+    }
 }
 
 pub fn main() {
@@ -44,6 +66,9 @@ pub fn main() {
     let mut config: Option<Vec<u8>> = None;
     // -L, --log-file: force_log_file
     let mut forced_log: Option<Vec<u8>> = None;
+    // -d, --detach; -p, --pid-file
+    let mut detach = false;
+    let mut pid_file: Option<Vec<u8>> = None;
     let mut i = 1;
     while i < args.len() {
         let a = &args[i];
@@ -83,6 +108,16 @@ pub fn main() {
             once = true;
         } else if a == b"--no-gc" {
             nogc = true;
+        } else if a == b"-d" || a == b"--detach" {
+            detach = true;
+        } else if a == b"-p" || a == b"--pid-file" {
+            i += 1;
+            pid_file = Some(args.get(i).cloned().unwrap_or_else(|| usage()));
+        } else if let Some(f) = a.strip_prefix(b"--pid-file=") {
+            pid_file = Some(f.to_vec());
+        } else if a.starts_with(b"--run") || a == b"-C" || a.starts_with(b"--check-thresholds") {
+            eprintln!("lamplighter (Rust, test-only): policy runs are not translated yet");
+            std::process::exit(95);
         } else if a == b"-f" {
             i += 1;
             config = Some(args.get(i).cloned().unwrap_or_else(|| usage()));
@@ -98,13 +133,18 @@ pub fn main() {
         }
         i += 1;
     }
-    let (Some(config), true, true) = (config, scan != readlog, once) else { usage() };
+    let (Some(config), true) = (config, scan || readlog) else { usage() };
     let boot_time = lamplighter_engine::now();
 
     // the modules a scan loads (action2parsing_mask)
     const WANTED: &[&str] = &["global", "log", "updt", "lmgr", "entryproc", "fsscan", "policies", "smi"];
     const WANTED_CL: &[&str] = &["global", "log", "updt", "lmgr", "entryproc", "chglog", "policies", "smi"];
-    let wanted = if readlog { WANTED_CL } else { WANTED };
+    const WANTED_BOTH: &[&str] = &["global", "log", "updt", "lmgr", "entryproc", "fsscan", "chglog", "policies", "smi"];
+    let wanted = match (scan, readlog) {
+        (true, true) => WANTED_BOTH,
+        (false, true) => WANTED_CL,
+        _ => WANTED,
+    };
     let loaded: &'static _ = match load(&config, wanted) {
         Ok(l) => Box::leak(Box::new(l)),
         Err(e) => {
@@ -122,12 +162,28 @@ pub fn main() {
         logcfg.log_file = f;
         forced_log_file = true;
     }
+    // a changelog-capable filesystem scanned as a daemon
+    let is_lustre = loaded.global.as_ref().is_some_and(|g| g.fs_type == b"lustre");
+    if cfg!(feature = "changelogs") && scan && !once && !readlog && is_lustre {
+        eprintln!("ADVICE: this filesystem is changelog-capable, you should use changelogs instead of scanning.");
+    }
     // SAFETY: isatty on a descriptor number.
-    if !forced_log_file && unsafe { libc::isatty(2) } == 1 {
+    if !forced_log_file && unsafe { libc::isatty(2) } == 1 && !detach {
         logcfg.log_file = b"stderr".to_vec();
         forced_log_file = true;
     }
     log.initialize(b"lamplighter", &logcfg);
+    // daemonize the program
+    // SAFETY: daemon(3), before any thread is started
+    if detach && unsafe { libc::daemon(0, 0) } != 0 {
+        let e = lamplighter_tools::strerror(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+        logs::display(&log, LVL_CRIT, MAIN_TAG, format!("Error detaching process from parent: {e}").as_bytes());
+        eprintln!("Error detaching process from parent: {e}");
+        std::process::exit(1);
+    }
+    if let Some(f) = &pid_file {
+        create_pid_file(&log, f);
+    }
     let g = loaded.global.as_ref().expect("General");
     let lmgr_cfg = loaded.lmgr.as_ref().expect("ListManager");
     let ep = loaded.entryproc.as_ref().expect("EntryProcessor");
@@ -157,13 +213,17 @@ pub fn main() {
             global: g.clone(), log: logcfg.clone(), updt: updt.clone(), lmgr: lmgr_cfg.clone(),
             entryproc: Some(ep.clone()), fsscan: fsscan.cloned(), policies: pols.clone(),
             smi: loaded.smi.clone().unwrap_or_default(), registry: loaded.registry.clone(),
-            forced_level: false, forced_log_file,
+            forced_level: false, forced_log_file, chglog: None, chglog_file: None,
         }),
         wanted,
         #[cfg(feature = "changelogs")]
         readers: OnceLock::new(),
         #[cfg(feature = "changelogs")]
         fsname: fs.fsname.clone(),
+        #[cfg(feature = "changelogs")]
+        cl_ended: Mutex::new((0, Vec::new())),
+        #[cfg(feature = "changelogs")]
+        cl_cv: std::sync::Condvar::new(),
     }));
     let rc = lamplighter_engine::status::smi_init_all(&log, &loaded.registry,
         &loaded.smi.clone().unwrap_or_default());
@@ -184,7 +244,9 @@ pub fn main() {
         std::process::exit(1);
     }
     // used for dumping stats in one-shot mode
-    d.start_stats_thread();
+    if once {
+        d.start_stats_thread();
+    }
     let schema: &'static Schema = schema;
     // EntryProcessor_Init (its workers connect to the database)
     let mut ctx = Ctx::new(log.clone(), schema, pols, updt, ep, lmgr_cfg, g.fs_path.clone(), fs.root_id,
@@ -207,103 +269,119 @@ pub fn main() {
         lamplighter_config::reload::Live::init(&cur);
     }
     logs::display(&log, LVL_VERB, MAIN_TAG, b"EntryProcessor successfully initialized");
-    if readlog {
-        #[cfg(feature = "changelogs")]
-        readlog_once(d, &log, loaded, &fs, entryproc, mdtidx, g.fs_type == b"lustre");
-        #[cfg(not(feature = "changelogs"))]
-        unreachable!("--readlog without changelogs {mdtidx}");
-    }
-    let fsscan = fsscan.expect("FS_Scan");
-
-    // FSScan_Start
-    if let Some(p) = &partial {
-        if !p.starts_with(&g.fs_path) {
-            logs::display(&log, LVL_CRIT, lamplighter_engine::FSSCAN_TAG,
-                &cat!(b"ERROR scan root ", p, b" is not under fs root ", g.fs_path));
-            logs::display(&log, LVL_CRIT, MAIN_TAG, format!("Error {} initializing FS Scan module", libc::EINVAL).as_bytes());
-            std::process::exit(libc::EINVAL);
-        }
-    }
-    let mut scanner = Scanner::new(log.clone(), g, fsscan, lmgr_cfg, fs.fs_key, fs.dev_id, partial, nogc);
-    scanner.reg = Some(&loaded.registry);
-    scanner.fsname = fs.fsname.clone();
-    scanner.cfg_path = config.clone();
-    scanner.fs = fs.clone();
-    scanner.is_lustre = g.fs_type == b"lustre";
-    let scanner: &'static Scanner = Box::leak(Box::new(scanner));
-    let _ = d.scanner.set(scanner);
-    logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");
-    std::thread::scope(|s| {
-        entryproc.start(s);
-        d.running_mask.store(MODULE_MASK_FS_SCAN | MODULE_MASK_ENTRY_PROCESSOR, Ordering::SeqCst);
-        // FSScan_Start, FSScan_Wait
-        scanner.run(entryproc, s);
-        logs::display(&log, LVL_MAJOR, MAIN_TAG, b"FS Scan finished");
-        // finished because of a termination signal: the shutdown ends
-        // the process
-        if daemon::terminate_sig() != 0 {
-            daemon::wait_shutdown();
-        }
-        // the pipeline must be flushed
-        entryproc.terminate(true);
-        d.running_mask.store(0, Ordering::SeqCst);
-    });
-    logs::display(&log, LVL_MAJOR, MAIN_TAG, b"All tasks done! Exiting.");
-    std::process::exit(0);
-}
-
-/// --readlog --once: the changelog readers until the end of the records,
-/// then the pipeline is flushed and the last records are acknowledged
-#[cfg(feature = "changelogs")]
-fn readlog_once(d: &'static Daemon, log: &logs::LogState, loaded: &'static lamplighter_config::load::Loaded,
-                fs: &FsInfo, entryproc: &'static EntryProcessor<'static>, mdtidx: i32, is_lustre: bool) -> ! {
-    use daemon::MODULE_MASK_EVENT_HDLR;
-    use lamplighter_engine::chglog;
-    let lmgr_cfg = loaded.lmgr.as_ref().expect("ListManager");
     // only for Lustre filesystems
-    let enabled = is_lustre;
-    if !enabled {
-        logs::display(log, LVL_MAJOR, MAIN_TAG, b"Disabling ChangeLogs for this non-lustre filesystem");
+    let mut readlog = readlog;
+    if readlog && g.fs_type != b"lustre" {
+        logs::display(&log, LVL_MAJOR, MAIN_TAG, b"Disabling ChangeLogs for this non-lustre filesystem");
+        readlog = false;
     }
+    // in one-shot mode, the scan, then the changelogs
     std::thread::scope(|s| {
         entryproc.start(s);
-        if enabled && daemon::terminate_sig() == 0 {
+        let mask = |m: i32| if once {
+            d.running_mask.store(m, Ordering::SeqCst);
+        } else {
+            d.running_mask.fetch_or(m, Ordering::SeqCst);
+        };
+        if daemon::terminate_sig() == 0 && scan {
+            let fsscan = fsscan.expect("FS_Scan");
+            // FSScan_Start
+            if let Some(p) = &partial {
+                if !p.starts_with(&g.fs_path) {
+                    logs::display(&log, LVL_CRIT, lamplighter_engine::FSSCAN_TAG,
+                        &cat!(b"ERROR scan root ", p, b" is not under fs root ", g.fs_path));
+                    logs::display(&log, LVL_CRIT, MAIN_TAG, format!("Error {} initializing FS Scan module",
+                        libc::EINVAL).as_bytes());
+                    std::process::exit(libc::EINVAL);
+                }
+            }
+            let mut scanner = Scanner::new(log.clone(), g, fsscan, lmgr_cfg, fs.fs_key, fs.dev_id, partial.clone(), nogc);
+            scanner.reg = Some(&loaded.registry);
+            scanner.fsname = fs.fsname.clone();
+            scanner.cfg_path = config.clone();
+            scanner.fs = fs.clone();
+            scanner.is_lustre = g.fs_type == b"lustre";
+            let scanner: &'static Scanner = Box::leak(Box::new(scanner));
+            let _ = d.scanner.set(scanner);
+            if once {
+                logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");
+                logs::flush_all();
+                mask(MODULE_MASK_FS_SCAN | MODULE_MASK_ENTRY_PROCESSOR);
+                // FSScan_Start, FSScan_Wait
+                scanner.run(entryproc, s);
+                logs::display(&log, LVL_MAJOR, MAIN_TAG, b"FS Scan finished");
+                // finished because of a termination signal: the shutdown
+                // ends the process
+                if daemon::terminate_sig() != 0 {
+                    daemon::wait_shutdown();
+                }
+            } else {
+                scanner.run_daemon(entryproc, s);
+                logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");
+                logs::flush_all();
+                mask(MODULE_MASK_FS_SCAN | MODULE_MASK_ENTRY_PROCESSOR);
+            }
+        }
+        #[cfg(feature = "changelogs")]
+        if daemon::terminate_sig() == 0 && readlog {
+            use daemon::MODULE_MASK_EVENT_HDLR;
+            use lamplighter_engine::chglog;
             let cfg = loaded.chglog.clone().expect("ChangeLog");
-            let (_shared, threads) = match chglog::start(log, cfg, true, mdtidx, &fs.fsname, lmgr_cfg, true) {
+            let (shared, threads) = match chglog::start(&log, cfg, once, mdtidx, &fs.fsname, lmgr_cfg, true) {
                 Ok(r) => r,
                 Err(rc) => {
-                    logs::display(log, LVL_CRIT, MAIN_TAG, format!("Error {rc} initializing ChangeLog Reader")
+                    logs::display(&log, LVL_CRIT, MAIN_TAG, format!("Error {rc} initializing ChangeLog Reader")
                         .as_bytes());
                     std::process::exit(rc);
                 }
             };
-            let _ = d.readers.set(threads.iter().map(|t| t.reader.clone()).collect());
-            logs::display(log, LVL_VERB, MAIN_TAG, b"ChangeLog Reader successfully initialized");
-            logs::flush_all();
-            d.running_mask.store(MODULE_MASK_EVENT_HDLR | MODULE_MASK_ENTRY_PROCESSOR, Ordering::SeqCst);
-            // cl_reader_wait
-            let handles: Vec<_> = threads.into_iter().map(|t| s.spawn(move || t.run(entryproc))).collect();
-            let mut threads: Vec<_> = handles.into_iter().map(|h| h.join().expect("changelog reader")).collect();
-            logs::display(log, LVL_MAJOR, MAIN_TAG, b"Event Processing finished");
-            if daemon::terminate_sig() != 0 {
-                daemon::wait_shutdown();
+            // a configuration reload updates the readers' configuration
+            {
+                let mut cur = d.cur.lock().unwrap_or_else(|e| e.into_inner());
+                cur.chglog = Some(shared.cfg.clone());
+                cur.chglog_file = loaded.chglog.clone();
             }
+            let _ = d.readers.set(threads.iter().map(|t| t.reader.clone()).collect());
+            d.cl_ended.lock().unwrap_or_else(|e| e.into_inner()).0 = threads.len();
+            logs::display(&log, LVL_VERB, MAIN_TAG, b"ChangeLog Reader successfully initialized");
+            logs::flush_all();
+            mask(MODULE_MASK_EVENT_HDLR | MODULE_MASK_ENTRY_PROCESSOR);
+            for t in threads {
+                s.spawn(move || d.reader_ended(t.run(entryproc)));
+            }
+            if once {
+                d.cl_reader_wait();
+                logs::display(&log, LVL_MAJOR, MAIN_TAG, b"Event Processing finished");
+                if daemon::terminate_sig() != 0 {
+                    daemon::wait_shutdown();
+                }
+            }
+        }
+        #[cfg(not(feature = "changelogs"))]
+        let _ = (mdtidx, readlog);
+        if once {
             // the pipeline must be flushed
             entryproc.terminate(true);
-            // cl_reader_done: acknowledge the last records
-            for t in threads.iter_mut() {
-                t.done();
+            // acknowledge the last changelog records
+            #[cfg(feature = "changelogs")]
+            if readlog {
+                d.cl_reader_done();
             }
-            let readers = d.readers.get().expect("readers");
-            chglog::dump_stats(log, readers, &fs.fsname);
-            if let Ok(mut l) = lamplighter_listmgr::lmgr::Lmgr::init_access(lmgr_cfg, log) {
-                chglog::store_stats(&mut l, readers);
-            }
-        } else {
-            entryproc.terminate(true);
+            d.running_mask.store(0, Ordering::SeqCst);
+            logs::display(&log, LVL_MAJOR, MAIN_TAG, b"All tasks done! Exiting.");
+            logs::flush_all();
+            std::process::exit(0);
         }
-        d.running_mask.store(0, Ordering::SeqCst);
+        if d.running_mask.load(Ordering::SeqCst) == 0 {
+            logs::display(&log, LVL_MAJOR, MAIN_TAG, b"Nothing started.");
+            logs::flush_all();
+            std::process::exit(1);
+        }
+        logs::display(&log, LVL_MAJOR, MAIN_TAG, format!("Daemon started (running modules: {})",
+            d.running_mask2str()).as_bytes());
+        logs::flush_all();
+        // dump stats periodically (until a signal ends the process)
+        d.stats_thr();
+        daemon::wait_shutdown();
     });
-    logs::display(log, LVL_MAJOR, MAIN_TAG, b"All tasks done! Exiting.");
-    std::process::exit(0);
 }

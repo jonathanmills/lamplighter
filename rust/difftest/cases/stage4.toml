@@ -552,10 +552,13 @@ stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
+# (4, not 5: the test data's 5th and 6th owners by count tie at 124
+# entries, and which one a LIMIT keeps is MariaDB's choice, in C and Rust
+# alike: the case failed now and then)
 [[case]]
-name = "lux-report -U 5 --by-count"
-reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-count"]
-candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-count"]
+name = "lux-report -U 4 --by-count"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "4", "--by-count"]
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "4", "--by-count"]
 argv0 = "lux-report"
 stderr = true
 sql = true

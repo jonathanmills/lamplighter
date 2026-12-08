@@ -36,7 +36,10 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # Other actions: `clock = 301` moves time()
                            # forward (from now on, in seconds), `shell =
                            # "mv log log.1"` runs in {logs}; `pause = 0.5`
-                           # waits that long after the `when`
+                           # waits that long after the `when`; (Lustre)
+                           # `changelog = "..."` adds records for a daemon
+                           # reading them (as the step's `changelog`, the
+                           # FIDs of the tree after the step's `run`)
     logfiles = ["log"]     # optional: files in {logs} whose contents are
                            # compared after the step (normalized as the
                            # log; on the real clock, the lines `keep` selects)
@@ -113,6 +116,14 @@ a step's replace them from that step on. `hsm` does the same for the
 files' HSM states ($LL_FAKE_HSM: "<path> <states> <archive id>
 [<action>]" or "<path> err=<errno>"; no state when not listed).
 
+In daemon mode (no --once, a signal ends the run), the clears are
+compared too, and each side starts from the step's records alone (the
+records a `changelog` action adds come while it runs).
+
+A case's `env` (a table) adds environment variables to both sides' runs
+(c/sqllog.c's LL_SLOW_DIR and LL_SLOW_SECS: a directory whose first
+reading is slow, a scan thread that hangs).
+
 A case's `log_replace` (a list of [regex, replacement]) is applied to
 both sides' logs: for what differs between the runs without being the
 engines' behaviour (the stand-in's limits, a path each side has its
@@ -139,6 +150,8 @@ DBS = {"ref": "robinhood_scan_ref", "cand": "robinhood_scan_cand"}
 TREES = Path("/build/scantree")
 ENV = Path("/build/difftest-env/scan")
 SQL_SHIM = "/build/difftest-c/sqllog.so"
+# the case's own environment variables (`env`)
+CASE_ENV: dict[str, str] = {}
 FAKE_LUSTRE = "/build/difftest-c-lustre/fakelustre.so"
 DBTEST = "/build/difftest-c/dbtest"
 # the Lustre mode's environment for each side's engine (set for each case)
@@ -320,7 +333,7 @@ def tree_fids(tree: Path) -> dict[str, str]:
     return fids
 
 
-def write_changelog(text: str, before: dict[str, str], after: dict[str, str]) -> None:
+def resolve_changelog(text: str, before: dict[str, str], after: dict[str, str]) -> str:
     def fid(m: re.Match) -> str:
         key = m.group(1)
         table, key = (after, key[1:]) if key.startswith("+") else (before, key)
@@ -328,7 +341,11 @@ def write_changelog(text: str, before: dict[str, str], after: dict[str, str]) ->
             raise SystemExit(f"changelog: no FID for {{{m.group(1)}}}")
         return table[key]
     lines = [re.sub(r"\{([^{}]*)\}", fid, line.strip()) for line in text.strip().splitlines() if line.strip()]
-    (ENV / "changelog").write_text("".join(line + "\n" for line in lines))
+    return "".join(line + "\n" for line in lines)
+
+
+def write_changelog(text: str, before: dict[str, str], after: dict[str, str]) -> None:
+    (ENV / "changelog").write_text(resolve_changelog(text, before, after))
 
 
 def clears(side: str) -> list[str]:
@@ -374,7 +391,7 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     in a file of {logs} (or for the engine to end, or 10 seconds). `clock`
     moves this side's time() forward (c/sqllog.c reads the offset from
     $LL_TIME_OFFSET_FILE)."""
-    env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
+    env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs", **CASE_ENV)
     if LUSTRE_ENV:
         env.update(LUSTRE_ENV[side], LD_PRELOAD=f"{SQL_SHIM} {FAKE_LUSTRE}")
     env.pop("LL_SQL_LOG", None)
@@ -431,7 +448,15 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
                 clock_file(side).write_text(f"{int(x['clock'])}\n")
             elif "shell" in x:
                 subprocess.run(["bash", "-ec", x["shell"]], cwd=logs_dir(side), check=True)
-        p.wait(timeout=600)
+            elif "changelog_text" in x:
+                with open(ENV / "changelog", "a") as f:
+                    f.write(x["changelog_text"])
+        try:
+            p.wait(timeout=600)
+        except subprocess.TimeoutExpired:
+            # (a run that does not end fails the step, not the test run)
+            p.kill()
+            p.wait()
         for t in readers:
             t.join()
     finally:
@@ -476,6 +501,8 @@ def main() -> int:
         for case in tomllib.loads(Path(f).read_text())["case"]:
             if a.only and a.only not in case["name"]:
                 continue
+            CASE_ENV.clear()
+            CASE_ENV.update({k: str(v) for k, v in case.get("env", {}).items()})
             tree = None
             if "tree" in case:
                 tree = TREES / case["tree"]
@@ -518,7 +545,8 @@ def main() -> int:
             for k, step in enumerate(case["step"]):
                 total += 1
                 name = f"{case['name']} [step {k + 1}]"
-                before = tree_fids(tree) if a.lustre and step.get("changelog") else {}
+                before = tree_fids(tree) if a.lustre and (step.get("changelog") or any(
+                    "changelog" in x for x in step.get("then", []))) else {}
                 if step.get("run"):
                     subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
                     freeze_atimes(tree)
@@ -527,8 +555,13 @@ def main() -> int:
                         for k2 in ("LL_FAKE_CHANGELOG", "LL_FAKE_CLEARLOG"):
                             LUSTRE_ENV[side].pop(k2, None)
                         (ENV / f"clears-{side}").unlink(missing_ok=True)
-                    if step.get("changelog"):
-                        write_changelog(step["changelog"], before, tree_fids(tree))
+                    if step.get("changelog") or any("changelog" in x for x in step.get("then", [])):
+                        after = tree_fids(tree)
+                        base = resolve_changelog(step.get("changelog", ""), before, after)
+                        (ENV / "changelog").write_text(base)
+                        for x in step.get("then", []):
+                            if "changelog" in x:
+                                x["changelog_text"] = resolve_changelog(x["changelog"], before, after)
                         for side in DBS:
                             LUSTRE_ENV[side]["LL_FAKE_CHANGELOG"] = str(ENV / "changelog")
                             LUSTRE_ENV[side]["LL_FAKE_CLEARLOG"] = str(ENV / f"clears-{side}")
@@ -543,12 +576,15 @@ def main() -> int:
                 now = FAKE_TIME + 1000 * k
                 # the signals, in order: the step's own (`signal`, `after`,
                 # `reload`), then those of `then` (a list of the same keys)
-                sends = [{k: step[k] for k in ("signal", "after", "reload", "when") if k in step}] \
+                sends = [{k: step[k] for k in ("signal", "after", "reload", "when", "pause") if k in step}] \
                     if "signal" in step else []
                 sends += step.get("then", [])
                 sig = sends or None
                 cf = gated if any(x.get("open_db") for x in sends) else confs
                 r = run(ref_cmd, cf["ref"], step["args"], a.ref, now, "ref", sig)
+                if a.lustre and any("changelog_text" in x for x in sends):
+                    # (the candidate starts from the step's records alone)
+                    (ENV / "changelog").write_text(base)
                 rfiles = {n: (logs_dir("ref") / n).read_text(errors="replace") if (logs_dir("ref") / n).exists()
                           else None for n in step.get("logfiles", [])}
                 c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, "cand", sig)
@@ -566,14 +602,16 @@ def main() -> int:
                     # them: the exit codes, the log lines `keep` selects,
                     # the variables `vars` names
                     keep = [re.compile(k) for k in step.get("keep", [])]
-                    sel = lambda text: sorted(set(l for l in normalize_log(text) if any(k.search(l) for k in keep)))
+                    sel = lambda text: sorted(set(l for l in normalize_log(case_subst(case, text))
+                                                 if any(k.search(l) for k in keep)))
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("log", sel(r[2]), sel(c[2])),
                              ("variables", [f"{v}={var('ref', v)}" for v in step.get("vars", [])],
                               [f"{v}={var('cand', v)}" for v in step.get("vars", [])]),
                              ("queries", [l for q in step.get("queries", []) for l in [f"> {q}"] + query("ref", q)],
                               [l for q in step.get("queries", []) for l in [f"> {q}"] + query("cand", q)]),
-                             ("log files", files_text(rfiles, sel), files_text(cfiles, sel))]
+                             ("log files", files_text(rfiles, sel), files_text(cfiles, sel)),
+                             ("clears", clears("ref"), clears("cand"))]
                 if os.environ.get("SCANTEST_SHOW") and sig is not None:
                     # the reference's selected lines (to check what a case provokes)
                     for line in parts[1][1] + parts[3][1]:

@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5d (doc/RUST-PLAN.md): the daemon mode of the scan (no --once):
+# the scan starts at once, then again each time the scan interval is
+# over (the starter thread checks every spooler_check_interval), until a
+# signal ends the daemon. On the real clock: the log lines `keep` selects,
+# the scan variables and the database's contents (without timestamps)
+# are compared.
+
+[[case]]
+name = "daemon: a scan, then rescans when the interval is over"
+tree = "daemon1"
+prepare = """
+mkdir -p a/b c && echo one > a/f1 && echo two > a/b/f2 && echo three > c/f3 && ln -s ../a/f1 c/link
+"""
+replace = [["nb_threads_scan = 4;", """nb_threads_scan = 4;
+    min_scan_interval = 2s;
+    max_scan_interval = 2s;
+    spooler_check_interval = 1s;"""]]
+[[case.step]]
+args = ["--scan"]
+# a first scan, a rescan two seconds later, then SIGTERM
+signal = "TERM"
+when = '(?s)Full scan of .* completed.*Full scan of .* completed'
+pause = 0.5
+keep = ["^Main \\| Daemon started", "^FS_Scan \\| (Starting scan|Full scan)", "^SigHdlr",
+        "Stop request has been sent", "^EntryProc \\| Pipeline successfully flushed"]
+vars = ["LastScanStatus", "LastScanTimeouts", "LastScanEntriesScanned"]
+queries = ["SELECT COUNT(*), SUM(size) FROM ENTRIES", "SELECT name FROM NAMES ORDER BY name"]
+
+[[case]]
+name = "daemon: SIGTERM during a scan"
+replace = [["nb_threads_scan = 4;", "nb_threads_scan = 1;"], ["nb_threads = 4;", "nb_threads = 1; max_batch_size = 1;"],
+           ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan"]
+signal = "TERM"
+after = 3.0
+keep = ["^Main \\| Daemon started", "^SigHdlr", "Stop request has been sent",
+        "^EntryProc \\| Pipeline successfully flushed"]
+vars = ["LastScanStatus"]
+
+# a scan thread that hangs (c/sqllog.c makes the first reading of a/slow
+# take 6 s): with scan_op_timeout, it is reported; with exit_on_timeout,
+# the daemon exits (ETIMEDOUT). One thread, so the hang is thread #0's.
+# (How long it has been inactive depends on when the check ran.)
+[[case]]
+name = "daemon: a scan thread that hangs, exit_on_timeout"
+tree = "hang1"
+prepare = """
+mkdir -p a/slow b && echo one > a/f1 && echo two > a/slow/f2 && echo three > b/f3
+"""
+env = { LL_SLOW_DIR = "/build/scantree/hang1/a/slow", LL_SLOW_SECS = "6" }
+replace = [["nb_threads_scan = 4;", """nb_threads_scan = 1;
+    scan_op_timeout = 1s;
+    exit_on_timeout = yes;
+    spooler_check_interval = 1s;"""]]
+log_replace = [['inactive for \d+ sec', 'inactive for <n> sec']]
+[[case.step]]
+args = ["--scan"]
+# (an action that does nothing: the run is on the real clock, and ends
+# by itself)
+then = [{ when = "EXITING" }]
+rc = 110
+keep = ["^Main \\| Daemon started", "^FS_Scan \\| (Hang of thread|exit_on_timeout)"]
+
+# the same without exit_on_timeout: the hang is reported and counted. C
+# then cancelled the thread and ended its directory as failed (the scan is
+# incomplete); the Rust daemon leaves the thread to finish (see
+# doc/RUST-PLAN.md, 5d): only the report and the count are compared.
+[[case]]
+name = "daemon: a scan thread that hangs, reported"
+tree = "hang2"
+prepare = """
+mkdir -p a/slow b && echo one > a/f1 && echo two > a/slow/f2 && echo three > b/f3
+"""
+env = { LL_SLOW_DIR = "/build/scantree/hang2/a/slow", LL_SLOW_SECS = "6" }
+replace = [["nb_threads_scan = 4;", """nb_threads_scan = 1;
+    scan_op_timeout = 1s;
+    spooler_check_interval = 1s;"""]]
+log_replace = [['inactive for \d+ sec', 'inactive for <n> sec']]
+[[case.step]]
+args = ["--scan"]
+signal = "TERM"
+when = "Hang of thread"
+pause = 7.0
+keep = ["^FS_Scan \\| Hang of thread"]
+vars = ["LastScanTimeouts"]

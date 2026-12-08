@@ -12,6 +12,11 @@
  * stands for the clock in queries and in-memory time conditions, so both
  * sides of a comparison see the same second: lux-find's -mtime and the
  * like, stage 3).
+ *
+ * With $LL_SLOW_DIR set (a directory's path), the first reading of that
+ * directory (syscall(SYS_getdents64), as both scanners read) waits
+ * $LL_SLOW_SECS seconds first: a scan thread that hangs, for the scan's
+ * hang checks (stage 5d).
  */
 
 #define _GNU_SOURCE
@@ -20,6 +25,11 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/syscall.h>
 
 typedef struct st_mysql MYSQL;
 
@@ -174,4 +184,38 @@ void __syslog_chk(int priority, int flag, const char *format, ...)
     va_start(ap, format);
     vsyslog(priority, format, ap);
     va_end(ap);
+}
+
+/* syscall(2): a slow first reading of $LL_SLOW_DIR (see above) */
+long syscall(long number, ...)
+{
+    static long (*real)(long, ...);
+    static int slowed;
+    long a[6];
+    va_list ap;
+    int i;
+
+    if (real == NULL)
+        real = (long (*)(long, ...))dlsym(RTLD_NEXT, "syscall");
+    va_start(ap, number);
+    for (i = 0; i < 6; i++)
+        a[i] = va_arg(ap, long);
+    va_end(ap);
+    if (number == SYS_getdents64 && getenv("LL_SLOW_DIR") && !__atomic_exchange_n(&slowed, 1, __ATOMIC_SEQ_CST)) {
+        char link[64], dir[PATH_MAX];
+        ssize_t n;
+
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", (int)a[0]);
+        n = readlink(link, dir, sizeof(dir) - 1);
+        if (n > 0) {
+            dir[n] = '\0';
+            if (!strcmp(dir, getenv("LL_SLOW_DIR")))
+                sleep(atoi(getenv("LL_SLOW_SECS") ? getenv("LL_SLOW_SECS") : "5"));
+            else
+                slowed = 0;
+        } else {
+            slowed = 0;
+        }
+    }
+    return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
 }

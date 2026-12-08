@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5d (doc/RUST-PLAN.md): the daemon mode of the changelog readers
+# (no --once): they poll the MDTs (force_polling, every polling_interval),
+# read the records as they come, and on SIGTERM stop, flush, and
+# acknowledge what was committed (cl_reader_done). On the real clock: the
+# log lines `keep` selects, the database's contents (without timestamps)
+# and the clears are compared. The pauses leave the readers time to push
+# the records (a reader keeps a record queued up to queue_max_age, 5 s)
+# and the pipeline time to apply them before the next action.
+
+[[case]]
+name = "daemon: changelog records read as they come, then SIGTERM"
+tree = "cldaemon1"
+prepare = """
+mkdir -p d1/d2 old && echo one > d1/f1 && echo two > d1/d2/f2 && echo three > old/f3
+"""
+replace = [["EntryProcessor {", """ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+# records at start-up, then more while the readers run
+[[case.step]]
+run = """
+mkdir d1/new && echo eight > d1/new/f4 && ln -s ../f1 d1/new/sl && ln d1/f1 d1/f1link && chmod 600 d1/d2/f2
+"""
+changelog = """
+MDT0000 1 MKDIR 0x0 t={+d1/new} p={d1} new
+MDT0000 2 CREAT 0x0 t={+d1/new/f4} p={+d1/new} f4
+MDT0000 3 CLOSE 0x0 t={+d1/new/f4}
+"""
+args = ["--readlog"]
+then = [{ when = "Daemon started", pause = 2.5, changelog = """
+MDT0000 4 SLINK 0x0 t={+d1/new/sl} p={+d1/new} sl
+MDT0000 5 HLINK 0x0 t={d1/f1} p={d1} f1link
+MDT0000 6 SATTR 0x0 t={d1/d2/f2}
+""" }, { after = 7.0, signal = "TERM" }]
+keep = ["^Main \\| Daemon started", "^SigHdlr", "^ChangeLog \\| (Stop request|Changelog reader thread terminating)",
+        "^EntryProc \\| Pipeline successfully flushed"]
+queries = ["SELECT name FROM NAMES ORDER BY name", "SELECT type, size, mode, nlink FROM ENTRIES ORDER BY type, size, mode"]
+
+# a reload while the readers run: the changelog parameters that can change
+# are updated; after records that show the LU-543 and LU-1331 fixes (a
+# rename in one record), C also reported those two options as changed in
+# the file, which they were not
+[[case]]
+name = "daemon: SIGHUP while reading changelogs"
+tree = "cldaemon2"
+prepare = """
+mkdir -p d1 old && echo one > d1/f1 && echo seven > d1/moved
+"""
+replace = [["EntryProcessor {", """ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+mv d1/moved old/moved2
+"""
+changelog = """
+MDT0000 1 RENME 0x0 t=[0x0:0x0:0x0] p={old} moved2 s={d1/moved} sp={d1} moved
+"""
+args = ["--readlog"]
+then = [{ when = "Daemon started", pause = 2.5, signal = "HUP", reload = [['reader_id = "cl1"; }', '''reader_id = "cl1"; }
+    queue_max_size = 500;
+    polling_interval = 2s;''']] },
+        { when = "queue_max_size updated", pause = 0.5, signal = "TERM" }]
+keep = ["^ChgLogCfg", "^SigHdlr", "^ChangeLog \\| (LU-|Stop request)"]
+queries = ["SELECT name, parent_id IS NOT NULL FROM NAMES ORDER BY name"]
+fixed = """cl_reader_reload_cfg compared the file's mds_has_lu543 and \
+mds_has_lu1331 with the running values, which the readers set when the \
+records show the fixes: every reload after the first such record reported \
+both as changed in the file. The Rust reload compares the file with its \
+previous values"""
+[case.step.fix_ref]
+log = [['^ChgLogCfg \| ChangeLog::mds_has_lu(543|1331) changed in config file, but cannot be modified dynamically$', '']]
+
+# the scan and the readers together, as a daemon
+[[case]]
+name = "daemon: scan and changelogs together"
+tree = "cldaemon3"
+prepare = """
+mkdir -p d1 && echo one > d1/f1 && echo two > d1/f2
+"""
+replace = [["EntryProcessor {", """ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+run = """
+echo three > d1/f3
+"""
+changelog = """
+MDT0000 1 CREAT 0x0 t={+d1/f3} p={d1} f3
+MDT0000 2 CLOSE 0x0 t={+d1/f3}
+"""
+args = ["--scan", "--readlog"]
+signal = "TERM"
+when = "Full scan of .* completed"
+pause = 2.0
+keep = ["^Main \\| Daemon started", "^FS_Scan \\| (Starting scan|Full scan)", "^SigHdlr",
+        "^ChangeLog \\| Stop request"]
+vars = ["LastScanStatus"]
+queries = ["SELECT name FROM NAMES ORDER BY name"]
+
+# both, one-shot: the scan, then the records (compared whole)
+[[case]]
+name = "one-shot: a scan, then the changelogs"
+tree = "cldaemon4"
+prepare = """
+mkdir -p d1 && echo one > d1/f1 && echo two > d1/gone
+"""
+replace = [["EntryProcessor {", """ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+run = """
+echo three > d1/f3 && rm d1/gone
+"""
+changelog = """
+MDT0000 1 CREAT 0x0 t={+d1/f3} p={d1} f3
+MDT0000 2 CLOSE 0x0 t={+d1/f3}
+MDT0000 3 UNLNK 0x1 t={d1/gone} p={d1} gone
+"""
+args = ["--scan", "--readlog", "--once"]

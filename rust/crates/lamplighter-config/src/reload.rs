@@ -6,7 +6,8 @@
 // reload_update_params (src/common/update_params.c), lmgr_cfg_reload
 // (src/list_mgr/listmgr_config.c), entry_proc_cfg_reload
 // (src/entry_processor/entry_proc_tools.c), fs_scan_cfg_reload and
-// update_ignore (src/fs_scan/fs_scan_main.c), reload_policies
+// update_ignore (src/fs_scan/fs_scan_main.c), cl_reader_reload_cfg
+// (src/chglog_reader/chglog_reader_config.c), reload_policies
 // (src/policies/policy_loader.c), smi_cfg_set (src/policies/status_manager.c)
 // and modeguard_cfg_set (src/modules/modeguard.c)
 // (Copyright (C) CEA/DAM, CeCILL-C).
@@ -26,6 +27,7 @@
 
 use crate::access::Config;
 use crate::cat;
+use crate::chglogcfg::ChglogConfig;
 use crate::boolexpr::{criteria2str, op2str, type2str, Crit, Node, Triplet, Value};
 use crate::cvt::{format_duration_float, format_file_size};
 use crate::helpers::CfgError;
@@ -59,6 +61,11 @@ pub struct Current {
     pub forced_level: bool,
     /// log_config.force_log_file (a command-line log file)
     pub forced_log_file: bool,
+    /// cl_reader_config: the changelog readers' configuration, shared
+    /// with them (they set the LU-543 and LU-1331 options when the
+    /// records show them), and the file's values as last read
+    pub chglog: Option<Arc<std::sync::Mutex<ChglogConfig>>>,
+    pub chglog_file: Option<ChglogConfig>,
 }
 
 fn bool2str(b: bool) -> &'static str {
@@ -114,6 +121,7 @@ pub fn reload(path: &[u8], wanted: &[&str], cur: &mut Current, log: &LogState) -
                 policies::read_policies(&cfg, &mut reg, &env).map(|p| policies_reload(&p, cur, log))
             }
             "smi" => crate::smcfg::read_all(&cfg, &mut reg, log).map(|c| smi_reload(c, cur)),
+            "chglog" => crate::chglogcfg::read_chglog(&cfg, log).map(|c| chglog_reload(c, cur, log)),
             _ => unreachable!(),
         };
         if let Err(e) = r {
@@ -337,6 +345,61 @@ fn entryproc_reload(c: &EntryProcConfig, cur: &mut Current, log: &LogState) {
         logs::display(log, LVL_EVENT, TAG, b"No fileclass defined in configuration, disabling fileclass matching.");
         e.match_classes = false;
     }
+}
+
+/// cl_reader_reload_cfg: the scalars change (the readers read them each
+/// time), the MDT definitions cannot.
+///
+/// C compared the file's `mds_has_lu543` and `mds_has_lu1331` with the
+/// running values, which its readers set to true on the first records
+/// that show the fixes: from then on, every reload reported both as
+/// "changed in config file" though the file had not changed. They are
+/// compared with the file's previous values here.
+fn chglog_reload(c: ChglogConfig, cur: &mut Current, log: &LogState) {
+    const TAG: &str = "ChgLogCfg";
+    const BLK: &str = "ChangeLog";
+    let Some(shared) = cur.chglog.clone() else { return };
+    let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let upd = |name: &str, old: String, new: String| {
+        logs::display(log, LVL_EVENT, TAG, format!("{BLK}::{name} updated: {old}->{new}").as_bytes());
+    };
+    if c.force_polling != r.force_polling {
+        upd("force_polling", bool2str(r.force_polling).into(), bool2str(c.force_polling).into());
+        r.force_polling = c.force_polling;
+    }
+    macro_rules! scalar {
+        ($($f:ident),*) => {$(
+            if c.$f != r.$f {
+                upd(stringify!($f), r.$f.to_string(), c.$f.to_string());
+                r.$f = c.$f;
+            }
+        )*};
+    }
+    // (C's order)
+    scalar!(polling_interval, batch_ack_count, queue_max_size, queue_max_age, queue_check_interval,
+            commit_update_max_delta, commit_update_max_delay);
+    let file = cur.chglog_file.get_or_insert_with(|| c.clone());
+    let no_updt = |name: &str| logs::display(log, LVL_MAJOR, TAG,
+        format!("{name} changed in config file, but cannot be modified dynamically").as_bytes());
+    if c.mds_has_lu543 != file.mds_has_lu543 {
+        no_updt(&format!("{BLK}::mds_has_lu543"));
+    }
+    if c.mds_has_lu1331 != file.mds_has_lu1331 {
+        no_updt(&format!("{BLK}::mds_has_lu1331"));
+    }
+    if c.mdt_def.len() != r.mdt_def.len() {
+        no_updt(&format!("{BLK}::MDT count"));
+    } else {
+        for (n, o) in c.mdt_def.iter().zip(r.mdt_def.iter()) {
+            if n.mdt_name != o.mdt_name {
+                no_updt(&format!("{BLK}::MDT::mdt_name"));
+            }
+            if n.reader_id != o.reader_id {
+                no_updt(&format!("{BLK}::MDT::reader_id"));
+            }
+        }
+    }
+    *file = c;
 }
 
 /// compare_cmd: whether two commands differ
@@ -581,6 +644,10 @@ pub struct Live {
     detect_fake_mtime: AtomicBool,
     min_scan_interval: AtomicI64,
     max_scan_interval: AtomicI64,
+    scan_retry_delay: AtomicI64,
+    scan_op_timeout: AtomicI64,
+    exit_on_timeout: AtomicBool,
+    spooler_check_interval: AtomicI64,
     stats_interval: AtomicI64,
     /// fs_scan_config.ignore_list: values a reload updated in place
     ignore: RwLock<Arc<Vec<scancfg::IgnoreItem>>>,
@@ -609,6 +676,10 @@ impl Live {
             detect_fake_mtime: AtomicBool::new(false),
             min_scan_interval: AtomicI64::new(0),
             max_scan_interval: AtomicI64::new(0),
+            scan_retry_delay: AtomicI64::new(0),
+            scan_op_timeout: AtomicI64::new(0),
+            exit_on_timeout: AtomicBool::new(false),
+            spooler_check_interval: AtomicI64::new(0),
             stats_interval: AtomicI64::new(0),
             ignore: RwLock::new(Arc::new(Vec::new())),
             smi: RwLock::new(Arc::new(Vec::new())),
@@ -632,6 +703,10 @@ impl Live {
         if let Some(f) = &cur.fsscan {
             self.min_scan_interval.store(f.min_scan_interval, Relaxed);
             self.max_scan_interval.store(f.max_scan_interval, Relaxed);
+            self.scan_retry_delay.store(f.scan_retry_delay, Relaxed);
+            self.scan_op_timeout.store(f.scan_op_timeout, Relaxed);
+            self.exit_on_timeout.store(f.exit_on_timeout, Relaxed);
+            self.spooler_check_interval.store(f.spooler_check_interval, Relaxed);
             *self.ignore.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(f.ignore.clone());
         }
         self.stats_interval.store(cur.log.stats_interval, Relaxed);
@@ -672,5 +747,9 @@ pub mod setting {
     getter!(detect_fake_mtime, bool);
     getter!(min_scan_interval, i64);
     getter!(max_scan_interval, i64);
+    getter!(scan_retry_delay, i64);
+    getter!(scan_op_timeout, i64);
+    getter!(exit_on_timeout, bool);
+    getter!(spooler_check_interval, i64);
     getter!(stats_interval, i64);
 }
