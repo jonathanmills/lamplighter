@@ -47,9 +47,7 @@ pub fn smi_init_all(log: &LogState, reg: &lamplighter_config::smi::Registry, cfg
 
 /// set_sm_info: the status manager's info attribute `i`, as its column's
 /// text
-// (lhsm's, then backup's: unused in a build without them)
-#[cfg_attr(not(any(feature = "lhsm", all(feature = "lustre", feature = "fid"))), allow(dead_code))]
-fn set_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: Vec<u8>) {
+pub(crate) fn set_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: Vec<u8>) {
     let k = (smi.sm_info_offset + i) as usize;
     if attrs.sm_info.len() <= k {
         attrs.sm_info.resize(k + 1, None);
@@ -59,14 +57,11 @@ fn set_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: Vec<u8>) {
 }
 
 /// set_uint_info
-// (lhsm's, then backup's: unused in a build without them)
-#[cfg_attr(not(any(feature = "lhsm", all(feature = "lustre", feature = "fid"))), allow(dead_code))]
-fn set_uint_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: u32) {
+pub(crate) fn set_uint_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: u32) {
     set_info(smi, attrs, i, v.to_string().into_bytes());
 }
 
 /// set_bool_info
-// (lhsm's, then backup's: unused in a build without them)
 #[cfg_attr(not(any(feature = "lhsm", all(feature = "lustre", feature = "fid"))), allow(dead_code))]
 fn set_bool_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: bool) {
     set_info(smi, attrs, i, if v { b"1".to_vec() } else { b"0".to_vec() });
@@ -84,7 +79,7 @@ fn status_of<'x>(smi: &SmInstance, attrs: &'x AttrSet) -> Option<&'x [u8]> {
 }
 
 /// set_status_attr
-fn set_status_attr(smi: &SmInstance, attrs: &mut AttrSet, st: &str) -> i32 {
+pub(crate) fn set_status_attr(smi: &SmInstance, attrs: &mut AttrSet, st: &str) -> i32 {
     let k = smi.smi_index as usize;
     if attrs.status.len() <= k {
         attrs.status.resize(k + 1, None);

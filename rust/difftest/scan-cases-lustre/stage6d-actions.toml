@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6d (doc/RUST-POLICY-RUNS.md), Lustre builds: actions that change
+# no data, on entries known by FID (the stripes from c/fakelustre.c's
+# $LL_FAKE_STRIPES): common.log, commands given the FID and the OST pool,
+# a run on an OST, the alerter's alerts with the entries' stripes.
+# Compared as in scan-cases/stage6d-actions.toml.
+
+
+[[case]]
+name = "Lustre actions: common.log and a command, on all, then on an OST"
+tree = "lact1"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled {\n        target_fileclass = pooled;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {fid} {ost_pool} {fsname}\");\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=ost:1", "--force-all"]
+
+[[case]]
+name = "Lustre actions: a pool's usage level"
+tree = "lact2"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled {\n        target_fileclass = pooled;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {fid} {ost_pool} {fsname}\");\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+fixed = "for the blocks on the target devices, C's warning that a target was not reached printed the blocks done and the target's blocks (0) instead of the target devices' blocks (stage 6c)"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=pool:fast", "--target-usage=50"]
+[case.step.fix_ref]
+log = [["^(.*)104 blocks in target device/0 targeted$", "\\g<1>104 blocks in target device/6400 targeted"]]
+
+[[case]]
+name = "Lustre actions: alerter: alerts with the stripes"
+tree = "lact3"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled {\n        target_fileclass = pooled;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {fid} {ost_pool} {fsname}\");\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    alert_show_attrs = yes;"], ["alert_rules {", "FileClass striped2 { definition { type == file and ost_index == 1 } }\nalert_rules {\n    rule striped {\n        target_fileclass = striped2;\n        action_params { title = \"on OST 1\"; }\n        condition = true;\n    }"]]
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+
+[[case]]
+name = "Lustre actions: alerter: batched, with the stripes"
+tree = "lact4"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled {\n        target_fileclass = pooled;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {fid} {ost_pool} {fsname}\");\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    alert_show_attrs = yes;\n    batch_alert_max = 0;"], ["alert_rules {", "FileClass striped2 { definition { type == file and ost_index == 1 } }\nalert_rules {\n    rule striped {\n        target_fileclass = striped2;\n        action_params { title = \"on OST 1\"; }\n        condition = true;\n    }"]]
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]

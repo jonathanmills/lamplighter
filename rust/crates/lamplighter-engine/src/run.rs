@@ -95,7 +95,7 @@ pub const SCHED_KILL_RUN: i32 = 4;
 
 /// post_action_e
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PostAction {
+pub(crate) enum PostAction {
     None,
     Update,
 }
@@ -307,6 +307,12 @@ impl ParamTable {
 
     /// rbh_params_serialize(RBH_PARAM_CSV): "k=v, k2=v2", commas escaped
     pub fn serialize(&self) -> Vec<u8> {
+        self.serialize_ext(false)
+    }
+
+    /// rbh_params_serialize(RBH_PARAM_CSV [| RBH_PARAM_COMPACT]): with
+    /// `compact`, "k=v,k2=v2"
+    pub fn serialize_ext(&self, compact: bool) -> Vec<u8> {
         let esc = |s: &[u8]| -> Vec<u8> {
             let mut o = Vec::new();
             for &c in s {
@@ -320,7 +326,7 @@ impl ParamTable {
         let mut out = Vec::new();
         for (k, v) in self.entries() {
             if !out.is_empty() {
-                out.extend_from_slice(b", ");
+                out.extend_from_slice(if compact { b",".as_slice() } else { b", " });
             }
             out.extend_from_slice(&cat!(esc(&k), b"=", esc(&v)));
         }
@@ -530,13 +536,13 @@ impl RunState {
 
 /// entry_context_t
 pub struct Ectx {
-    item: QItem,
-    rule: Option<usize>,
-    fileset: Option<usize>,
-    fresh: AttrSet,
+    pub(crate) item: QItem,
+    pub(crate) rule: Option<usize>,
+    pub(crate) fileset: Option<usize>,
+    pub(crate) fresh: AttrSet,
     prev: AttrSet,
-    params: ParamTable,
-    after_action: PostAction,
+    pub(crate) params: ParamTable,
+    pub(crate) after_action: PostAction,
     time_save: i64,
     curr_sched: usize,
 }
@@ -988,6 +994,7 @@ impl PolicyInfo {
         mk = mk.or(&self.descr.scope_mask);
         mk = mk.or(&self.attrs_for_status(mk.status, false));
         mk = mk.or(&self.descr.run_attr_mask);
+        mk = mk.or(&self.action_sm_mask());
         mk = mk.or(&env.pols.global_fileset_mask);
         if self.descr.manage_deleted {
             if let Some(smi) = self.descr.status_mgr {
@@ -996,6 +1003,56 @@ impl PolicyInfo {
         }
         if mk.std & m(ATTR_INDEX_DEPTH) != 0 {
             mk.std |= m(ATTR_INDEX_FULLPATH);
+        }
+        mk
+    }
+
+    /// The status managers' attributes that the actions' commands and
+    /// parameters name: "{checksum.output}", or "{output}" for the
+    /// policy's own status manager. (C's params_mask knows only the
+    /// standard placeholders: these values were never read from the
+    /// database and were always empty, so lamplighter-cksum.sh without
+    /// xattrs never saw the previous checksum and never found a change.
+    /// Fixed.)
+    fn action_sm_mask(&self) -> AttrMask {
+        let mut mk = AttrMask::NULL;
+        let reg = self.env.schema.reg;
+        let own = self.descr.status_mgr.map(|si| reg.smi(si));
+        let mut texts: Vec<Vec<u8>> = Vec::new();
+        let add_action = |a: &Action, texts: &mut Vec<Vec<u8>>| {
+            if let Action::Command(c) = a {
+                texts.extend(c.iter().cloned());
+            }
+        };
+        {
+            let c = lock(&self.config);
+            add_action(&c.action, &mut texts);
+            texts.extend(c.action_params.iter().map(|(_, v)| v.clone()));
+        }
+        for r in &self.descr.rules {
+            add_action(&r.action, &mut texts);
+            texts.extend(r.params.iter().map(|(_, v)| v.clone()));
+        }
+        let pol = self.descr.name.to_ascii_lowercase();
+        for fs in &self.env.pols.filesets {
+            if let Some(fp) = fs.params.get(&pol) {
+                texts.extend(fp.iter().map(|(_, v)| v.clone()));
+            }
+        }
+        for t in &texts {
+            let mut rest = t.as_slice();
+            while let Some(o) = rest.iter().position(|&c| c == b'{') {
+                rest = &rest[o + 1..];
+                let Some(e) = rest.iter().position(|&c| c == b'}') else { break };
+                let name = &rest[..e];
+                for (k, info) in reg.attrs.iter().enumerate() {
+                    let unprefixed = own.is_some_and(|o| info.smi == o.smi_index) && info.def.user_name.as_bytes() == name;
+                    if info.user_attr_name == name || unprefixed {
+                        mk.set_index(ATTR_INDEX_FLG_SMINFO | k as u32);
+                    }
+                }
+                rest = &rest[e + 1..];
+            }
         }
         mk
     }
@@ -1265,7 +1322,7 @@ impl PolicyInfo {
     }
 
     #[allow(clippy::type_complexity)]
-    fn subst_ctx<'a>(&'a self, id: Option<&'a EntryId>, attrs: Option<&'a AttrSet>,
+    pub(crate) fn subst_ctx<'a>(&'a self, id: Option<&'a EntryId>, attrs: Option<&'a AttrSet>,
                      addl: &'a [(&'a [u8], Option<&'a [u8]>)], fsname: &'a [u8],
                      user: Option<&'a dyn Fn(&[u8]) -> Option<Vec<u8>>>) -> lamplighter_tools::exec::SubstCtx<'a> {
         lamplighter_tools::exec::SubstCtx { log: &self.env.log, reg: self.env.schema.reg, id, attrs, addl, fsname,
@@ -1338,6 +1395,8 @@ impl PolicyInfo {
             self.display(LVL_CRIT, b"Aborting policy run because pre_run_commmand failed");
             return (libc::ECANCELED, summary(self));
         }
+        // in case the policy raises alerts
+        lamplighter_config::logs::start_alert_batching(&self.env.g.fs_path);
         let (mut last_sort_time, mut nb_returned, mut total_returned) = (0i64, 0u32, 0u32);
         let mut rc;
         loop {
@@ -1358,6 +1417,7 @@ impl PolicyInfo {
             }
         }
         drop(it);
+        lamplighter_config::logs::end_alert_batching(&self.env.log);
         let s = summary(self);
         self.prepost_command(post_cmd.as_ref(), "post");
         (rc, s)
@@ -1852,8 +1912,7 @@ impl PolicyInfo {
             Some(a) if *a != Action::Unset => a.clone(),
             _ => lock(&self.config).action.clone(),
         };
-        // (refused before the run starts: actions are translated from 6d on)
-        unreachable!("a policy action ({action:?}) in a run that is not a dry run")
+        self.run_action(e, &action)
     }
 
     /// log_action_success

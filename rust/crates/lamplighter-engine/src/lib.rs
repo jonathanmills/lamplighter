@@ -14,6 +14,7 @@
 //! POSIX builds only so far (entry ids are inodes): with `fid`, the
 //! modules are left out, as GET_FID needs a Lustre filesystem.
 
+pub mod actions;
 #[cfg(feature = "changelogs")]
 pub mod chglog;
 #[cfg(feature = "changelogs")]

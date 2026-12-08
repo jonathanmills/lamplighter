@@ -101,7 +101,9 @@ fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
         match index {
             ATTR_INDEX_NAME => Lookup::Value(attrs.name.clone()),
             ATTR_INDEX_FULLPATH => Lookup::Value(attrs.fullpath.clone()),
-            // ost_pool: POSIX builds have no stripe information
+            // ost_pool (Lustre builds; POSIX builds have no stripe
+            // information)
+            ATTR_INDEX_STRIPE_INFO => Lookup::Value(lamplighter_config::cstr(&attrs.stripe_info.pool_name).to_vec()),
             _ => Lookup::Missing,
         }
     };

@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, and 6c, the dry-run selection, done (2026-12-08) |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08) |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -786,6 +786,19 @@ of 2026-12-07); each has a case that checks the correct result.
   pool run), C's message gave the blocks done and the target's plain
   block count (0) instead: "104 blocks in target device/0 targeted". It
   gives the target devices' blocks done and targeted (Lustre cases).
+- **A status manager's attributes never reached an action's command**
+  (stage 6d). C loads only the attributes of the standard placeholders
+  (`{path}`, `{size}`... : params_mask) for a policy run, so a command
+  naming a status manager's attribute (`{output}`, `{checksum.output}`)
+  always got an empty value. The checksum policy's own command
+  (`lamplighter-cksum.sh '{output}' '{path}'`) never received the
+  previous checksum: without xattrs (`LAMPLIGHTER_CKSUM_XATTR=""`, or a
+  filesystem without user xattrs) every check was "new cksum" and a
+  corrupted file (same size and time, other contents) passed, its new
+  checksum recorded. Rust reads those attributes for the run: an unchanged
+  file is "cksum OK", a corrupted one fails, keeping its previous checksum
+  (seen in the devenv). Cases: `act.sh` printing the values it receives,
+  and the checksum script's messages (`scan-cases/stage6d-actions.toml`).
 - **A policy sorted by `last_mdchange` never acted** (stage 6c). The
   configuration accepts `lru_sort_attr = last_mdchange`, but C's run
   cannot read that attribute when it checks an entry again ("Cannot

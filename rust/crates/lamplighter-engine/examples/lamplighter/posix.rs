@@ -520,17 +520,35 @@ pub fn main() {
         Vec::new()
     };
     let once = once || flags & policy::RUNFLG_ONCE != 0;
-    // not translated yet: policy runs that act (their actions, 6d on),
-    // the runs on deleted entries (6f), the test module's scheduler, and
-    // the checks of outstanding actions (a status manager's, 6d)
-    if run_policies && flags & (policy::RUNFLG_CHECK_ONLY | policy::RUNFLG_DRY_RUN) == 0 {
-        eprintln!("lamplighter (Rust, test-only): policy runs that act are not translated yet (stage 6d on; \
-            --dry-run is)");
-        std::process::exit(95);
-    }
+    // not translated yet: the actions that copy or delete data and the
+    // status managers that drive them (6e, 6f), the runs on deleted
+    // entries (6f), the test module's scheduler, and the checks of
+    // outstanding actions (lhsm's and backup's, 6e)
+    let acting = flags & (policy::RUNFLG_CHECK_ONLY | policy::RUNFLG_DRY_RUN) == 0;
     let runcfgs = loaded.runcfg.clone().unwrap_or_default();
     for r in &runs {
         let (descr, c) = (&pols.policy_list[r.index], &runcfgs[r.index]);
+        if acting {
+            if let Some(si) = descr.status_mgr {
+                let name = loaded.registry.instances[si as usize].sm.name;
+                if !lamplighter_engine::actions::STATUS_MANAGERS.contains(&name) {
+                    eprintln!("lamplighter (Rust, test-only): the actions of the '{name}' status manager are not \
+                        translated yet (stage 6e)");
+                    std::process::exit(95);
+                }
+            }
+            let mut actions = vec![&c.action];
+            actions.extend(descr.rules.iter().map(|r| &r.action));
+            for a in actions {
+                if let lamplighter_config::policies::Action::Function(f) = a {
+                    if !lamplighter_engine::actions::ACTIONS.iter().any(|x| x.as_bytes() == f.as_slice()) {
+                        eprintln!("lamplighter (Rust, test-only): the action '{}' is not translated yet (stage 6e \
+                            or 6f)", String::from_utf8_lossy(f));
+                        std::process::exit(95);
+                    }
+                }
+            }
+        }
         if flags & policy::RUNFLG_CHECK_ONLY == 0 && descr.manage_deleted {
             eprintln!("lamplighter (Rust, test-only): the runs of policies on deleted entries are not translated yet \
                 (stage 6f)");
@@ -553,7 +571,7 @@ pub fn main() {
         if descr.status_current.is_some() && (c.check_action_status_on_startup
             || (!once && c.check_action_status_delay != 0)) {
             eprintln!("lamplighter (Rust, test-only): the checks of outstanding actions (check_actions_on_startup, \
-                check_actions_interval) are not translated yet (stage 6d)");
+                check_actions_interval) are not translated yet (stage 6e)");
             std::process::exit(95);
         }
     }

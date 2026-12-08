@@ -237,7 +237,7 @@ fn log_reload(c: &LogConfig, cur: &mut Current, log: &LogState) {
     if c.batch_alert_max != l.batch_alert_max {
         logs::display(log, LVL_MAJOR, TAG, format!("Log::batch_alert_max modified: '{}'->'{}'",
             l.batch_alert_max as u32, c.batch_alert_max as u32).as_bytes());
-        // (no alerts are batched in a scan)
+        logs::set_batch_alert_max(log, c.batch_alert_max);
         l.batch_alert_max = c.batch_alert_max;
     }
     if c.log_process != l.log_process {

@@ -1,6 +1,6 @@
 # The last stage: policy runs in Rust (design, for review)
 
-Status: **6a, 6b and 6c done (2026-12-08)**; design agreed (2026-12-08): questions 1, 2, 3 and 6 decided
+Status: **6a to 6d done (2026-12-08)**; design agreed (2026-12-08): questions 1, 2, 3 and 6 decided
 by the maintainer (below); 4 and 5 are needed only at the end of the
 stage. Nothing that deletes data is written before its tests are
 reviewed. Branch: `rust/6-policies`. The rules of `doc/RUST-PLAN.md`
@@ -161,6 +161,43 @@ next starts. The first three cannot change a file.
    (harmless commands that write a log), `checker` checksums (read
    files, write status), `modeguard` (chmod: metadata only, reversible),
    `alerter` (see question 2).
+   **Done (2026-12-08):** `lamplighter-engine/src/actions.rs` (policy
+   actions after the dry-run point: the status manager's executor
+   (`checker`, `alerter`) or the action and the status manager's callback
+   (`basic`); `common.log`; commands, with their placeholders and the
+   rule's and fileclass's names, their error lines in the log;
+   `action = none`; action_helper and run_command for the executors, a
+   command's first output line kept by the checker; `alerter.alert` with
+   the entry's attributes; `modeguard.enforce_mode`), alert batching in
+   the logs (`batch_alert_max`, `alert_show_attrs`: the summary in the
+   alert file, never mailed), and the run's end (an entry updated in the
+   database after its action, or not, as the action says). Before a run
+   starts, the daemon refuses (exit 95) the actions not translated yet
+   (copies, deletions, Lustre HSM, backup: 6e, 6f) and their status
+   managers. Compared with C (v1.2.0): 29 POSIX cases, 63 steps
+   (`scan-cases/stage6d-actions.toml`: common.log on triggers and
+   targets; commands as default and rule actions, failing, not found,
+   with the error limit; `action = none`; max-count; entries changed
+   after the scan; two policies; `basic`; `checker` with Lamplighter's
+   checksum script and with `act.sh`, a test command that prints its
+   arguments; the alerter one alert at a time, batched, in batches of 2,
+   with attributes, with a bad or `clear` parameter, with a command;
+   `modeguard`) and 4 Lustre cases, 9 steps
+   (`scan-cases-lustre/stage6d-actions.toml`: FIDs in common.log and in
+   commands, `{ost_pool}`, a run on an OST and on a pool's usage level,
+   alerts listing the stripes). Harness: scantest.py's `reset_tree` (the
+   two sides act on one tree, the candidate after the reference: the
+   modes, times and new entries the reference's actions left are put back
+   first) and `SCANTEST_SHOW` for a whole reference log; C's modules are
+   loaded with RTLD_DEEPBIND, so their own calls reach neither the
+   shim's clock (their times are normalized on the real clock too) nor
+   the tripwire: on the C side the tripwire watches the daemon, not its
+   modules (the Rust side, one program, is watched whole). For 6f, a
+   deletion cannot be put back with the same inode (the entry id): those
+   cases need trees of their own per side. One C bug fixed (doc/RUST-PLAN.md).
+   **Kept as C does it:** `modeguard.enforce_mode` leaves the database as
+   it was after its chmod (the module's PA_NONE): the entry's next scan or
+   changelog record updates its mode and status.
 5. **6e, actions that copy.** `common.copy`, `sendfile`, `gzip`,
    `backup` archive (to a backend directory), `lhsm` archive (the fake
    MDT records the HSM requests instead of a coordinator).

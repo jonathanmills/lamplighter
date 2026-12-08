@@ -38,10 +38,11 @@ release.
    daemon still runs. Stage 6, the policy runs (design and decisions:
    `doc/RUST-POLICY-RUNS.md`), is under way on `rust/6-policies`: 6a,
    the run configuration, 6b, the triggers (`--check-thresholds`), and
-   6c, the dry-run selection, are done (2026-12-08; 6b fixed a C bug that
-   ran a policy's actions under `--check-thresholds --target`, 6c one
-   that stopped OST runs early); next is 6d, the actions that change no
-   data. Deleting actions (6f) wait for the maintainer's review of 6c to
+   6c, the dry-run selection, and 6d, the actions that change no data,
+   are done (2026-12-08; 6b fixed a C bug that ran a policy's actions
+   under `--check-thresholds --target`, 6c one that stopped OST runs
+   early, 6d one that kept checksums from detecting corruption without
+   xattrs); next is 6e, the actions that copy. Deleting actions (6f) wait for the maintainer's review of 6c to
    6e. A 1.3.4 release comes when more of stage 6 is done.
 2. **The maintainer's real-node test of the Policy Editor**
    (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for

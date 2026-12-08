@@ -19,6 +19,10 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # optional: changes to difftest.conf for the case
     [[case.step]]
     run = "rm a/f"         # optional: shell, in the tree, before the scan
+    reset_tree = true      # optional: the tree as it was before the
+                           # reference's step, for the candidate's (modes,
+                           # times, entries created: actions that change the
+                           # tree, stage 6d on)
     args = ["--scan", "--once"]    # the engine's arguments (-f added)
     signal = "TERM"        # optional: send this signal `after` seconds,
     after = 1.5            # on the real clock; then only the exit code,
@@ -163,6 +167,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -211,7 +216,13 @@ RUN_TIME = re.compile(r"(time=|aborted after )[^;]*;")
 RUN_RATE = re.compile(r"\([^()]*/sec\)")
 NUMBER = re.compile(r"\b\d{10}\b")
 CHILD = re.compile(r"Child \d+ terminated")
-# the seconds the case's steps on the running clock started at
+# an alert summary's head (stage 6d): its date and the program's pid
+ALERT_DATE = re.compile(r"Date: \d{4}/\d\d/\d\d \d\d:\d\d:\d\d")
+ALERT_PID = re.compile(r"\(pid \d+\)")
+# the seconds the case's steps on the running clock started at, on the
+# faked clock and on the real one: C loads its modules with RTLD_DEEPBIND,
+# so their own calls to time() (the checker's and alerter's times) bypass
+# the shim and read the real clock (stage 6d)
 RUN_STARTS: list[int] = []
 
 
@@ -229,6 +240,7 @@ def run_clock_norm(lines: list[str], keep_order: bool = False) -> list[str]:
         if RUN_TIMING.match(line):
             continue
         line = RUN_RATE.sub("(<rate>/sec)", RUN_TIME.sub(r"\1<t>;", line))
+        line = ALERT_PID.sub("(pid <pid>)", ALERT_DATE.sub("Date: <date>", line))
         out.append(run_times(CHILD.sub("Child <pid> terminated", line)))
     return out if keep_order else sorted(out)
 
@@ -421,6 +433,37 @@ def case_subst(case: dict, text: str) -> str:
     for pat, repl in case.get("log_replace", []):
         text = re.sub(pat, repl, text, flags=re.M)
     return text
+
+
+def tree_state(tree: Path) -> dict[str, tuple[int, int, int]]:
+    """path below the tree -> (mode, atime, mtime) in ns, for reset_tree"""
+    out = {}
+    for root, dirs, files in os.walk(tree):
+        for n in dirs + files:
+            path = os.path.join(root, n)
+            st = os.lstat(path)
+            out[os.path.relpath(path, tree)] = (st.st_mode, st.st_atime_ns, st.st_mtime_ns)
+    return out
+
+
+def reset_tree(tree: Path, state: dict[str, tuple[int, int, int]]) -> None:
+    """the tree as `state` recorded it, for the candidate: what the
+    reference's actions created is removed, the modes and times they changed
+    are put back (the entries keep their inodes, the entry ids of a POSIX
+    database). Deleted entries cannot be brought back this way."""
+    import stat
+    now = tree_state(tree)
+    for rel in sorted(set(now) - set(state), key=len, reverse=True):
+        path = tree / rel
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    for rel, (mode, atime, mtime) in sorted(state.items(), key=lambda x: len(x[0]), reverse=True):
+        path = tree / rel
+        if not stat.S_ISLNK(mode):
+            os.chmod(path, stat.S_IMODE(mode))
+        os.utime(path, ns=(atime, mtime), follow_symlinks=False)
 
 
 def freeze_atimes(tree: Path) -> None:
@@ -648,16 +691,19 @@ def main() -> int:
                     raise SystemExit(f"{name}: `fix_args` needs `fixed` (the C bug it corrects)")
                 running = bool(step.get("run_clock"))
                 if running:
-                    RUN_STARTS.append(now)
+                    RUN_STARTS.extend([now, int(time.time())])
                 if running and sig is not None:
                     raise SystemExit(f"{name}: `run_clock` is for steps without signals (those run on the real clock)")
                 trip = tree if running and step.get("tripwire", True) else None
+                state = tree_state(tree) if step.get("reset_tree") else None
                 r = run(ref_cmd, cf["ref"], step.get("fix_args", step["args"]), a.ref, now, "ref", sig, running, trip)
                 if a.lustre and any("changelog_text" in x for x in sends):
                     # (the candidate starts from the step's records alone)
                     (ENV / "changelog").write_text(base)
                 rfiles = {n: (logs_dir("ref") / n).read_text(errors="replace") if (logs_dir("ref") / n).exists()
                           else None for n in step.get("logfiles", [])}
+                if state is not None:
+                    reset_tree(tree, state)
                 c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, "cand", sig, running, trip)
                 cfiles = {n: (logs_dir("cand") / n).read_text(errors="replace") if (logs_dir("cand") / n).exists()
                           else None for n in step.get("logfiles", [])}
@@ -689,9 +735,10 @@ def main() -> int:
                               [l for q in step.get("queries", []) for l in [f"> {q}"] + query("cand", q)]),
                              ("log files", files_text(rfiles, sel), files_text(cfiles, sel)),
                              ("clears", clears("ref"), clears("cand"))]
-                if os.environ.get("SCANTEST_SHOW") and sig is not None:
-                    # the reference's selected lines (to check what a case provokes)
-                    for line in parts[1][1] + parts[3][1]:
+                if os.environ.get("SCANTEST_SHOW"):
+                    # the reference's selected lines, or its whole log (to
+                    # check what a case provokes)
+                    for line in (parts[1][1] + parts[3][1] if sig is not None else parts[2][1]):
                         print(f"        | {line}")
                 # a C bug the Rust code fixes (`fixed`): the parts `expect`
                 # names are compared with the correct result instead of C's

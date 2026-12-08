@@ -465,7 +465,7 @@ pub fn print_attrs_brief(s: &crate::schema::Schema, a: &AttrSet, over: &AttrMask
                 }
                 _ => v.to_vec(),
             };
-            put(&mut o, &[def.user_name.as_bytes(), b"=", &shown]);
+            put(&mut o, &[s.reg.attrs[idx as usize].user_attr_name.as_slice(), b"=", &shown]);
         }
     }
     if has(ATTR_INDEX_LINK) {
