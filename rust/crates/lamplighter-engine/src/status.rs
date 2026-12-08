@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Jonathan Mills
 // Translated from Robinhood's src/modules/modeguard.c (modeguard_status),
 // src/modules/lhsm.c (the Lustre/HSM status, its changelog callback and
-// softrm filter) and src/modules/mod_internal.h (set_status_attr,
-// set_*_info) (Copyright (C) 2017 Board of Trustees, Leland Stanford Jr.
+// softrm filter), src/modules/backup.c (the same for the backup status
+// manager, without shook), src/policies/status_manager.c (smi_init_all)
+// and src/modules/mod_internal.h (set_status_attr, set_*_info) (Copyright (C) 2017 Board of Trustees, Leland Stanford Jr.
 // University, and CEA/DAM, CeCILL-C).
 
 //! The status managers' get_status functions, which the pipeline calls
@@ -24,10 +25,19 @@ pub fn has_get_status(smi: &SmInstance) -> bool {
 /// smi_init_all: the status managers' init functions (lhsm's prepares its
 /// actions' parameters, which no scan uses: only what it logs); 0, or the
 /// first error
-pub fn smi_init_all(log: &LogState, reg: &lamplighter_config::smi::Registry) -> i32 {
-    for smi in &reg.instances {
-        if smi.sm.name != "lhsm" {
-            continue;
+pub fn smi_init_all(log: &LogState, reg: &lamplighter_config::smi::Registry, cfgs: &[SmConfig]) -> i32 {
+    for (i, smi) in reg.instances.iter().enumerate() {
+        let rc = match smi.sm.name {
+            "lhsm" => 0,
+            #[cfg(all(feature = "lustre", feature = "fid"))]
+            "backup" => backup::init(log, cfgs.get(i).unwrap_or(&SmConfig::None)),
+            _ => continue,
+        };
+        let _ = (i, cfgs);
+        if rc != 0 {
+            logs::display(log, lamplighter_config::logs::LVL_CRIT, "smi_init", &lamplighter_config::cat!(
+                b"Failed to initialize status manager ", smi.instance_name, format!(": error={rc}").as_bytes()));
+            return rc;
         }
         logs::display(log, lamplighter_config::logs::LVL_VERB, "smi_init", &lamplighter_config::cat!(
             b"Status manager ", smi.instance_name, b" successfully initialized"));
@@ -38,7 +48,7 @@ pub fn smi_init_all(log: &LogState, reg: &lamplighter_config::smi::Registry) -> 
 /// set_sm_info: the status manager's info attribute `i`, as its column's
 /// text
 // (lhsm's, then backup's: unused in a build without them)
-#[cfg_attr(not(feature = "lhsm"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "lhsm", all(feature = "lustre", feature = "fid"))), allow(dead_code))]
 fn set_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: Vec<u8>) {
     let k = (smi.sm_info_offset + i) as usize;
     if attrs.sm_info.len() <= k {
@@ -50,21 +60,21 @@ fn set_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: Vec<u8>) {
 
 /// set_uint_info
 // (lhsm's, then backup's: unused in a build without them)
-#[cfg_attr(not(feature = "lhsm"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "lhsm", all(feature = "lustre", feature = "fid"))), allow(dead_code))]
 fn set_uint_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: u32) {
     set_info(smi, attrs, i, v.to_string().into_bytes());
 }
 
 /// set_bool_info
 // (lhsm's, then backup's: unused in a build without them)
-#[cfg_attr(not(feature = "lhsm"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "lhsm", all(feature = "lustre", feature = "fid"))), allow(dead_code))]
 fn set_bool_info(smi: &SmInstance, attrs: &mut AttrSet, i: u32, v: bool) {
     set_info(smi, attrs, i, if v { b"1".to_vec() } else { b"0".to_vec() });
 }
 
 /// The entry's status for this status manager, if it is known
 // (lhsm's, then backup's: unused in a build without them)
-#[cfg_attr(not(feature = "lhsm"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "lhsm", all(feature = "lustre", feature = "fid"))), allow(dead_code))]
 fn status_of<'x>(smi: &SmInstance, attrs: &'x AttrSet) -> Option<&'x [u8]> {
     let k = smi.smi_index as usize;
     if attrs.mask.status & (1 << k) == 0 {
@@ -85,11 +95,15 @@ fn set_status_attr(smi: &SmInstance, attrs: &mut AttrSet, st: &str) -> i32 {
 }
 
 /// smi->sm->get_status_func: 0, or a negative errno.
-/// (`path`: the entry's, by FID in Lustre builds)
-pub fn get_status(log: &LogState, smi: &SmInstance, cfg: &SmConfig, id: &EntryId, path: &[u8], attrs_in: &AttrSet,
-                  changed: &mut AttrSet) -> i32 {
-    let _ = path;
+/// (`path`: the entry's, by FID in Lustre builds; `fs_path`: the
+/// filesystem's root)
+#[allow(clippy::too_many_arguments)]
+pub fn get_status(log: &LogState, smi: &SmInstance, cfg: &SmConfig, id: &EntryId, path: &[u8], fs_path: &[u8],
+                  attrs_in: &AttrSet, changed: &mut AttrSet) -> i32 {
+    let _ = (path, fs_path);
     match (smi.sm.name, cfg) {
+        #[cfg(all(feature = "lustre", feature = "fid"))]
+        ("backup", SmConfig::Backup { .. }) => backup::status(log, smi, cfg, id, path, fs_path, attrs_in, changed),
         ("modeguard", SmConfig::Modeguard { set_mask, clear_mask }) =>
             modeguard_status(log, smi, *set_mask, *clear_mask, id, attrs_in, changed),
         #[cfg(feature = "lhsm")]
@@ -160,6 +174,7 @@ pub struct ClCtx<'x> {
     pub attrs: &'x AttrSet,
 }
 
+
 /// smi->sm->changelog_cb: 0 or an error; `getit` asks for the status
 #[cfg(feature = "changelogs")]
 pub fn changelog_cb(smi: &SmInstance, c: &ClCtx, refreshed: &mut AttrSet, getit: &mut bool,
@@ -176,6 +191,8 @@ pub fn changelog_cb(smi: &SmInstance, c: &ClCtx, refreshed: &mut AttrSet, getit:
         }
         #[cfg(feature = "lhsm")]
         "lhsm" => lhsm::cl_cb(smi, c, refreshed, getit, action),
+        #[cfg(all(feature = "lustre", feature = "fid"))]
+        "backup" => backup::cl_cb(smi, c, refreshed, getit, action),
         other => unimplemented!("the {other} status manager's changelog callback (stage 5c, step 4)"),
     }
 }
@@ -234,6 +251,8 @@ fn softrm_filter(log: &LogState, smi: &SmInstance, id: &EntryId, attrs: &AttrSet
     match smi.sm.name {
         #[cfg(feature = "lhsm")]
         "lhsm" => lhsm::softrm_filter(log, smi, id, attrs),
+        #[cfg(all(feature = "lustre", feature = "fid"))]
+        "backup" => backup::softrm_filter(log, smi, id, attrs),
         other => unimplemented!("the {other} status manager's softrm filter (stage 5c, step 4)"),
     }
 }
@@ -540,5 +559,414 @@ mod lhsm {
         }
         // in doubt, SOFT_RM: at worst, a useless hsm_rm
         ProcAction::SoftrmAlways
+    }
+}
+
+/// The backup status manager (backup.c, built without shook: a POSIX
+/// backend directory, in builds with Lustre and FIDs)
+#[cfg(all(feature = "lustre", feature = "fid"))]
+mod backup {
+    use super::*;
+    use lamplighter_config::attrs::{ATTR_INDEX_FULLPATH, ATTR_INDEX_LAST_MOD, ATTR_INDEX_NAME, ATTR_INDEX_TYPE};
+    use lamplighter_config::cat;
+    use lamplighter_config::logs::{LVL_EVENT, LVL_FULL, LVL_VERB};
+    use std::ffi::CString;
+
+    const TAG: &str = "Backup";
+    // file_status_t, as backup_status_list
+    const NEW: &str = "new";
+    const MODIFIED: &str = "modified";
+    const ARCHIVE_RUNNING: &str = "archiving";
+    const SYNCHRO: &str = "synchro";
+    // backup_info_e
+    const ATTR_BK_PATH: u32 = 0;
+    const UNK_PATH: &[u8] = b"__unknown_path";
+    const UNK_NAME: &[u8] = b"__unknown_name";
+    const COPY_EXT: &[u8] = b"xfer";
+    const TRASH_DIR: &[u8] = b".orphans";
+
+    struct Cfg<'c> {
+        root: &'c [u8],
+        compress: bool,
+        copy_timeout: i64,
+    }
+
+    fn cfg_of(cfg: &SmConfig) -> Cfg<'_> {
+        match cfg {
+            SmConfig::Backup { root, compress, copy_timeout, .. } =>
+                Cfg { root: lamplighter_config::cstr(root), compress: *compress, copy_timeout: *copy_timeout },
+            _ => Cfg { root: b"", compress: false, copy_timeout: 0 },
+        }
+    }
+
+    fn errno() -> i32 {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    }
+
+    fn c(p: &[u8]) -> CString {
+        CString::new(lamplighter_config::cstr(p)).unwrap_or_default()
+    }
+
+    fn lstat(p: &[u8]) -> Result<libc::stat, i32> {
+        let cp = c(p);
+        // SAFETY: a C string and our buffer
+        unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::lstat(cp.as_ptr(), &mut st) != 0 {
+                return Err(errno());
+            }
+            Ok(st)
+        }
+    }
+
+    fn readlink(p: &[u8]) -> Result<Vec<u8>, i32> {
+        let cp = c(p);
+        let mut buf = vec![0u8; 4096];
+        // SAFETY: a C string and our buffer
+        let n = unsafe { libc::readlink(cp.as_ptr(), buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if n < 0 {
+            return Err(errno());
+        }
+        // (C wrote its NUL one past a full buffer)
+        buf.truncate((n as usize).min(4095));
+        Ok(buf)
+    }
+
+    /// backup_init: the backend must be mounted (check_fs_info)
+    pub(super) fn init(log: &LogState, cfg: &SmConfig) -> i32 {
+        let SmConfig::Backup { root, mnt_type, check_mounted, .. } = cfg else { return 0 };
+        match lamplighter_listmgr::fsinfo::check_mount(log, lamplighter_config::cstr(root),
+                                                      lamplighter_config::cstr(mnt_type), *check_mounted) {
+            Ok(_) => 0,
+            Err(rc) => rc,
+        }
+    }
+
+    /// is_shell_special, is_allowed_char: clean_bad_chars
+    fn clean_bad_chars(p: &mut [u8]) {
+        const SPECIALS: &[u8] = b"`#$*?!|;&<>[]{}'\"\\";
+        for ch in p.iter_mut() {
+            let ok = ch.is_ascii() && (0x20..0x7f).contains(ch) && !ch.is_ascii_whitespace() && *ch != 0x0b
+                && !SPECIALS.contains(ch);
+            if !ok {
+                *ch = b'_';
+            }
+        }
+    }
+
+    /// relative_path: `fullpath` below `root`
+    fn relative_path(log: &LogState, fullpath: &[u8], root: &[u8]) -> Option<Vec<u8>> {
+        if fullpath == root {
+            return Some(Vec::new());
+        }
+        let mut r = root.to_vec();
+        if r.len() > 1 && r.last() != Some(&b'/') {
+            r.push(b'/');
+        }
+        if !fullpath.starts_with(&r) {
+            logs::display(log, LVL_MAJOR, "RelPath", &cat!(b"ERROR: file path '", fullpath,
+                b"' is not under filesystem root '", r, b"'"));
+            return None;
+        }
+        Some(fullpath[r.len()..].to_vec())
+    }
+
+    /// The path of `rel` in the backend
+    fn under_root(root: &[u8], rel: &[u8]) -> Vec<u8> {
+        if root == b"/" { cat!(b"/", rel) } else { cat!(root, b"/", rel) }
+    }
+
+    /// The backend path when the entry's path is not known (or not under
+    /// the root): <root>/__unknown_path/<name>
+    fn unknown_path(root: &[u8], attrs: &AttrSet) -> Vec<u8> {
+        let fname: Vec<u8> = if attrs.has(ATTR_INDEX_FULLPATH) {
+            let f = lamplighter_config::cstr(&attrs.fullpath);
+            f.strip_prefix(b"/").unwrap_or(f).to_vec()
+        } else if attrs.has(ATTR_INDEX_NAME) {
+            lamplighter_config::cstr(&attrs.name).to_vec()
+        } else {
+            UNK_NAME.to_vec()
+        };
+        if root == b"/" { cat!(b"/", UNK_PATH, b"/", fname) } else { cat!(root, b"/", UNK_PATH, b"/", fname) }
+    }
+
+    fn bk_path_of<'x>(smi: &SmInstance, attrs: &'x AttrSet) -> Option<&'x [u8]> {
+        let k = smi.sm_info_offset + ATTR_BK_PATH;
+        attrs.sm_info_of(k).map(lamplighter_config::cstr)
+    }
+
+    /// entry2backend_path(FOR_LOOKUP)
+    fn backend_path(log: &LogState, smi: &SmInstance, cfg: &Cfg, id: &EntryId, fs_path: &[u8], attrs: &AttrSet)
+        -> Vec<u8> {
+        let full = attrs.has(ATTR_INDEX_FULLPATH).then(|| lamplighter_config::cstr(&attrs.fullpath));
+        let rel = || full.filter(|f| f.first() == Some(&b'/')).and_then(|f| relative_path(log, f, fs_path));
+        if let Some(prev) = bk_path_of(smi, attrs) {
+            logs::display(log, LVL_DEBUG, TAG, &cat!(b"LOOKUP: previous backend_path: ", prev));
+            // for lookup, the previous path in the backend
+            return prev.to_vec();
+        }
+        let is_dir = attrs.has(ATTR_INDEX_TYPE) && attrs.type_.eq_ignore_ascii_case(b"dir");
+        let mut p = match rel() {
+            Some(r) => {
+                if is_dir {
+                    logs::display(log, LVL_DEBUG, TAG, &cat!(full.unwrap_or_default(),
+                        b" is a directory: backend path is the same"));
+                }
+                under_root(cfg.root, &r)
+            }
+            None => unknown_path(cfg.root, attrs),
+        };
+        clean_bad_chars(&mut p);
+        if is_dir {
+            return p;
+        }
+        // __<fid> after the name
+        let fid = id.to_str();
+        p.extend_from_slice(b"__");
+        p.extend_from_slice(fid.trim_start_matches('[').trim_end_matches(']').as_bytes());
+        // compressed files end with 'z'
+        if cfg.compress && attrs.type_.eq_ignore_ascii_case(b"file") {
+            p.push(b'z');
+        }
+        p
+    }
+
+    /// entry_is_archiving: the copy's last action time, 0 when no copy
+    /// runs, or a negative errno
+    fn entry_is_archiving(bkpath: &[u8]) -> i64 {
+        match lstat(&cat!(bkpath, b".", COPY_EXT)) {
+            Err(e) if e == libc::ENOENT || e == libc::ESTALE => 0,
+            Err(e) => -(e as i64),
+            // (C returned it as an int)
+            Ok(st) => st.st_mtime.max(st.st_ctime).max(st.st_atime) as i32 as i64,
+        }
+    }
+
+    /// check_running_copy: 1 if a copy runs, 0 if none (a timed-out one
+    /// is cleaned), or a negative errno
+    fn check_running_copy(log: &LogState, cfg: &Cfg, bkpath: &[u8]) -> i64 {
+        let rc = entry_is_archiving(bkpath);
+        if rc < 0 {
+            logs::display(log, LVL_MAJOR, TAG, &cat!(format!("Error {rc} checking if copy is running for ")
+                .as_bytes(), bkpath, b": ", crate::strerror(-rc as i32).as_bytes()));
+            return rc;
+        } else if rc > 0 {
+            let idle = crate::now() - rc;
+            if cfg.copy_timeout != 0 && idle > cfg.copy_timeout {
+                logs::display(log, LVL_EVENT, TAG, &cat!(b"Copy timed out for ", bkpath,
+                    format!(" (inactive for {}s)", idle as u32).as_bytes()));
+                // transfer_cleanup
+                let x = c(&cat!(bkpath, b".", COPY_EXT));
+                // SAFETY: a C string
+                unsafe { libc::unlink(x.as_ptr()) };
+            } else {
+                logs::display(log, LVL_DEBUG, TAG, &cat!(b"'", bkpath,
+                    format!("' is being archived (last mod: {}s ago)", idle as u32).as_bytes()));
+                return 1;
+            }
+        }
+        0
+    }
+
+    /// bk_lstat: the backend entry (a file: compressed or not); its
+    /// metadata and whether it is compressed, or an errno
+    fn bk_lstat(bkpath: &[u8], check_compressed: bool) -> (Result<libc::stat, i32>, bool) {
+        let mut compressed = bkpath.last() == Some(&b'z');
+        if !check_compressed {
+            return (lstat(bkpath), compressed);
+        }
+        let first = lstat(bkpath);
+        let e = match first {
+            Ok(st) => return (Ok(st), compressed),
+            Err(e) => e,
+        };
+        if e == libc::ENOENT || e == libc::ESTALE {
+            let other = if compressed { bkpath[..bkpath.len() - 1].to_vec() } else { cat!(bkpath, b"z") };
+            match lstat(&other) {
+                Ok(st) => {
+                    compressed = !compressed;
+                    return (Ok(st), compressed);
+                }
+                Err(e2) => return (Err(e2), compressed),
+            }
+        }
+        (Err(e), compressed)
+    }
+
+    /// move_orphan: to <root>/.orphans
+    fn move_orphan(log: &LogState, cfg: &Cfg, path: &[u8]) -> i32 {
+        let dir = cat!(cfg.root, b"/", TRASH_DIR);
+        if dir.len() >= 4096 {
+            return -libc::EOVERFLOW;
+        }
+        let cd = c(&dir);
+        // SAFETY: a C string
+        if unsafe { libc::mkdir(cd.as_ptr(), 0o750) } != 0 && errno() != libc::EEXIST {
+            let e = errno();
+            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error creating directory ", dir, b": ",
+                crate::strerror(e).as_bytes()));
+            return -e;
+        }
+        // basename(3)
+        let trimmed = {
+            let mut t = path;
+            while t.len() > 1 && t.last() == Some(&b'/') {
+                t = &t[..t.len() - 1];
+            }
+            t
+        };
+        let fname = match trimmed.iter().rposition(|&b| b == b'/') {
+            Some(i) if trimmed.len() > 1 => &trimmed[i + 1..],
+            _ => trimmed,
+        };
+        if fname.is_empty() || fname == b"/" {
+            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Invalid path '", path, b"'"));
+            return -libc::EINVAL;
+        }
+        let dest = cat!(cfg.root, b"/", TRASH_DIR, b"/", fname);
+        if dest.len() >= 4096 {
+            return -libc::EOVERFLOW;
+        }
+        let (cs, cdst) = (c(path), c(&dest));
+        // SAFETY: C strings
+        if unsafe { libc::rename(cs.as_ptr(), cdst.as_ptr()) } != 0 {
+            let e = errno();
+            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error moving '", path, b"' to '", dest, b"'"));
+            return -e;
+        }
+        logs::display(log, LVL_EVENT, TAG, &cat!(b"'", path, b"' moved to '", dest, b"'"));
+        0
+    }
+
+    fn set_bkpath(smi: &SmInstance, a: &mut AttrSet, p: &[u8]) {
+        set_info(smi, a, ATTR_BK_PATH, p.to_vec());
+    }
+
+    /// backup_status
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn status(log: &LogState, smi: &SmInstance, cfg: &SmConfig, id: &EntryId, fspath: &[u8],
+                         fs_path: &[u8], attrs: &AttrSet, changed: &mut AttrSet) -> i32 {
+        let cfg = cfg_of(cfg);
+        if !attrs.has(ATTR_INDEX_LAST_MOD) || !attrs.has(ATTR_INDEX_TYPE) {
+            logs::display(log, LVL_MAJOR, TAG, b"Missing mandatory attribute for checking entry status");
+            return -libc::EINVAL;
+        }
+        let bkpath = backend_path(log, smi, &cfg, id, fs_path, attrs);
+        let t = lamplighter_config::cstr(&attrs.type_);
+        let (is_file, is_link) = (t == b"file", t == b"symlink");
+        if !is_file && !is_link {
+            logs::display(log, LVL_VERB, TAG, &cat!(b"Unsupported type ", t, b" for this backend"));
+            return -libc::ENOTSUP;
+        }
+        if is_file {
+            let rc = check_running_copy(log, &cfg, &bkpath);
+            if rc < 0 {
+                return rc as i32;
+            } else if rc > 0 {
+                return set_status_attr(smi, changed, ARCHIVE_RUNNING);
+            }
+        }
+        let (r, compressed) = bk_lstat(&bkpath, is_file);
+        let bkmd = match r {
+            Ok(st) => st,
+            Err(e) if e != libc::ENOENT && e != libc::ESTALE => {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Lookup error for path '", bkpath, b"': ",
+                    crate::strerror(e).as_bytes()));
+                return -e;
+            }
+            Err(e) => {
+                logs::display(log, LVL_DEBUG, TAG, &cat!(b"'", bkpath, b"' does not exist in the backend (new \
+                    entry): ", crate::strerror(e).as_bytes()));
+                return set_status_attr(smi, changed, NEW);
+            }
+        };
+        let fmt = bkmd.st_mode & libc::S_IFMT;
+        let orphan = |changed: &mut AttrSet| {
+            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Different type in backend for entry ", bkpath,
+                b". Moving it to orphan dir."));
+            let rc = move_orphan(log, &cfg, &bkpath);
+            if rc != 0 {
+                return rc;
+            }
+            set_status_attr(smi, changed, NEW)
+        };
+        let st = if is_file {
+            if fmt != libc::S_IFREG {
+                return orphan(changed);
+            }
+            if attrs.last_mod != bkmd.st_mtime as u64 || (attrs.size != bkmd.st_size as u64 && !compressed) {
+                if (attrs.last_mod as i64) < bkmd.st_mtime {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(b"Warning: mtime in filesystem < mtime in backend (",
+                        bkpath, b")"));
+                }
+                MODIFIED
+            } else {
+                SYNCHRO
+            }
+        } else {
+            if fmt != libc::S_IFLNK {
+                return orphan(changed);
+            }
+            let lnk1 = match readlink(&bkpath) {
+                Ok(l) => l,
+                // the entry disappeared
+                Err(e) if e == libc::ENOENT => return set_status_attr(smi, changed, NEW),
+                Err(e) => return -e,
+            };
+            logs::display(log, LVL_FULL, TAG, &cat!(b"backend symlink => ", lnk1));
+            let lnk2 = match readlink(fspath) {
+                Ok(l) => l,
+                Err(e) => {
+                    logs::display(log, LVL_EVENT, TAG, &cat!(b"Error performing readlink(", fspath, b"): ",
+                        crate::strerror(e).as_bytes()));
+                    return -e;
+                }
+            };
+            logs::display(log, LVL_FULL, TAG, &cat!(b"FS symlink => ", lnk2));
+            if lnk1 != lnk2 { MODIFIED } else { SYNCHRO }
+        };
+        set_status_attr(smi, changed, st);
+        set_bkpath(smi, changed, &bkpath);
+        0
+    }
+
+    /// backup_softrm_filter
+    pub(super) fn softrm_filter(log: &LogState, smi: &SmInstance, id: &EntryId, attrs: &AttrSet) -> ProcAction {
+        if status_of(smi, attrs) == Some(NEW.as_bytes()) {
+            logs::display(log, LVL_DEBUG, TAG, format!("Removing 'new' entry ({}): no remove in backend",
+                id.to_str()).as_bytes());
+            return ProcAction::RmAll;
+        }
+        // in doubt, SOFT_RM: at worst, a useless backup_rm
+        ProcAction::SoftrmAlways
+    }
+
+    /// backup_cl_cb (backup_ignore ignores nothing without shook)
+    #[cfg(feature = "changelogs")]
+    pub(super) fn cl_cb(smi: &SmInstance, c: &ClCtx, refreshed: &mut AttrSet, getit: &mut bool,
+                        action: &mut ProcAction) -> i32 {
+        use crate::chglog::*;
+        let rec = c.rec;
+        match rec.type_ {
+            CL_CREATE | CL_SOFTLINK => {
+                if status_of(smi, c.attrs).is_none() {
+                    set_status_attr(smi, refreshed, NEW);
+                    *getit = false;
+                }
+            }
+            CL_MKDIR | CL_RMDIR => *getit = false,
+            CL_MTIME | CL_TRUNC | CL_CLOSE => {
+                let st = status_of(smi, c.attrs);
+                if st.map_or(true, |s| s != NEW.as_bytes() && s != MODIFIED.as_bytes()) {
+                    logs::display(c.log, LVL_DEBUG, TAG, &cat!(b"Getstatus needed because this is a ",
+                        type2str(rec.type_).as_bytes(), b" event and status is not already 'modified' or 'new': \
+                        status=", st.unwrap_or(b"<not set>")));
+                    *getit = true;
+                }
+            }
+            CL_UNLINK if rec.flags & CLF_UNLINK_LAST != 0 => *action = softrm_filter(c.log, smi, c.id, c.attrs),
+            _ => {}
+        }
+        0
     }
 }

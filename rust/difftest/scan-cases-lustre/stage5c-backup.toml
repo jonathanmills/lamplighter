@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5c (doc/RUST-PLAN.md): the backup status manager (backup.c, without
+# shook), whose status compares an entry with its copy in a POSIX backend
+# directory: each side has its own (in {logs}, as the status changes it:
+# a timed-out transfer is cleaned, a copy of the wrong type is moved to
+# .orphans), built the same by the first step. The backends are on a
+# tmpfs outside /build ({logs}/backend links there): the stand-in reports
+# the mount holding the tree as the Lustre filesystem and hides /, so
+# check_fs_info could not place a backend under /build. Then changelog records
+# (writes, creations, last unlinks into SOFT_RM) and a rescan, at DEBUG.
+#
+# As for lhsm (stage5c-lhsm.toml), C's module reaches libc directly
+# (RTLD_DEEPBIND): readlink on .lustre/fid/<FID> needs those paths real
+# (hard links, files and symlinks). The same goes for its clock: C's
+# backup module calls libc's time(), not the test's fixed one, so how long
+# ago a transfer was active differs between the sides (log_replace); and
+# a transfer's age counts its ctime, which a test cannot set in the past,
+# so no case times one out.
+
+[[case]]
+name = "backup: statuses from the backend, records, unlinks"
+tree = "backup1"
+# (the seconds since a transfer was active: see above; each side's
+# backend is its own directory in /dev/shm)
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d && for f in synced changed newer arching wrongtype fresh zipped gone gonenew; do
+    echo "$f" > d/$f; done
+ln -s synced d/lnsame && ln -s synced d/lndiff
+touch -d @1790000000 d/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["EntryProcessor {", """%include "/src/doc/templates/includes/backup.inc"
+backup_config {
+    root = "{logs}/backend";
+    mnt_type = tmpfs;
+    check_mounted = no;
+    copy_timeout = 1h;
+    recovery_action = common.copy;
+}
+ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+# the backends: copies as backup made them (<root>/<path>__<FID>, the
+# file's mtime), a copy that differs, one newer than the file, a transfer
+# running, a directory where a file's copy should be, a compressed copy; no copy for 'fresh' and 'gonenew'
+[[case.step]]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side/d
+    ln -s /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+    B=/build/difftest-env/scan/logs-$side/backend/d
+    for f in synced arching gone; do cp -p d/$f $B/${f}__$(fid d/$f); done
+    echo different > $B/changed__$(fid d/changed) && touch -d @1790000000 $B/changed__$(fid d/changed)
+    cp d/newer $B/newer__$(fid d/newer) && touch -d @1795000000 $B/newer__$(fid d/newer)
+    touch $B/arching__$(fid d/arching).xfer
+    mkdir $B/wrongtype__$(fid d/wrongtype)
+    gzip -c d/zipped > $B/zipped__$(fid d/zipped)z && touch -d @1790000000 $B/zipped__$(fid d/zipped)z
+    ln -s synced $B/lnsame__$(fid d/lnsame) && ln -s other $B/lndiff__$(fid d/lndiff)
+done
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+# a write to an archived file, a new file and symlink, last unlinks (an
+# archived file: SOFT_RM; a new one: removed)
+[[case.step]]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+echo more >> d/synced && echo n > d/created && ln -s created d/lncreated && rm d/gone d/gonenew
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+changelog = """
+MDT0000 1 CLOSE 0x0 t={d/synced}
+MDT0000 2 CREAT 0x0 t={+d/created} p={d} created
+MDT0000 3 SLINK 0x0 t={+d/lncreated} p={d} lncreated
+MDT0000 4 UNLNK 0x1 t={d/gone} p={d} gone
+MDT0000 5 UNLNK 0x1 t={d/gonenew} p={d} gonenew
+"""
+args = ["--readlog", "--once"]
+fixed = """C's uninitialised status mask on a record about a new entry (see \
+stage5c-chglog.toml): here its garbage named backup and alert, so C read \
+the backup status of the new file and symlink, which the CREATE and SLINK \
+callbacks had set ('new': the same value, so only the log shows it). The \
+Rust code reads only the statuses the callbacks ask for"""
+[case.step.fix_ref]
+log = [['^(EntryProc \| RECORD: (CREAT|SLINK) .* getstatus\()backup,alert\)$', '\g<1>)'],
+       ['^Backup \| .<logs>/backend/d/(lncreated|created)__\S+. does not exist in the backend \(new entry\): No such file or directory$', '']]
+[[case.step]]
+args = ["--scan", "--once"]

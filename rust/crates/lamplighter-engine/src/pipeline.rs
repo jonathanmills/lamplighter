@@ -592,7 +592,8 @@ impl<'a> Ctx<'a> {
                 let live = lamplighter_config::reload::sm_configs();
                 let cfg = live.as_deref().unwrap_or(&self.sm_cfgs).get(i)
                     .unwrap_or(&lamplighter_config::smcfg::SmConfig::None);
-                let rc = crate::status::get_status(&self.log, smi, cfg, &id, &path, &merged, &mut new_attrs);
+                let rc = crate::status::get_status(&self.log, smi, cfg, &id, &path, &self.fs_path, &merged,
+                    &mut new_attrs);
                 if rc.abs() == libc::ENOENT || rc.abs() == libc::ESTALE {
                     self.display(LVL_DEBUG, &lamplighter_config::cat!(b"Entry ", path, b" no longer exists"));
                     // scan: entry will be garbage collected at the end of

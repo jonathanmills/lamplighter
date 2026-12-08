@@ -290,18 +290,47 @@ impl FsInfo {
     /// check_fs_info(fs_path, fs_type, ..., check_mounted, save_fs=true)
     fn check_fs_info(&mut self, log: &LogState, g: &GlobalConfig) -> Result<(), i32> {
         const TAG: &str = "CheckFS";
+        let (name, match_dir, dev) = check_mount(log, &g.fs_path, &g.fs_type, g.check_mounted)?;
+        // SAFETY: fsid_t is plain data.
+        let mut fsid: libc::fsid_t = unsafe { std::mem::zeroed() };
+        if g.fs_key == FSKEY_FSID {
+            let md = cs(&match_dir);
+            // SAFETY: valid path and buffer.
+            unsafe {
+                let mut stf: libc::statfs = std::mem::zeroed();
+                if libc::statfs(md.as_ptr(), &mut stf) != 0 {
+                    let e = errno();
+                    logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR calling statfs(", match_dir, b"): ", strerror(e)));
+                    return Err(-e);
+                }
+                fsid = stf.f_fsid;
+            }
+            if fsidto64(log, fsid) == 0 {
+                logs::display(log, LVL_MAJOR, TAG,
+                    b"WARNING: fsid(0) doesn't look significant on this system.It should not be used as fs_key!");
+            }
+        }
+        self.set(log, g, &name, &match_dir, dev, fsid)
+    }
+}
+
+/// check_fs_info(path, expected_type, ..., check_mounted, save_fs=false):
+/// the mount point's checks; (fsname, mount point, device)
+pub fn check_mount(log: &LogState, path: &[u8], fs_type: &[u8], check_mounted: bool)
+    -> Result<(Vec<u8>, Vec<u8>, u64), i32> {
+        const TAG: &str = "CheckFS";
         const MOUNTED: &[u8] = b"/etc/mtab";
-        if g.fs_type.is_empty() {
+        if fs_type.is_empty() {
             logs::display(log, LVL_CRIT, TAG, b"/!\\ ERROR /!\\ No filesystem type specified");
             return Err(libc::EINVAL);
         }
-        let path = cs(&g.fs_path);
+        let cpath = cs(path);
         // SAFETY: realpath(path, NULL) allocates the result, freed below.
         let rpath = unsafe {
-            let r = libc::realpath(path.as_ptr(), std::ptr::null_mut());
+            let r = libc::realpath(cpath.as_ptr(), std::ptr::null_mut());
             if r.is_null() {
                 let e = errno();
-                logs::display(log, LVL_CRIT, TAG, &cat!(format!("Error {e} in realpath("), g.fs_path, b"): ", strerror(e)));
+                logs::display(log, LVL_CRIT, TAG, &cat!(format!("Error {e} in realpath("), path, b"): ", strerror(e)));
                 return Err(e);
             }
             let v = CStr::from_ptr(r).to_bytes().to_vec();
@@ -312,7 +341,7 @@ impl FsInfo {
             logs::display(log, LVL_CRIT, TAG, b"Path length is too long!");
             return Err(-libc::ENAMETOOLONG);
         }
-        let allow_root = !g.check_mounted;
+        let allow_root = !check_mounted;
         let mut found: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = None;
         // SAFETY: setmntent/getmntent/endmntent on a FILE we own; the
         // entry's strings are copied before the next call.
@@ -347,14 +376,14 @@ impl FsInfo {
         };
         logs::display(log, LVL_EVENT, TAG, &cat!(b"'", rpath, b"' matches mount point '", match_dir, b"', type=",
             match_type, b", fs=", match_fs));
-        if !lamplighter_config::cvt::eq_nocase(&match_type, &g.fs_type) {
-            if g.check_mounted {
+        if !lamplighter_config::cvt::eq_nocase(&match_type, &fs_type) {
+            if check_mounted {
                 logs::display(log, LVL_CRIT, TAG, &cat!(b"/!\\ ERROR /!\\ The specified type for '", rpath, b"' (",
-                    g.fs_type, b") does not match actual filesystem type (", match_type, b")"));
+                    fs_type, b") does not match actual filesystem type (", match_type, b")"));
                 return Err(-libc::EINVAL);
             }
             logs::display(log, LVL_MAJOR, TAG, &cat!(b"/!\\ WARNING /!\\ The specified type for '", rpath, b"' (",
-                g.fs_type, b") does not match actual filesystem type (", match_type, b")."));
+                fs_type, b") does not match actual filesystem type (", match_type, b")."));
             logs::display(log, LVL_MAJOR, TAG, b"check_mounted is disabled: continuing.");
         }
         let rp = cs(&rpath);
@@ -376,7 +405,7 @@ impl FsInfo {
                 return Err(rc);
             }
         };
-        if pathstat.st_dev == parentstat.st_dev && g.check_mounted {
+        if pathstat.st_dev == parentstat.st_dev && check_mounted {
             let dev = parentstat.st_dev as u64;
             let devs = if dev == 0 { "0".to_string() } else { format!("{dev:#x}") };
             logs::display(log, LVL_CRIT, TAG, &cat!(b"/!\\ ERROR /!\\ Filesystem '", match_dir, b"' is not mounted ! dev(",
@@ -391,27 +420,7 @@ impl FsInfo {
         } else {
             match_fs.clone()
         };
-        // SAFETY: fsid_t is plain data.
-        let mut fsid: libc::fsid_t = unsafe { std::mem::zeroed() };
-        if g.fs_key == FSKEY_FSID {
-            let md = cs(&match_dir);
-            // SAFETY: valid path and buffer.
-            unsafe {
-                let mut stf: libc::statfs = std::mem::zeroed();
-                if libc::statfs(md.as_ptr(), &mut stf) != 0 {
-                    let e = errno();
-                    logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR calling statfs(", match_dir, b"): ", strerror(e)));
-                    return Err(-e);
-                }
-                fsid = stf.f_fsid;
-            }
-            if fsidto64(log, fsid) == 0 {
-                logs::display(log, LVL_MAJOR, TAG,
-                    b"WARNING: fsid(0) doesn't look significant on this system.It should not be used as fs_key!");
-            }
-        }
-        self.set(log, g, &name, &match_dir, pathstat.st_dev as u64, fsid)
-    }
+        Ok((name, match_dir, pathstat.st_dev as u64))
 }
 
 /// dirname(3) of a mount point

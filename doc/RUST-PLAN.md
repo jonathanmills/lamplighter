@@ -69,7 +69,7 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration and the changelog reader on the stand-in (2026-12-08); the lhsm and backup status managers next. Merged to `master` unfinished for 1.1 (test programs only) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
@@ -392,6 +392,20 @@ Stage 5 is done in three steps:
   (statuses at a scan, ten kinds of records, unlinks into SOFT_RM, a
   rescan): identical to C v1.2.0, or the correct result for the
   uninitialised status mask (5c.2b).
+- **5c.3b, the backup status manager (2026-12-08):** backup (without
+  shook, built with Lustre and FIDs as configure does): the status from
+  the entry's copy in a POSIX backend (`<root>/<path>__<FID>`, compressed
+  or not; files by mtime and size, symlinks by target; a running
+  transfer; a copy of the wrong type moved to `.orphans`), its changelog
+  callback and soft-removal filter, and its init (`check_fs_info` on the
+  backend, now a function of its own). `stage5c-backup.toml`: each side
+  has its own backend (the status changes it), on a tmpfs, since the
+  stand-in reports the tree's mount as Lustre; identical to C v1.2.0, or
+  the correct result for the uninitialised status mask. C's backup
+  module reads libc's clock, not the test's (`RTLD_DEEPBIND`), so how
+  long ago a transfer was active is normalized (scantest's
+  `log_replace`), and no case times a transfer out (its age counts the
+  ctime, which a test cannot set back). Next: the policy runs.
 
 ## Stage 1: how the parser was made identical
 

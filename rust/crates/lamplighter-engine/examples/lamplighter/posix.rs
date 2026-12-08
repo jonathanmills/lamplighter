@@ -137,7 +137,7 @@ pub fn main() {
 
     // not translated yet: refuse rather than scan differently
     for smi in &loaded.registry.instances {
-        if matches!(smi.sm.name, "backup" | "shook") || (smi.sm.name == "lhsm" && !cfg!(feature = "lhsm")) {
+        if smi.sm.name == "shook" || (smi.sm.name == "lhsm" && !cfg!(feature = "lhsm")) {
             eprintln!("lamplighter (Rust, test-only): the '{}' status manager's scan-time code is not translated \
                 yet (stage 5c)", smi.sm.name);
             std::process::exit(95);
@@ -165,7 +165,8 @@ pub fn main() {
         #[cfg(feature = "changelogs")]
         fsname: fs.fsname.clone(),
     }));
-    let rc = lamplighter_engine::status::smi_init_all(&log, &loaded.registry);
+    let rc = lamplighter_engine::status::smi_init_all(&log, &loaded.registry,
+        &loaded.smi.clone().unwrap_or_default());
     if rc != 0 {
         std::process::exit(rc);
     }
