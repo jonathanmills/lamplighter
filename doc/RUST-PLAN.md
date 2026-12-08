@@ -453,7 +453,19 @@ Stage 5 is done in three steps:
   that scan completes, where C's was incomplete);
   `exit_on_timeout` restarts a daemon whose scan is blocked. C also
   raised an alert there: the Rust daemon does not (alerting belongs to
-  Checkmk). Next: the policy runs.
+  Checkmk).
+- **5d on the test node's Lustre (2026-12-08):** the Rust daemon against
+  the installed C 1.3.3 daemon, side by side, each into its own test
+  database (production untouched). Scans: both daemons with a 10 s scan
+  interval for 35 s scanned four times (a first scan, three rescans on
+  the interval), ended on SIGTERM alike, and left identical databases
+  (17,145 rows). Changelogs: both in follow mode at DEBUG, each with a
+  changelog user of its own (`cl4`, `cl5`, registered for the test),
+  through three rounds of changes made while they ran and a reload:
+  the same 40 records, identical databases (17,389 rows), the same last
+  clears on the four MDTs at shutdown; the logs differ only by C's two
+  false reload lines (the bug above, seen on Lustre too) and the
+  shutdown's thread counts (timing). Next: the policy runs.
 
 ## Stage 1: how the parser was made identical
 
