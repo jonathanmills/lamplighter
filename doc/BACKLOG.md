@@ -7,9 +7,12 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-## Where things stand (updated 2026-12-06, at a pause)
+## Where things stand (updated 2026-12-07)
 
 Start here to pick the work up again.
+
+**Next release, 1.3.0:** `lamplighter-report` is now `lux-report`, in
+`/usr/bin` (item 10, done on `master`).
 
 **Releases:** 1.0.0 (2026-11-28), 1.1.0 (2026-12-02: the Blue theme, the
 Rust `lux-find`, `lux-du` and `lamplighter-report`), **1.2.0 (2026-12-06,
@@ -23,16 +26,20 @@ ship as **1.2.x point releases**; new features wait for the next minor
 release.
 
 **Next, in order:**
-1. **The maintainer's real-node test of the Policy Editor**
-   (`doc/policy-editor.md`, Part 2, Phases A to G; the week of 2026-12-07).
-   Phase D step 6 is archive on Lustre HSM, Phase F the roles against the
-   site's real LDAP groups. Findings are fixed and shipped as 1.2.x.
-2. **The Rust stages resume** (`doc/RUST-PLAN.md`): `rust/5-scan` is 33
-   commits behind `master`; merge `master` into it first. 5b is done on
-   POSIX except the configuration reload on SIGHUP; 5c (the changelog
-   reader) and the FID parts need Lustre.
+1. **The Rust stages (resumed 2026-12-07, `doc/RUST-PLAN.md`).**
+   `rust/5-scan` is current with `master` and green against the new
+   engine reference (v1.2.0). Next: 5b.6 step 3, the log output layer
+   (it also fixes `lux-report` logging to stderr instead of the
+   configured `log_file`, a 1.3.x candidate); then step 4; then 5c (the
+   changelog reader) and the FID parts, on the Lustre stand-in first,
+   then on the test node.
+2. **The maintainer's real-node test of the Policy Editor**
+   (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for
+   the Rust work. Phase D step 6 is archive on Lustre HSM, Phase F the
+   roles against the site's real LDAP groups. Findings are fixed and
+   shipped as 1.2.x.
 3. **Web UI candidates** (none started): item 8 (views for what only
-   `lamplighter-report` shows; recommended first), item 12 (the
+   `lux-report` shows; recommended first), item 12 (the
    self-service deletion design, as a document), item 9 (users and groups
    from NSS versus LDAP, better after the real-site test).
 
