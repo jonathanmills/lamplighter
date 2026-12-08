@@ -107,9 +107,10 @@ impl Lmgr {
         }
         if self.retry_delay == 0 {
             self.first_error = Some(Instant::now());
-            self.retry_delay = self.retry_min;
+            // (lmgr_config: a reload changes the intervals)
+            self.retry_delay = lamplighter_config::reload::setting::connect_retry_min(self.retry_min);
         } else {
-            self.retry_delay = (self.retry_delay * 2).min(self.retry_max);
+            self.retry_delay = (self.retry_delay * 2).min(lamplighter_config::reload::setting::connect_retry_max(self.retry_max));
         }
         self.last_err = (func, line);
         if self.retry_count == 0 {

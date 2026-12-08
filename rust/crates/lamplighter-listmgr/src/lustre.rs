@@ -92,7 +92,7 @@ pub fn init(log: &LogState) {
     }
     // SAFETY: plain liblustreapi settings; the callback lives forever.
     unsafe {
-        llapi_msg_set_level(to_llapi(log.debug_level));
+        llapi_msg_set_level(to_llapi(log.debug_level()));
         llapi_error_callback_set(Some(display_llapi_msg));
         llapi_info_callback_set(Some(display_llapi_msg));
     }

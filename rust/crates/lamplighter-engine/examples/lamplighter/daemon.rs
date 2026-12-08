@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_EVENT, LVL_MAJOR, LVL_VERB};
 use lamplighter_config::modules::LmgrConfig;
+use lamplighter_config::reload::{self, Current};
 use lamplighter_engine::entryproc::EntryProcessor;
 use lamplighter_engine::scan::Scanner;
 use lamplighter_listmgr::lmgr::{Lmgr, CANCEL_RETRY};
@@ -46,6 +47,10 @@ pub struct Daemon {
     pub running_mask: AtomicI32,
     pub scanner: OnceLock<&'static Scanner<'static>>,
     pub entryproc: OnceLock<&'static EntryProcessor<'static>>,
+    /// the module globals a configuration reload updates
+    pub cur: Mutex<Current>,
+    /// the modules loaded (parsing_mask)
+    pub wanted: &'static [&'static str],
 }
 
 extern "C" fn terminate_handler(sig: libc::c_int) {
@@ -132,7 +137,11 @@ impl Daemon {
         std::thread::spawn(move || {
             let Ok(mut lmgr) = Lmgr::init_access(self.lmgr_cfg, &self.log) else { return };
             self.display(LVL_VERB, MAIN_TAG, b"Statistics thread started");
-            let wait = || rh_sleep(if self.stats_interval > 0 { self.stats_interval as u32 } else { 1 });
+            // (log_config.stats_interval: a reload changes it)
+            let wait = || {
+                let interval = reload::setting::stats_interval(self.stats_interval);
+                rh_sleep(if interval > 0 { interval as u32 } else { 1 })
+            };
             wait();
             while terminate_sig() == 0 {
                 self.dump_stats(&mut lmgr);
@@ -219,9 +228,19 @@ impl Daemon {
                 self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGHUP received: reloading configuration");
                 self.display(LVL_EVENT, RELOAD_TAG, &lamplighter_config::cat!(b"Reloading configuration from '",
                     self.config_path, b"'"));
-                // (rbh_cfg_reload: each module's reload rules)
-                self.display(LVL_CRIT, RELOAD_TAG, b"lamplighter (Rust, test-only): configuration reload is not \
-                    translated yet: the configuration is unchanged");
+                let rc = {
+                    let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
+                    let rc = reload::reload(&self.config_path, self.wanted, &mut cur, &self.log);
+                    // the threads read the new values from now on
+                    if let Some(l) = reload::live() {
+                        l.apply(&cur);
+                    }
+                    rc
+                };
+                if rc != 0 {
+                    self.display(LVL_MAJOR, RELOAD_TAG, &lamplighter_config::cat!(
+                        b"Failure reloading configuration from '", self.config_path, b"'"));
+                }
                 RELOAD_SIG.store(false, Ordering::SeqCst);
             } else if DUMP_SIG.load(Ordering::SeqCst) {
                 self.display(LVL_MAJOR, SIGHDL_TAG, b"SIGUSR1 received: dumping stats");

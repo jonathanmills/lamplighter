@@ -73,7 +73,7 @@ pub(crate) fn result2attrs(s: &Schema, log: &LogState, t: Table, row: &[Option<V
         if !(a.has(i) && s.match_table(t, i)) {
             continue;
         }
-        if log.debug_level >= LVL_FULL {
+        if log.debug_level() >= LVL_FULL {
             let v = row.get(n).cloned().flatten().unwrap_or_else(|| b"<null>".to_vec());
             logs::display(log, LVL_FULL, LISTMGR_TAG, &cat!(format!("result[{n}]: {} = ", s.field_name(i)), v));
         }

@@ -26,6 +26,18 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     vars = ["LastScanStatus"]   # variables in `vars` are compared
     rc = 0                 # the reference's expected exit code (default 0,
                            # or 128 + the signal)
+    then = [{ signal = "USR1", after = 2.0 }, { open_db = true, after = 1.0 }]
+                           # optional: more signals, in order; `open_db`
+                           # opens the database gate instead (below)
+    queries = ["SELECT fileclass, COUNT(*) FROM ENTRIES GROUP BY fileclass"]
+                           # optional, on the real clock: queries whose
+                           # results are compared (timestamps vary there)
+
+A step with an `open_db` reaches the database through a port that
+refuses connections until `open_db` opens it (then forwards to MariaDB):
+the engine waits in its first connection's retries (three, a second
+apart), with its signal thread running, so a reload sent then is done
+before the scan starts and the whole scan runs with its values.
 
 The steps run in lockstep: each step changes the tree once, then both
 sides scan it, so both see the same files with the same inode numbers
@@ -94,10 +106,62 @@ def mysql(*args: str, db: str | None = None) -> str:
     return p.stdout
 
 
-def conf_for(side: str, tree: Path | None, replace: list[list[str]]) -> Path:
+GATE_PORT = 3399
+
+
+class DbGate:
+    """A port that refuses connections until opened, then forwards each
+    one to MariaDB (db_gate cases)"""
+
+    def __init__(self) -> None:
+        self.server = None
+
+    def open(self) -> None:
+        import socket
+        import threading
+        srv = socket.create_server(("127.0.0.1", GATE_PORT), reuse_port=True)
+        self.server = srv
+
+        def pipe(a, b):
+            try:
+                while data := a.recv(65536):
+                    b.sendall(data)
+            except OSError:
+                pass
+            finally:
+                for s in (a, b):
+                    try:
+                        s.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        def serve():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                m = socket.create_connection(("mariadb", 3306))
+                threading.Thread(target=pipe, args=(c, m), daemon=True).start()
+                threading.Thread(target=pipe, args=(m, c), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    def close(self) -> None:
+        if self.server is not None:
+            self.server.close()
+            self.server = None
+
+
+GATE = DbGate()
+
+
+def conf_for(side: str, tree: Path | None, replace: list[list[str]], gate: bool = False) -> Path:
     """difftest.conf, on this side's database (and tree), with the case's
-    replacements"""
+    replacements (and through the database gate)"""
     text = (HERE / "difftest.conf").read_text()
+    if gate:
+        text = text.replace("server = mariadb;", f"server = 127.0.0.1;\n        port = {GATE_PORT};")
     for old, new in replace:
         if old not in text:
             raise SystemExit(f"replace: {old!r} is not in difftest.conf")
@@ -106,7 +170,7 @@ def conf_for(side: str, tree: Path | None, replace: list[list[str]]) -> Path:
     if tree is not None:
         text = text.replace("fs_path = /data;", f"fs_path = {tree};\n    check_mounted = no;")
     ENV.mkdir(parents=True, exist_ok=True)
-    path = ENV / f"{side}.conf"
+    path = ENV / f"{side}{'-gated' if gate else ''}.conf"
     path.write_text(text)
     return path
 
@@ -133,7 +197,8 @@ def normalize_log(text: str) -> list[str]:
     text = LOG_PREFIX.sub("", text)
     text = TMP_TABLE.sub("TMP_TABLE_<pid>", text)
     for side, db in DBS.items():
-        text = text.replace(db, "<db>").replace(str(ENV / f"{side}.conf"), "<conf>")
+        text = text.replace(db, "<db>").replace(str(ENV / f"{side}-gated.conf"), "<conf>") \
+            .replace(str(ENV / f"{side}.conf"), "<conf>")
     text = DURATION.sub("Duration = <s>", text)
     lines = []
     for line in text.splitlines():
@@ -156,25 +221,50 @@ def freeze_atimes(tree: Path) -> None:
 
 
 def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
-        signal: tuple[int, float] | None = None) -> tuple[int, str, str]:
-    """Run an engine. With `signal` (number, delay), on the real clock: the
-    signal is sent after the delay (the daemons poll for signals every
-    second of time(), which the fixed clock stops)."""
+        signals: list[tuple[int | None, float, list[list[str]] | None]] | None = None) -> tuple[int, str, str]:
+    """Run an engine. With `signals` (number, delay, edits), on the real
+    clock: each signal is sent after its delay, counted from the previous
+    one (the daemons poll for signals every second of time(), which the
+    fixed clock stops). With edits, the configuration file is changed just
+    before that signal (for SIGHUP), and restored once the engine ends.
+    A signal number None opens the database gate instead; it is closed
+    again when the engine ends."""
     env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
     env.pop("LL_SQL_LOG", None)
-    if signal is None:
+    if not signals:
         env["LL_FAKE_TIME"] = str(now)
         p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
                            timeout=600, cwd="/tmp")
         return p.returncode, p.stdout, p.stderr
     import time
     env.pop("LL_FAKE_TIME", None)
+    original = conf.read_text()
     p = subprocess.Popen(cmd + args + ["-f", str(conf)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          errors="replace", env=env, cwd="/tmp")
-    time.sleep(signal[1])
-    p.send_signal(signal[0])
-    out, err = p.communicate(timeout=600)
+    try:
+        text = original
+        for number, delay, edits in signals:
+            time.sleep(delay)
+            for old, new in edits or []:
+                if old not in text:
+                    p.kill()
+                    raise SystemExit(f"reload: {old!r} is not in the configuration")
+                text = text.replace(old, new)
+            if edits:
+                conf.write_text(text)
+            if number is None:
+                GATE.open()
+            else:
+                p.send_signal(number)
+        out, err = p.communicate(timeout=600)
+    finally:
+        GATE.close()
+        conf.write_text(original)
     return p.returncode, out, err
+
+
+def query(side: str, sql: str) -> list[str]:
+    return sorted(mysql("-e", sql, db=DBS[side]).splitlines())
 
 
 def var(side: str, name: str) -> str:
@@ -205,6 +295,7 @@ def main() -> int:
             confs = {side: conf_for(side, tree, case.get("replace", [])) for side in DBS}
             for side in DBS:
                 fresh_db(a.ref, side, confs[side])
+            gated = {side: conf_for(side, tree, case.get("replace", []), gate=True) for side in DBS}
             for k, step in enumerate(case["step"]):
                 total += 1
                 name = f"{case['name']} [step {k + 1}]"
@@ -212,12 +303,17 @@ def main() -> int:
                     subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
                     freeze_atimes(tree)
                 now = FAKE_TIME + 1000 * k
-                sig = None
-                if "signal" in step:
-                    import signal as signals
-                    sig = (getattr(signals, "SIG" + step["signal"]), step.get("after", 1.0))
-                r = run(ref_cmd, confs["ref"], step["args"], a.ref, now, sig)
-                c = run(cand_cmd, confs["cand"], step["args"], a.ref, now, sig)
+                # the signals, in order: the step's own (`signal`, `after`,
+                # `reload`), then those of `then` (a list of the same keys)
+                import signal as signals
+                sends = [dict(signal=step["signal"], after=step.get("after", 1.0), reload=step.get("reload"))] \
+                    if "signal" in step else []
+                sends += step.get("then", [])
+                sig = [(getattr(signals, "SIG" + x["signal"]) if "signal" in x else None, x.get("after", 1.0),
+                        x.get("reload")) for x in sends] or None
+                cf = gated if any(n is None for n, _, _ in sig or []) else confs
+                r = run(ref_cmd, cf["ref"], step["args"], a.ref, now, sig)
+                c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, sig)
                 if sig is None:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("stdout", normalize_log(r[1]), normalize_log(c[1])),
@@ -232,15 +328,27 @@ def main() -> int:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("log", sel(r[2]), sel(c[2])),
                              ("variables", [f"{v}={var('ref', v)}" for v in step.get("vars", [])],
-                              [f"{v}={var('cand', v)}" for v in step.get("vars", [])])]
+                              [f"{v}={var('cand', v)}" for v in step.get("vars", [])]),
+                             ("queries", [l for q in step.get("queries", []) for l in [f"> {q}"] + query("ref", q)],
+                              [l for q in step.get("queries", []) for l in [f"> {q}"] + query("cand", q)])]
+                if os.environ.get("SCANTEST_SHOW") and sig is not None:
+                    # the reference's selected lines (to check what a case provokes)
+                    for line in parts[1][1] + parts[3][1]:
+                        print(f"        | {line}")
                 bad = [(what, x, y) for what, x, y in parts if x != y]
                 # the reference must do what the step expects (both sides
                 # failing alike, on a broken setup, is not a pass)
-                want = step.get("rc", 128 + sig[0] if sig else 0)
+                # (SIGHUP and SIGUSR1 do not end the program)
+                ends = [n for n, _, _ in sig or [] if n not in (None, signals.SIGHUP, signals.SIGUSR1)]
+                want = step.get("rc", 128 + ends[-1] if ends else 0)
                 if r[0] != want:
                     bad.append(("reference exit code (expected)", [str(want)], [str(r[0])]))
                 if not bad:
-                    print(f"  PASS  {name}  ({len(parts[-1][1])} {'rows' if sig is None else 'values'})")
+                    if sig is None:
+                        print(f"  PASS  {name}  ({len(parts[-1][1])} rows)")
+                    else:
+                        print(f"  PASS  {name}  ({len(parts[1][1])} log lines, {len(parts[2][1])} values, "
+                              f"{len(parts[3][1])} query lines)")
                     continue
                 failed.append(name)
                 print(f"  FAIL  {name}")

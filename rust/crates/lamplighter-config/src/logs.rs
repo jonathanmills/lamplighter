@@ -10,6 +10,8 @@
 //! characters replaced by '?', and lines cut at 2048 bytes.
 
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Arc;
 
 pub const LVL_CRIT: i32 = 0;
 pub const LVL_MAJOR: i32 = 2;
@@ -21,11 +23,19 @@ pub const LVL_FULL: i32 = 100;
 const MAX_LINE_LEN: usize = 2048;
 
 /// The part of log_config that decides how and whether a line prints.
+/// The part of log_config a configuration reload changes while threads
+/// log (rbh_logs.c's log_config is one process-wide structure): shared by
+/// every copy of a LogState.
+#[derive(Debug)]
+pub struct LiveLog {
+    debug_level: AtomicI32,
+    log_process: AtomicBool,
+    log_host: AtomicBool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LogState {
-    pub debug_level: i32,
-    pub log_process: bool,
-    pub log_host: bool,
+    live: Arc<LiveLog>,
     /// set by InitializeLogs (the program name): lines then carry it, not
     /// "lamplighter", and the host name with log_host
     pub prog: Option<Vec<u8>>,
@@ -35,11 +45,49 @@ pub struct LogState {
 impl Default for LogState {
     /// log_config's initial value in rbh_logs.c
     fn default() -> LogState {
-        LogState { debug_level: LVL_EVENT, log_process: false, log_host: false, prog: None, machine: Vec::new() }
+        LogState::new(LVL_EVENT, false, false)
     }
 }
 
 impl LogState {
+    /// A log state of its own (not shared with any other)
+    pub fn new(debug_level: i32, log_process: bool, log_host: bool) -> LogState {
+        LogState {
+            live: Arc::new(LiveLog {
+                debug_level: AtomicI32::new(debug_level),
+                log_process: AtomicBool::new(log_process),
+                log_host: AtomicBool::new(log_host),
+            }),
+            prog: None,
+            machine: Vec::new(),
+        }
+    }
+
+    pub fn debug_level(&self) -> i32 {
+        self.live.debug_level.load(Ordering::Relaxed)
+    }
+
+    /// log_config.debug_level = level (every copy of this state sees it)
+    pub fn set_debug_level(&self, level: i32) {
+        self.live.debug_level.store(level, Ordering::Relaxed);
+    }
+
+    pub fn log_process(&self) -> bool {
+        self.live.log_process.load(Ordering::Relaxed)
+    }
+
+    pub fn set_log_process(&self, v: bool) {
+        self.live.log_process.store(v, Ordering::Relaxed);
+    }
+
+    pub fn log_host(&self) -> bool {
+        self.live.log_host.load(Ordering::Relaxed)
+    }
+
+    pub fn set_log_host(&self, v: bool) {
+        self.live.log_host.store(v, Ordering::Relaxed);
+    }
+
     /// InitializeLogs(program_name), logging to stderr: the short host name
     pub fn initialize(&mut self, program: &[u8]) {
         let mut machine = b"???".to_vec();
@@ -81,12 +129,12 @@ pub fn format_line(state: &LogState, tag: &[u8], msg: &[u8]) -> Vec<u8> {
     };
     let mut head = format!("{y:04}/{mo:02}/{d:02} {h:02}:{mi:02}:{s:02} ").into_bytes();
     match &state.prog {
-        None => head.extend_from_slice(if state.log_process { b"lamplighter" } else { b"" }),
+        None => head.extend_from_slice(if state.log_process() { b"lamplighter" } else { b"" }),
         Some(prog) => {
-            if state.log_process {
+            if state.log_process() {
                 head.extend_from_slice(prog);
             }
-            if state.log_host {
+            if state.log_host() {
                 head.push(b'@');
                 head.extend_from_slice(&state.machine);
             }
@@ -115,7 +163,7 @@ pub fn format_line(state: &LogState, tag: &[u8], msg: &[u8]) -> Vec<u8> {
 
 /// DisplayLog(level, tag, msg) before initialisation: to stderr.
 pub fn display(state: &LogState, level: i32, tag: &str, msg: &[u8]) {
-    if state.debug_level >= level {
+    if state.debug_level() >= level {
         let line = format_line(state, tag.as_bytes(), msg);
         let _ = std::io::stderr().write_all(&line);
     }

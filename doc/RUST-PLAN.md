@@ -228,11 +228,49 @@ Stage 5 is done in three steps:
   stats_interval); a termination signal also stops the list manager's
   retries. Compared at the DEBUG and VERB levels, and with signals sent
   during a scan of /data: identical (49 of 49 steps).
-  Not translated yet: the configuration reload on SIGHUP (rbh_cfg_reload,
-  each module's reload rules); the Rust daemon logs C's two messages,
-  then that the configuration is unchanged. 5b is otherwise done on
-  POSIX: what remains of stage 5 needs Lustre (the backup and lhsm
-  status managers, GET_FID, the changelog reader).
+  5b.6, the configuration reload on SIGHUP (rbh_cfg_reload, each
+  module's reload rules), in steps (decided 2026-12-02): (1) the re-read
+  and every module's messages, (2) the values that change applied to the
+  running threads, (3) a new log file, (4) the ignore rules and the
+  modeguard masks. Compared with a new kind of step (`reload`): during a
+  slow scan the configuration file is changed, SIGHUP is sent, and the
+  reload's log lines are compared (`scan-cases/stage5b-reload.toml`).
+  Step 1 (done): the file is read again, module by module as at start-up
+  (a module that fails is reported and skipped, a file that does not
+  parse changes nothing), and each module's rule reports what changed:
+  updated, or "changed in config file, but cannot be modified
+  dynamically". The log state (level, process and host names) is now
+  shared by every thread, as C's log_config is, so a new level applies at
+  once, to the rest of the reload too. Identical to C on 8 cases, and the
+  reference against itself, run after run. Two C behaviours to keep:
+  log_cfg_reload takes the log file's lock twice (the second fails, and
+  the signal thread's next line releases it: nothing hangs), and a new
+  log file is only announced: C switches to it at its next check of the
+  file names (every 300 s, regular files only). A policy added by a
+  reload is read into a copy of the status manager instances: C would
+  add an instance to the running program, with no column for it in the
+  database; not compared.
+  Step 2 (done): the values a reload changes reach the running threads,
+  which read them each time as C's do from its module globals (the scan
+  intervals and `stay_in_fs`, atime-only access times, fake mtime
+  detection, fileclass matching and the fileclass update policy,
+  `max_batch_size`, the database retry intervals, the statistics
+  interval). Compared two ways: new scan intervals, then a statistics
+  dump that computes the scan interval from them; and whole scans run
+  with the new values, the reload done while the engine waits for the
+  database (a step's `open_db`: the harness holds the database port
+  closed through the first connection's retries, then opens it). The
+  scans' results are compared by queries without timestamps. Identical
+  to C, and a candidate that ignores the new values fails 4 of the 5
+  steps (fileclass matching, atime-only access times, fake mtimes, the
+  scan intervals). Not shown by a scan, so not compared beyond their
+  messages: the fileclass update policy (C matches every entry during a
+  scan whatever it is), `max_batch_size` (how much is batched is
+  timing), `stay_in_fs` (it needs a mount inside the tree), and the
+  retry intervals (they apply after a connection is lost).
+  5b is otherwise done on POSIX: what remains of
+  stage 5 needs Lustre (the backup and lhsm status managers, GET_FID, the
+  changelog reader).
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
   Since 1.1.1 the stand-in (`c/fakelustre.c`) replays changelog records

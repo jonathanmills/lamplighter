@@ -9,6 +9,7 @@
 //! worker's list manager connection and says where it goes next; the
 //! entry processor (entryproc.rs) runs them.
 
+use lamplighter_config::reload::setting;
 use lamplighter_config::attrs::*;
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_FULL, LVL_MAJOR, LVL_VERB};
 use lamplighter_config::modules::{LmgrConfig, UpdtParams, UPDT_ALWAYS};
@@ -198,7 +199,7 @@ impl<'a> Ctx<'a> {
         matching::add_matching_scopes_mask(&self.log, self.schema, self.pols, &self.fs_path, self.numbers, &id,
             &op.fs_attrs, true, &mut status_scope);
         // (diff_mask: lamplighter-diff's, empty for the daemon)
-        if self.ep.detect_fake_mtime {
+        if setting::detect_fake_mtime(self.ep.detect_fake_mtime) {
             op.db_attr_need.set_index(ATTR_INDEX_CREATION_TIME);
         }
         let cached = self.attrs_for_status_mask(status_scope);
@@ -221,8 +222,8 @@ impl<'a> Ctx<'a> {
                 unset(&mut op.db_attr_need, ATTR_INDEX_LINK);
             }
         }
-        if self.match_classes {
-            if self.updt.fileclass.when != UPDT_ALWAYS {
+        if setting::match_classes(self.match_classes) {
+            if setting::fileclass_when(self.updt.fileclass.when) != UPDT_ALWAYS {
                 op.db_attr_need.set_index(ATTR_INDEX_CLASS_UPDATE);
             }
             op.db_attr_need = op.db_attr_need.or(&and_not(&self.pols.global_fileset_mask, &op.fs_attrs.mask));
@@ -305,7 +306,7 @@ impl<'a> Ctx<'a> {
             return false;
         };
         op.fs_attr_need = and_not(&op.fs_attr_need, &op.fs_attrs.mask);
-        if self.ep.detect_fake_mtime && fs_or_db(op, ATTR_INDEX_CREATION_TIME).is_some()
+        if setting::detect_fake_mtime(self.ep.detect_fake_mtime) && fs_or_db(op, ATTR_INDEX_CREATION_TIME).is_some()
             && op.fs_attrs.has(ATTR_INDEX_LAST_MOD) {
             self.check_and_warn_fake_mtime(op);
         }
@@ -358,7 +359,7 @@ impl<'a> Ctx<'a> {
                     crate::strerror(e).as_bytes())),
             }
         }
-        if self.match_classes {
+        if setting::match_classes(self.match_classes) {
             let db = op.db_attrs.clone();
             matching::match_classes(&self.log, self.schema, self.pols, &self.fs_path, self.numbers, &id,
                 &mut op.fs_attrs, Some(&db));
@@ -424,7 +425,7 @@ impl<'a> Ctx<'a> {
                                  sm_info: tmp.sm_info | !db.sm_info };
             let m = &mut op.fs_attrs.mask;
             *m = AttrMask { std: m.std & tmp.std, status: m.status & tmp.status, sm_info: m.sm_info & tmp.sm_info };
-            if self.updt.fileclass.when == UPDT_ALWAYS && !op.fs_attrs.has(ATTR_INDEX_FILECLASS) {
+            if setting::fileclass_when(self.updt.fileclass.when) == UPDT_ALWAYS && !op.fs_attrs.has(ATTR_INDEX_FILECLASS) {
                 unset(&mut op.fs_attrs.mask, ATTR_INDEX_CLASS_UPDATE);
             }
             if is_null(&op.fs_attrs.mask) {
