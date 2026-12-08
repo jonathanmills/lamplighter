@@ -11,13 +11,15 @@ were proposed, not a priority.
 
 Start here to pick the work up again.
 
-**Current release: 1.3.2 (2026-12-07)**: the Rust tools find their
-configuration in `/etc/lamplighter.d`, and an upgrade restarts the
-daemon. 1.3.1 (2026-12-07): fixes in `lux-report` and `lux-find` from
+**Current release: 1.3.3 (2026-12-08)**: configuration and list
+manager fixes in the Rust tools, and the Solar theme (item 13). 1.3.2
+(2026-12-07): the Rust tools find their configuration in
+`/etc/lamplighter.d`, and an upgrade restarts the daemon. 1.3.1 (2026-12-07): fixes in `lux-report` and `lux-find` from
 the Rust work, which now fixes C's bugs instead of
 copying them (`doc/RUST-PLAN.md`). 1.3.0 (2026-12-07) renamed
-`lamplighter-report` to `lux-report`, in `/usr/bin` (item 10). Next on
-the Rust side: the C bugs of stages 5a, 2 and 1.
+`lamplighter-report` to `lux-report`, in `/usr/bin` (item 10). The C
+bugs the Rust code copied are all fixed (stages 1 to 5b). Next on the
+Rust side: the engine's Lustre changelogs (stage 5c).
 
 **Releases:** 1.0.0 (2026-11-28), 1.1.0 (2026-12-02: the Blue theme, the
 Rust `lux-find`, `lux-du` and `lamplighter-report`), 1.2.0 (2026-12-06): the Policy Editor (item 3), the roles that say who can delete
@@ -46,7 +48,7 @@ release.
    `lux-report` shows; recommended first), item 12 (the
    self-service deletion design, as a document), item 9 (users and groups
    from NSS versus LDAP, better after the real-site test).
-4. **The Solar theme (item 13)** is built and merged, waiting for 1.4.0.
+4. **The Solar theme (item 13)** shipped in 1.3.3.
 
 **Decided 2026-12-06 (firm, the maintainer's):**
 - Every user may always delete their own files (POSIX); Lamplighter
@@ -462,7 +464,7 @@ deletion". Not before 1.0.
 
 ---
 
-## 13. Solar theme (built 2026-12-08, for 1.4.0)
+## 13. Solar theme (built 2026-12-08, released in 1.3.3)
 
 A fourth theme, the maintainer's idea: a sunflower.
 - Faint warm yellow surfaces; the sidebar is petal yellow, inked in the
@@ -477,4 +479,5 @@ A fourth theme, the maintainer's idea: a sunflower.
 Contrast: text 14.1:1, links 7.9:1, sidebar text 7.0:1 at its deepest
 point. The categorical palette passes the lightness, chroma, adjacent CVD
 (>= 9.0) and normal-vision (>= 18.7) checks against the panel, and every
-slot is at least 3:1. New feature, so it ships with 1.4.0, not 1.3.x.
+slot is at least 3:1. Released in 1.3.3 (the maintainer's decision,
+2026-12-08), not held for 1.4.0.

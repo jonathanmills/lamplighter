@@ -1,6 +1,30 @@
 # Lamplighter release notes
 
-## Unreleased (planned for 1.4.0)
+## 1.3.3 (2026-12-08)
+
+Fixes in the read-only tools from the Rust work, and a new theme for the
+web UI. The Rust code now fixes the C code's bugs instead of copying
+them (`doc/RUST-PLAN.md`, "C bugs fixed in the Rust code"); the C daemon
+is unchanged.
+
+### `lux-find`, `lux-du` and `lux-report`
+
+- **A comment on the last line of a configuration file** no longer
+  stops the tools with a syntax error when the file has no final
+  newline.
+- **Configuration values longer than 1023 bytes** (a long command, say)
+  keep their length; they were cut, silently.
+- **Fileclass checks:** a fileclass that names itself is an error ("refers
+  to itself"; it was accepted and matched nothing); a fileclass named
+  twice as a target of one rule is an error; names longer than 127 bytes
+  compare correctly; an invalid `modeguard_config` mask keeps the
+  default instead of the digits read before the error; a second policy
+  with an attribute-less status manager (two `basic` policies, say)
+  loads.
+- **An entry listed after one that vanished meanwhile** comes with its
+  attributes (it came with none).
+- **A filesystem path longer than 511 bytes** can be recorded in the
+  database's variables (`VARS`); the limit is the column's, 65,535 bytes.
 
 ### A Solar theme for the web UI
 
@@ -18,6 +42,22 @@ applied before the page first draws.
 - Dark, Light and Blue look exactly as before.
 - **Known issue (as for Blue):** the sign-in page, which the server draws
   before a theme is known, uses the dark styling in every theme.
+
+### Upgrading from 1.3.x
+
+Rebuild both source RPMs and `dnf upgrade`; the daemons restart on their
+own. Nothing changes in the configuration, the Robinhood database or the
+web UI's schema.
+
+### How 1.3.3 was tested
+
+- The side-by-side tests (`devenv.sh rust-test`): 3052 of 3052 cases,
+  the fixed ones checked against the correct result instead of C's;
+  configuration fuzzing (40,000 mutants) with every difference explained
+  by a fix, each fix reached; the Lustre build's 100 of 100.
+- Both source RPMs built, rebuilt and installed from a clean clone in a
+  fresh Rocky Linux 9.7 container; the web UI package's install test and
+  the smoke test pass.
 
 ## 1.3.2 (2026-12-07)
 
