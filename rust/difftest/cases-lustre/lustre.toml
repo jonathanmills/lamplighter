@@ -722,3 +722,41 @@ stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 files = ["/build/difftest-env/lustre/schema-*.conf"]
+
+# Stage 5c (doc/RUST-PLAN.md): the changelog reader's configuration (the
+# ChangeLog block), as c/cfgload.c (the Lustre build's modules) and the
+# Rust cfgload print it.
+
+[[case]]
+name = "changelog module: edge cases"
+reference = ["{cload}", "chglog", "{file}"]
+candidate = ["{rust}/examples/cfgload", "chglog", "{file}"]
+stderr = true
+files = ["{here}/config-cases/chglog/*.conf"]
+
+[[case]]
+name = "changelog module: templates, test suite and other configurations"
+reference = ["{cload}", "global,log,updt,lmgr,chglog", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,chglog", "{file}"]
+stderr = true
+files = ["{src}/doc/templates/**/*.conf", "{src}/tests/**/*.conf", "{here}/config-cases/*.conf",
+         "{here}/config-cases/modules/*.conf", "{here}/config-cases/scan/*.conf"]
+fixed = "C makes a comment on a last line without a newline a syntax error (flex's `$` needs the newline)"
+fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }
+
+[[case]]
+name = "changelog module: a reader id of 16 bytes or more"
+reference = ["{cload}", "chglog", "{file}"]
+candidate = ["{rust}/examples/cfgload", "chglog", "{file}"]
+stderr = true
+files = ["{here}/config-cases/chglog-fixed/reader_long.conf"]
+fixed = """C checked a reader id's length against MDT_NAME_MAX (32) instead of \
+READER_ID_MAX (16), and copied ids of 16 to 31 bytes past the end of its \
+16-byte buffer; it is the error C's own message describes"""
+[case.expect."reader_long.conf"]
+exit = [
+    "1",
+]
+stdout = [
+    "ERROR \"Error 36 reading changelog reader configuration:\\x0aClient id 'cl1234567890123456789' is too long (max length=16)\"",
+]

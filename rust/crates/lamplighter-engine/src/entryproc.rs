@@ -134,9 +134,12 @@ fn hash_size(max_count: u32) -> usize {
     PRIMES[..PRIMES.len() - 1].iter().copied().find(|&p| max_count <= p).unwrap_or(PRIMES[PRIMES.len() - 1]) as usize
 }
 
-/// id_hash64: the Murmur3 finalizer of fs_key ^ inode
+/// id_hash64: the Murmur3 finalizer of fs_key ^ inode (FID: seq ^ oid)
 fn id_hash64(id: &EntryId) -> u64 {
+    #[cfg(not(feature = "fid"))]
     let mut k = id.fs_key ^ id.inode;
+    #[cfg(feature = "fid")]
+    let mut k = id.seq ^ id.oid as u64;
     k ^= k >> 33;
     k = k.wrapping_mul(0xff51afd7ed558ccd);
     k ^= k >> 33;
@@ -621,6 +624,11 @@ impl<'a> EntryProcessor<'a> {
                 }
                 s.being_processed = false;
                 s.stage = n;
+                // EntryProcessor_SetEntryId (GET_FID): the id constraint is
+                // registered when the operation reaches a stage with one
+                if s.id.is_none() {
+                    s.id = op.entry_id;
+                }
                 s.op = Some(op);
             } else {
                 st.slots[idx].as_mut().expect("slot").being_processed = false;

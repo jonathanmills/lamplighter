@@ -145,6 +145,18 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
         $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -L"$L/lib64" -Wl,-rpath,"$L/lib64" -llustreapi \
         -lmariadb -lz -lpthread -ldl -lm -ljemalloc
     gcc -O1 -Wall -shared -fPIC -I"$L/include" -o /build/difftest-c-lustre/fakelustre.so "$here/c/fakelustre.c" -ldl
+    # the C cfgload of the Lustre build (its ChangeLog module, stage 5c)
+    gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$L/include" -I"$lr/include" \
+        -I"$lr/list_mgr" -I"$lr/cfg_parsing" -I"$lr/entry_processor" \
+        -DPOLICY_LOADER_C="\"$lr/policies/policy_loader.c\"" $(pkg-config --cflags glib-2.0) \
+        -o /build/difftest-c-lustre/cfgload "$here/c/cfgload.c" \
+        -Wl,--start-group "$lr/cfg_parsing/.libs/librbhcfg.a" "$lr/fs_scan/.libs/libfsscan.a" \
+        "$lr/entry_processor/.libs/libentryproc.a" "$lr/policies/.libs/libpolicies.a" \
+        "$lr/chglog_reader/.libs/libchglog_rd.a" \
+        "$lr/robinhood/.libs/librbhhelpers.a" "$lr/list_mgr/.libs/liblistmgr.a" "$lr/common/.libs/libcommontools.a" \
+        "$lr/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+        $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -L"$L/lib64" -Wl,-rpath,"$L/lib64" -llustreapi \
+        -lmariadb -lz -lpthread -ldl -lm -ljemalloc
     bash "$here/setup_lustre.sh" "$lref" /build/difftest-c-lustre/dbtest
 
     # the features configure gives a Lustre build (with Lustre/HSM)
@@ -160,7 +172,31 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
      LAMPLIGHTER_LUSTRE_VERSION="$(sed -n 's/^LVERSION = //p' "$lref/Makefile")" CARGO_TARGET_DIR="$target-lustre" \
      RUSTFLAGS="-L $L/lib64 -C link-arg=-Wl,-rpath,$L/lib64" \
      cargo build -q --release --locked --workspace --bins --examples --features "$features")
-    python3.12 "$here/difftest.py" --ref "$lref" --cur "$cur" --rust "$target-lustre/release" "$here"/cases-lustre/*.toml
+    python3.12 "$here/difftest.py" --ref "$lref" --cur "$cur" --rust "$target-lustre/release" \
+        --cload /build/difftest-c-lustre/cfgload "$here"/cases-lustre/*.toml
+    # Stage 5c: differential fuzzing of the ChangeLog module (Lustre builds)
+    (cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
+        --cdump /build/difftest-c-lustre/cfgload --rdump "$target-lustre/release/examples/cfgload" --args chglog \
+        --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
+        "$here/config-cases/chglog/*.conf" "$here/config-cases/chglog-fixed/*.conf" "$src/doc/templates/**/*.conf")
+
+    # Stage 5c: Lustre scans, the Rust engine against the engine reference's
+    # Lustre build (FIDs and layouts from c/fakelustre.so)
+    bash "$here/build_reference.sh" "$etag" lustre
+    elr=/build/reference/$etag-lustre/src
+    gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$L/include" -I"$elr/include" \
+        -I"$elr/list_mgr" -I"$elr/cfg_parsing" $(pkg-config --cflags glib-2.0) \
+        -o /build/difftest-c-lustre/dbtest-engine "$here/c/dbtest.c" \
+        -Wl,--start-group "$elr/cfg_parsing/.libs/librbhcfg.a" "$elr/fs_scan/.libs/libfsscan.a" \
+        "$elr/entry_processor/.libs/libentryproc.a" "$elr/policies/.libs/libpolicies.a" \
+        "$elr/chglog_reader/.libs/libchglog_rd.a" \
+        "$elr/robinhood/.libs/librbhhelpers.a" "$elr/list_mgr/.libs/liblistmgr.a" "$elr/common/.libs/libcommontools.a" \
+        "$elr/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+        $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -L"$L/lib64" -Wl,-rpath,"$L/lib64" -llustreapi \
+        -lmariadb -lz -lpthread -ldl -lm -ljemalloc
+    python3.12 "$here/scantest.py" --lustre --ref "/build/reference/$etag-lustre" \
+        --dbtest /build/difftest-c-lustre/dbtest-engine \
+        --cand "${SCAN_CANDIDATE:-$target-lustre/release/examples/lamplighter}" "$here"/scan-cases-lustre/*.toml
 
     # The C daemon's changelog processing (not a Rust comparison: the Rust
     # changelog reader is stage 5c): the current engine, Lustre build, on

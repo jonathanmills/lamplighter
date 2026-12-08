@@ -3,7 +3,7 @@
 // Translated from Robinhood's src/robinhood/rbh_daemon.c (main, for
 // --scan --once) (Copyright (C) CEA/DAM, CeCILL-C).
 
-//! The one-shot scan of a POSIX build (see main.rs). What lives as long
+//! The one-shot scan (see main.rs), POSIX or Lustre. What lives as long
 //! as the daemon (the configuration, the schema, the entry processor and
 //! the scanner) is 'static, for the daemon's detached threads.
 
@@ -163,6 +163,9 @@ pub fn main() {
     let mut ctx = Ctx::new(log.clone(), schema, pols, updt, ep, lmgr_cfg, g.fs_path.clone(), fs.root_id,
         g.uid_gid_as_numbers);
     ctx.sm_cfgs = loaded.smi.clone().unwrap_or_default();
+    ctx.fs = fs.clone();
+    ctx.is_lustre = g.fs_type == b"lustre";
+    ctx.lustre_projid = g.lustre_projid;
     let entryproc: &'static EntryProcessor = Box::leak(Box::new(EntryProcessor::new(ctx)));
     let _ = d.entryproc.set(entryproc);
     // the settings the threads read, which a reload changes (fileclass
@@ -190,6 +193,8 @@ pub fn main() {
     scanner.reg = Some(&loaded.registry);
     scanner.fsname = fs.fsname.clone();
     scanner.cfg_path = config.clone();
+    scanner.fs = fs.clone();
+    scanner.is_lustre = g.fs_type == b"lustre";
     let scanner: &'static Scanner = Box::leak(Box::new(scanner));
     let _ = d.scanner.set(scanner);
     logs::display(&log, LVL_VERB, MAIN_TAG, b"FS Scan module successfully initialized");

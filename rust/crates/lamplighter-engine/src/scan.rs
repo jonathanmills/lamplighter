@@ -119,6 +119,10 @@ pub struct Scanner<'a> {
     pub reg: Option<&'a lamplighter_config::smi::Registry>,
     pub fsname: Vec<u8>,
     pub cfg_path: Vec<u8>,
+    /// the filesystem (its .lustre directories, FID builds)
+    pub fs: lamplighter_listmgr::fsinfo::FsInfo,
+    /// is_lustre_fs
+    pub is_lustre: bool,
     /// fsdev
     root_dev: AtomicU64,
     /// fsscan_flags & RUNFLG_NO_GC (a directory that cannot be read sets it)
@@ -202,7 +206,7 @@ impl<'a> Scanner<'a> {
         let stack = Stack { at_depth: vec![Vec::new(); MAX_TASK_DEPTH + 1], max_task_depth: 0, count: 0, stop: false };
         Scanner {
             log, g, cfg, lmgr_cfg, fs_key, numbers: g.uid_gid_as_numbers, partial_scan_root, reg: None,
-            fsname: Vec::new(), cfg_path: Vec::new(), root_dev: AtomicU64::new(root_dev), nogc: AtomicBool::new(nogc),
+            fsname: Vec::new(), cfg_path: Vec::new(), fs: Default::default(), is_lustre: false, root_dev: AtomicU64::new(root_dev), nogc: AtomicBool::new(nogc),
             noatime_permitted: AtomicBool::new(true), st: Mutex::new(st), stack: Mutex::new(stack),
             stack_cv: Condvar::new(), finished: Mutex::new(false), finished_cv: Condvar::new(),
             force_stop: AtomicBool::new(false),
@@ -577,6 +581,13 @@ impl<'a> Scanner<'a> {
     /// ignore_entry
     fn ignore_entry(&self, schema: &lamplighter_listmgr::schema::Schema, path: &[u8], name: &[u8], depth: u32,
                     st: &libc::stat) -> bool {
+        #[cfg(feature = "fid")]
+        for dir in [self.fs.dot_lustre_dir(), self.fs.fid_dir()] {
+            if path == dir.as_slice() {
+                self.display(LVL_DEBUG, &cat!(b"Ignoring '", path, b"'"));
+                return true;
+            }
+        }
         let mut a = AttrSet::default();
         a.mask.set_index(ATTR_INDEX_NAME);
         a.name = name.to_vec();
@@ -585,6 +596,10 @@ impl<'a> Scanner<'a> {
         a.mask.set_index(ATTR_INDEX_DEPTH);
         a.depth = depth;
         stat2attrs(st, &mut a, self.numbers, setting::last_access_only_atime(self.g.last_access_only_atime));
+        // (the id is not known yet in FID builds)
+        #[cfg(feature = "fid")]
+        let id = EntryId::default();
+        #[cfg(not(feature = "fid"))]
         let id = EntryId { fs_key: self.fs_key, inode: st.st_ino };
         let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: None, no_warning: false,
                              fs_path: &self.g.fs_path, reg: Some(schema.reg) };
@@ -643,6 +658,47 @@ impl<'a> Scanner<'a> {
         Ok(fd)
     }
 
+    /// path2id: a directory's id (its FID, or fs_key and inode)
+    fn path2id(&self, path: &[u8], st: &libc::stat) -> Result<EntryId, i32> {
+        #[cfg(feature = "fid")]
+        {
+            let _ = st;
+            lamplighter_listmgr::lustre::path2fid(&self.log, path)
+        }
+        #[cfg(not(feature = "fid"))]
+        {
+            let _ = path;
+            Ok(EntryId { fs_key: self.fs_key, inode: st.st_ino })
+        }
+    }
+
+    /// openat_noatime(rddir = false): an entry, to get its FID. Without
+    /// the parent's descriptor (-1: the entries of a partial scan's path)
+    /// it fails, as in C, and GET_FID gets the FID by path.
+    #[cfg(feature = "fid")]
+    fn open_entry(&self, pfd: i32, name: &[u8]) -> i32 {
+        let p = cs(name);
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW;
+        let mut had_eperm = false;
+        let mut fd = -1;
+        // SAFETY: a valid path (and an open directory)
+        let open = |f: i32| unsafe { libc::openat(pfd, p.as_ptr(), f) };
+        if self.noatime_permitted.load(Ordering::Relaxed) {
+            fd = open(flags | libc::O_NOATIME);
+            if fd < 0 && errno() == libc::EPERM {
+                had_eperm = true;
+            }
+        }
+        if fd < 0 {
+            fd = open(flags);
+        }
+        if had_eperm && fd >= 0 {
+            self.display(LVL_DEBUG, b"openat failed with O_NOATIME, but was successful without it: disabling NOATIME.");
+            self.noatime_permitted.store(false, Ordering::Relaxed);
+        }
+        fd
+    }
+
     /// check_dir_error: a directory that cannot be read disables GC
     fn check_dir_error(&self, rc: i32) {
         if rc != 0 && rc.abs() != libc::ENOENT && rc.abs() != libc::ESTALE {
@@ -654,9 +710,13 @@ impl<'a> Scanner<'a> {
     /// create_child_task: a task for a subdirectory, a child of `parent`
     /// (whose id is `parent_id`), on the stack
     fn create_child_task(&self, path: Vec<u8>, st: libc::stat, parent: &Arc<Task>, parent_id: EntryId,
-                         scan_root: Option<Vec<u8>>, entryname: Option<&[u8]>) {
+                         scan_root: Option<Vec<u8>>, entryname: Option<&[u8]>) -> i32 {
+        let dir_id = match self.path2id(&path, &st) {
+            Ok(id) => id,
+            Err(rc) => return rc,
+        };
         let task = Task {
-            dir_id: EntryId { fs_key: self.fs_key, inode: st.st_ino },
+            dir_id,
             dir_md: st,
             depth: parent.depth + 1,
             parent: Some(parent.clone()),
@@ -670,6 +730,7 @@ impl<'a> Scanner<'a> {
         // AddChildTask, then InsertTask_to_Stack
         lock(&parent.tree).0 += 1;
         self.insert_task(Arc::new(task));
+        0
     }
 
     /// process_one_entry: stat an entry, then a child task for a
@@ -693,23 +754,36 @@ impl<'a> Scanner<'a> {
         } else {
             lstat(&path)
         };
+        #[allow(unused_mut)]
+        let mut no_md = false;
         let st = match st {
             Ok(st) => st,
+            // an entry on a disconnected OST: pushed anyhow, so that its
+            // information in the database is not lost
+            #[cfg(feature = "lustre")]
+            Err(rc) if self.is_lustre && rc == -libc::ESHUTDOWN => {
+                self.display(LVL_EVENT, &cat!(b"Entry ", path, b" is on inactive OST or MDT. Cannot get its attributes."));
+                no_md = true;
+                // SAFETY: a plain C struct, all zeroes (no attribute is read
+                // from it)
+                unsafe { std::mem::zeroed() }
+            }
             Err(rc) => {
                 self.display(LVL_MAJOR, &cat!(b"failed to stat ", path, b" (", strerror(-rc).as_bytes(), b"): entry ignored"));
                 return rc;
             }
         };
-        if self.ignore_entry(ep.ctx.schema, &path, name, task.depth, &st) {
-            self.display(LVL_DEBUG, &cat!(path, b" matches an 'ignore' rule. Skipped."));
-            return 0;
-        }
-        if self.check_entry_dev(st.st_dev, &path, false) != 0 {
-            return 0;
-        }
-        if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-            self.create_child_task(path, st, task, dir_id, None, Some(name));
-            return 0;
+        if !no_md {
+            if self.ignore_entry(ep.ctx.schema, &path, name, task.depth, &st) {
+                self.display(LVL_DEBUG, &cat!(path, b" matches an 'ignore' rule. Skipped."));
+                return 0;
+            }
+            if self.check_entry_dev(st.st_dev, &path, false) != 0 {
+                return 0;
+            }
+            if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+                return self.create_child_task(path, st, task, dir_id, None, Some(name));
+            }
         }
         let t = now() as u32;
         let mut a = AttrSet::default();
@@ -718,20 +792,91 @@ impl<'a> Scanner<'a> {
         a.mask.set_index(ATTR_INDEX_NAME);
         a.name = name.to_vec();
         a.mask.set_index(ATTR_INDEX_FULLPATH);
-        a.fullpath = path;
+        a.fullpath = path.clone();
         a.mask.set_index(ATTR_INDEX_INVALID);
         a.invalid = false;
         a.mask.set_index(ATTR_INDEX_DEPTH);
         a.depth = task.depth;
-        stat2attrs(&st, &mut a, self.numbers, setting::last_access_only_atime(self.g.last_access_only_atime));
+        if !no_md {
+            stat2attrs(&st, &mut a, self.numbers, setting::last_access_only_atime(self.g.last_access_only_atime));
+        }
         a.mask.set_index(ATTR_INDEX_MD_UPDATE);
         a.md_update = t;
         a.mask.set_index(ATTR_INDEX_PATH_UPDATE);
         a.path_update = t;
-        let op = Op { entry_id: Some(EntryId { fs_key: self.fs_key, inode: st.st_ino }), fs_attrs: a,
-                      ..Op::default() };
-        ep.push(op, STAGE_GET_INFO_DB);
+        #[cfg(not(feature = "fid"))]
+        let (entry_id, stage) = (Some(EntryId { fs_key: self.fs_key, inode: st.st_ino }), STAGE_GET_INFO_DB);
+        #[cfg(feature = "fid")]
+        let (entry_id, stage) = self.entry_fid(parentfd, name);
+        #[cfg(feature = "lustre")]
+        {
+            let is_reg = !no_md && st.st_mode & libc::S_IFMT == libc::S_IFREG;
+            // the stripes now, faster than later in the pipeline (which
+            // tries again if this fails); every scan, as layouts change
+            // (HAVE_LLAPI_FSWAP_LAYOUTS). (C asked the parent's descriptor
+            // even without one, for a partial scan's path, and failed: the
+            // path is asked then.)
+            if no_md || is_reg {
+                let r = if parentfd != -1 {
+                    lamplighter_listmgr::lustre::stripe_by_dirfd(&self.log, parentfd, name)
+                } else {
+                    lamplighter_listmgr::lustre::stripe_by_path(&self.log, &path)
+                };
+                match r {
+                    Ok((info, items)) => {
+                        a.mask.set_index(ATTR_INDEX_STRIPE_INFO);
+                        a.mask.set_index(ATTR_INDEX_STRIPE_ITEMS);
+                        a.stripe_info = info;
+                        a.stripe_items = items;
+                    }
+                    // (not set: the pipeline gets them)
+                    Err(_) => {}
+                }
+            }
+            if self.g.lustre_projid && is_reg {
+                self.get_projid(&mut a, &path, &entry_id.unwrap_or_default(), FSSCAN_TAG, b"");
+            }
+        }
+        let op = Op { entry_id, fs_attrs: a, ..Op::default() };
+        ep.push(op, stage);
         0
+    }
+
+    /// The FID of a scanned entry, from its descriptor: then the operation
+    /// starts at GET_INFO_DB, else at GET_FID (which asks its path)
+    #[cfg(feature = "fid")]
+    fn entry_fid(&self, parentfd: i32, name: &[u8]) -> (Option<EntryId>, usize) {
+        let fd = self.open_entry(parentfd, name);
+        if fd < 0 {
+            let e = errno();
+            self.display(LVL_DEBUG, &cat!(format!("openat failed on <parent_fd={parentfd}>/").as_bytes(), name, b": ",
+                strerror(e).as_bytes()));
+            return (None, crate::pipeline::STAGE_GET_FID);
+        }
+        let out = match lamplighter_listmgr::lustre::fd2fid(&self.log, fd) {
+            Ok(id) => (Some(id), STAGE_GET_INFO_DB),
+            Err(rc) => {
+                self.display(LVL_DEBUG, &cat!(format!("fd2fid failed on <parent_fd={parentfd}>/").as_bytes(), name,
+                    b": ", strerror(-rc).as_bytes()));
+                (None, crate::pipeline::STAGE_GET_FID)
+            }
+        };
+        // SAFETY: our own descriptor
+        unsafe { libc::close(fd) };
+        out
+    }
+
+    /// lustre_project_get_id for a scanned entry (`what`: b"" or b"dir ")
+    #[cfg(feature = "lustre")]
+    fn get_projid(&self, a: &mut AttrSet, path: &[u8], id: &EntryId, _tag: &str, what: &[u8]) {
+        let rc = lamplighter_listmgr::lustre::project_get_id(&self.log, path);
+        if rc < 0 {
+            self.display(LVL_MAJOR, &cat!(b"Failed to get lustre projid for ", what, path, format!(": error {rc}")));
+        } else {
+            self.display(LVL_FULL, &cat!(format!("{}: projid={rc} for ", id.to_str()).as_bytes(), path));
+            a.mask.set_index(ATTR_INDEX_PROJID);
+            a.projid = rc as u32;
+        }
     }
 
     /// process_one_dir: read a directory, each entry processed
@@ -805,7 +950,10 @@ impl<'a> Scanner<'a> {
                 }
             };
             self.display(LVL_FULL, &cat!(b"Pushing dir '", path, b"' to reach sub-tree '", dir, b"'"));
-            self.create_child_task(path, st, task, dir_id, Some(dir), None);
+            let rc = self.create_child_task(path, st, task, dir_id, Some(dir), None);
+            if rc != 0 {
+                return rc;
+            }
         }
         0
     }
@@ -826,7 +974,13 @@ impl<'a> Scanner<'a> {
             if self.check_entry_dev(dir_md.st_dev, &task.path, true) != 0 {
                 dir_md.st_dev = self.root_dev.load(Ordering::Relaxed);
             }
-            dir_id = EntryId { fs_key: self.fs_key, inode: dir_md.st_ino };
+            dir_id = match self.path2id(&task.path, &dir_md) {
+                Ok(id) => id,
+                Err(rc) => {
+                    *nb_errors += 1;
+                    return rc;
+                }
+            };
         }
         let partial = task.partial_scan_root.clone().filter(|r| task.path.len() < r.len());
         if let Some(root) = partial {
@@ -871,6 +1025,10 @@ impl<'a> Scanner<'a> {
             a.mask.set_index(ATTR_INDEX_DIRCOUNT);
             a.dircount = *nb_entries;
             stat2attrs(&dir_md, &mut a, self.numbers, setting::last_access_only_atime(self.g.last_access_only_atime));
+            #[cfg(feature = "lustre")]
+            if self.g.lustre_projid {
+                self.get_projid(&mut a, &task.path, &dir_id, FSSCAN_TAG, b"dir ");
+            }
             a.mask.set_index(ATTR_INDEX_MD_UPDATE);
             a.mask.set_index(ATTR_INDEX_PATH_UPDATE);
             a.md_update = t;

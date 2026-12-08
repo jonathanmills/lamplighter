@@ -69,7 +69,7 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c and the FID parts wait for Lustre. Merged to `master` unfinished for 1.1 (test programs only) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan on the stand-in (2026-12-08), the changelog reader next. Merged to `master` unfinished for 1.1 (test programs only) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
@@ -337,6 +337,27 @@ Stage 5 is done in three steps:
   paths and the link EA; `chglogtest.py` uses it to test the C daemon's
   handling of migrations (MIGRT), and the Rust reader can be compared
   with C on the same records.
+- **5c.1, the Lustre scan (2026-12-08, in progress):** the Lustre build
+  of the Rust engine scans by FID (from each entry's descriptor, else the
+  pipeline's GET_FID; directories by path), leaves `.lustre` out, reads
+  layouts (the directory's `IOC_MDC_GETFILESTRIPE` during the scan, by
+  path in the pipeline; v1, v3 and composite layouts, the last
+  initialised component kept, as C does), writes them to `STRIPE_INFO`
+  and `STRIPE_ITEMS`, checks them by generation at each rescan, and gets
+  Lustre project ids. The stand-in now gives layouts per file
+  (`$LL_FAKE_STRIPES`, built with Lustre's own structures, so the Rust
+  offsets are checked against the headers) and resolves
+  `.lustre/fid/<FID>/<name>` and `readlink`. `scantest.py --lustre`
+  compares the Lustre builds of both engines (`scan-cases-lustre/`,
+  reference v1.2.0): identical, or the correct result for two C bugs
+  (below). Next: the changelog reader.
+- **5c.2a, the ChangeLog configuration (2026-12-08):** the `ChangeLog`
+  block (the MDTs and their reader ids, the batching and commit
+  parameters) and what a reload logs. Compared with the Lustre build's C
+  modules (`cfgload`, v1.0.0, whose `chglog_reader_config.c` is v1.2.0's)
+  on 26 edge cases and every template and test configuration, and fuzzed
+  (30,000 mutants): identical, or the correct result for one C bug
+  (below).
 
 ## Stage 1: how the parser was made identical
 
@@ -561,6 +582,24 @@ of 2026-12-07); each has a case that checks the correct result.
 - **`--class-info` and `--project-info` ignored `-F`** (C passed no
   options to that report). They take it now; it changes no output, since
   these groupings never read the accounting table.
+- **A composite layout without components crashed the daemon** (stage
+  5c). C set an empty stripe, then read component 0 anyway: in an empty
+  layout its offset is the composite layout itself, so C recursed until
+  the stack ran out (SIGSEGV, seen on the stand-in). The Rust code
+  reports no stripe, as for a file without a layout.
+- **A partial scan missed a changed layout** (stage 5c). The entries on a
+  partial scan's path are read without their directory's descriptor; C
+  asked their layout through it anyway (-1), failed with EBADF, logged a
+  critical error, and the pipeline then kept the database's layout
+  without checking its generation. The Rust code asks by path, so the
+  new layout is stored. (The FID still comes through GET_FID, as in C:
+  the result is the same.)
+- **A changelog reader id of 16 to 31 bytes overflowed its buffer**
+  (stage 5c). C checked `reader_id` against `MDT_NAME_MAX` (32) instead of
+  `READER_ID_MAX` (16), and copied it past the end of its 16-byte buffer,
+  into the next MDT's name, which then overwrote it (the fuzzer shows
+  ids like `on_event_periodiMDT0001`). It is the error C's own message
+  describes, "Client id '...' is too long (max length=16)".
 
 ## Stage 5b: undefined behaviour in the C code
 

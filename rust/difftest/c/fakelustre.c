@@ -31,8 +31,8 @@
  *   n-th, by the length of the entry's name), and fid2path resolves a
  *   stripe FID to the directory's path, while path2fid gives its master
  *   FID;
- * - "<mount>/.lustre/fid/<FID>" paths work with lstat(), stat(), open()
- *   and the xattr calls, and the trusted.link xattr (an entry's parent FID
+ * - "<mount>/.lustre/fid/<FID>" paths work with lstat(), stat(), open(),
+ *   readlink() and the xattr calls, and the trusted.link xattr (an entry's parent FID
  *   and name, the link EA) is made from the entry's path;
  * - $LL_FAKE_CHANGELOG names a file of changelog records, one per line,
  *       <MDT> <index> <type> <flags> t=<FID> [p=<FID> <name> [s=<FID> sp=<FID> <sname>]]
@@ -45,7 +45,18 @@
  *   there ("<MDT> <reader> <endrec> <thread> <rc>"); $LL_FAKE_CLEARED, a
  *   file of "<MDT device> <record>" lines, sets where the pointers start
  *   (another process using the same reader id cleared that far);
- * - llapi_file_get_stripe() reports no layout (-ENODATA).
+ * - layouts: llapi_file_get_stripe() and the directory ioctl
+ *   IOC_MDC_GETFILESTRIPE (a name in the directory) report no layout
+ *   (-ENODATA), unless $LL_FAKE_STRIPES names a file of
+ *   "<path below the mount> <layout>" lines, a layout being
+ *       v1 <size> <count> <gen> [<pattern>] [obj=<ost>:<id>:<seq>:<gen> ...]
+ *       v3 <size> <count> <gen> <pool> [<pattern>] [obj=...]
+ *       comp <gen> @<flags> v1|v3 ... [@<flags> v1|v3 ...]
+ *       magic=<hex>       (a layout of an unknown kind)
+ *       err=<errno>       (the call fails with it)
+ *   numbers in C syntax (0x...), "-" an empty pool name. The layouts are
+ *   built with Lustre's own structures (struct lov_user_md_v1, _v3,
+ *   lov_comp_md_v1), so the Rust side's offsets are checked too.
  */
 
 #define _GNU_SOURCE
@@ -64,6 +75,7 @@
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <endian.h>
 #include <linux/lustre/lustre_user.h>
 #include <linux/lustre/lustre_idl.h>
@@ -283,8 +295,8 @@ static int rel_of(const struct lu_fid *fid, char *rel, size_t len)
     return 0;
 }
 
-/* "<mount>/.lustre/fid/<FID>" -> the entry's real path (in buf), or the
- * path itself; NULL with errno set if the FID is unknown */
+/* "<mount>/.lustre/fid/<FID>[/<name>...]" -> the entry's real path (in
+ * buf), or the path itself; NULL with errno set if the FID is unknown */
 static const char *real_path(const char *path, char *buf, size_t len)
 {
     const char *rel = path && fake_on() ? below(path) : NULL;
@@ -303,7 +315,9 @@ static const char *real_path(const char *path, char *buf, size_t len)
         errno = -rc;
         return NULL;
     }
-    snprintf(buf, len, "%s%s%s", mnt, *r ? "/" : "", r);
+    /* a name below the FID's directory (GET_FID's "<parent FID>/<name>") */
+    const char *rest = strchr(rel + 12, '/');
+    snprintf(buf, len, "%s%s%s%s", mnt, *r ? "/" : "", r, rest ? rest : "");
     return buf;
 }
 
@@ -414,6 +428,13 @@ int llapi_fid2path(const char *device, const char *fidstr, char *path, int pathl
     const char *p_ = real_path(path, buf_, sizeof(buf_)); \
     if (!p_) \
         return -1
+
+ssize_t readlink(const char *path, char *out, size_t size)
+{
+    REAL(ssize_t, readlink, (const char *, char *, size_t));
+    MAPPED(path);
+    return real_readlink(p_, out, size);
+}
 
 int lstat(const char *path, struct stat *st)
 {
@@ -548,12 +569,174 @@ ssize_t getxattr(const char *path, const char *name, void *value, size_t size)
     return real_getxattr(p_, name, value, size);
 }
 
+/* --- layouts, from $LL_FAKE_STRIPES ------------------------------------- */
+
+#define LUM_MAX (sizeof(struct lov_user_md_v3) + 2000 * sizeof(struct lov_user_ost_data_v1))
+
+/* one plain layout (v1 or v3) from the tokens at *t, written at `out`;
+ * its size, or -1 */
+static ssize_t plain_layout(char ***t, char *out, size_t room)
+{
+    char **tok = *t;
+    int v3 = !strcmp(tok[0], "v3");
+    size_t head = v3 ? sizeof(struct lov_user_md_v3) : sizeof(struct lov_user_md_v1);
+    struct lov_user_md_v1 *l1 = (void *)out;
+    struct lov_user_md_v3 *l3 = (void *)out;
+    struct lov_user_ost_data_v1 *objs;
+    int n = 0;
+
+    if (strcmp(tok[0], "v1") && !v3)
+        return -1;
+    if (!tok[1] || !tok[2] || !tok[3] || (v3 && !tok[4]) || room < head)
+        return -1;
+    memset(out, 0, head);
+    l1->lmm_magic = v3 ? LOV_USER_MAGIC_V3 : LOV_USER_MAGIC_V1;
+    l1->lmm_stripe_size = strtoul(tok[1], NULL, 0);
+    l1->lmm_stripe_count = strtoul(tok[2], NULL, 0);
+    l1->lmm_layout_gen = strtoul(tok[3], NULL, 0);
+    l1->lmm_pattern = LOV_PATTERN_RAID0;
+    tok += 4;
+    if (v3) {
+        if (strcmp(tok[0], "-"))
+            strncpy(l3->lmm_pool_name, tok[0], sizeof(l3->lmm_pool_name));
+        tok++;
+    }
+    objs = v3 ? l3->lmm_objects : l1->lmm_objects;
+    if (*tok && **tok != '@' && strncmp(*tok, "obj=", 4)) {
+        l1->lmm_pattern = strtoul(*tok, NULL, 0);
+        tok++;
+    }
+    for (; *tok && !strncmp(*tok, "obj=", 4); tok++, n++) {
+        unsigned long long id, seq;
+        unsigned int ost, gen;
+
+        if (head + (n + 1) * sizeof(*objs) > room)
+            return -1;
+        if (sscanf(*tok + 4, "%i:%lli:%lli:%i", &ost, &id, &seq, &gen) != 4)
+            return -1;
+        memset(&objs[n], 0, sizeof(objs[n]));
+        objs[n].l_ost_idx = ost;
+        objs[n].l_ost_gen = gen;
+        objs[n].l_ost_oi.oi.oi_id = id;
+        objs[n].l_ost_oi.oi.oi_seq = seq;
+    }
+    *t = tok;
+    return head + n * sizeof(*objs);
+}
+
+/* the layout of `path` in `out` (LUM_MAX bytes): 0, -errno, or 1 when the
+ * stand-in has nothing to say about it (not below the mount point) */
+static int fake_layout(const char *path, void *out)
+{
+    const char *f = getenv("LL_FAKE_STRIPES");
+    const char *rel;
+    char buf[4096], line[8192];
+    FILE *fp;
+    int rc = -ENODATA;
+
+    if (!(path = real_path(path, buf, sizeof(buf))))
+        return -errno;
+    if (!(rel = below(path)))
+        return 1;
+    if (!f || !(fp = fopen(f, "r")))
+        return -ENODATA;
+    while (fgets(line, sizeof(line), fp)) {
+        char *tok[512], **t, *save = NULL;
+        int n = 0;
+
+        for (char *w = strtok_r(line, " \t\n", &save); w && n < 511; w = strtok_r(NULL, " \t\n", &save))
+            tok[n++] = w;
+        tok[n] = NULL;
+        if (n < 2 || strcmp(tok[0], rel))
+            continue;
+        t = tok + 1;
+        memset(out, 0, LUM_MAX);
+        if (!strncmp(*t, "err=", 4)) {
+            rc = -atoi(*t + 4);
+        } else if (!strncmp(*t, "magic=", 6)) {
+            *(uint32_t *)out = strtoul(*t + 6, NULL, 16);
+            rc = 0;
+        } else if (!strcmp(*t, "comp") && t[1]) {
+            struct lov_comp_md_v1 *lcm = out;
+            int count = 0;
+            size_t at;
+
+            for (char **c = t + 2; *c; c++)
+                count += **c == '@';
+            lcm->lcm_magic = LOV_USER_MAGIC_COMP_V1;
+            lcm->lcm_layout_gen = strtoul(t[1], NULL, 0);
+            lcm->lcm_entry_count = count;
+            at = sizeof(*lcm) + count * sizeof(lcm->lcm_entries[0]);
+            t += 2;
+            rc = 0;
+            for (int i = 0; i < count && rc == 0; i++) {
+                ssize_t len;
+
+                lcm->lcm_entries[i].lcme_id = i + 1;
+                lcm->lcm_entries[i].lcme_flags = strtoul(*t + 1, NULL, 0);
+                t++;
+                len = *t ? plain_layout(&t, (char *)out + at, LUM_MAX - at) : -1;
+                if (len < 0) {
+                    rc = -EINVAL;
+                    break;
+                }
+                lcm->lcm_entries[i].lcme_offset = at;
+                lcm->lcm_entries[i].lcme_size = len;
+                at += len;
+            }
+            lcm->lcm_size = at;
+        } else {
+            rc = plain_layout(&t, out, LUM_MAX) < 0 ? -EINVAL : 0;
+        }
+        break;
+    }
+    fclose(fp);
+    return rc;
+}
+
 int llapi_file_get_stripe(const char *path, struct lov_user_md *lum)
 {
     REAL(int, llapi_file_get_stripe, (const char *, struct lov_user_md *));
+    int rc;
+
     if (!fake_on())
         return real_llapi_file_get_stripe(path, lum);
-    return -ENODATA;
+    rc = fake_layout(path, lum);
+    return rc == 1 ? -ENODATA : rc;
+}
+
+/* IOC_MDC_GETFILESTRIPE on a directory: the layout of the name in the
+ * buffer */
+int ioctl(int fd, unsigned long req, ...)
+{
+    REAL(int, ioctl, (int, unsigned long, ...));
+    va_list ap;
+    void *arg;
+
+    va_start(ap, req);
+    arg = va_arg(ap, void *);
+    va_end(ap);
+    if (fake_on() && req == IOC_MDC_GETFILESTRIPE && arg) {
+        char link[64], dir[4096], path[8192];
+        ssize_t n;
+        int rc;
+
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        n = readlink(link, dir, sizeof(dir) - 1);
+        if (n > 0) {
+            dir[n] = '\0';
+            snprintf(path, sizeof(path), "%s/%s", dir, (char *)arg);
+            rc = fake_layout(path, arg);
+            if (rc != 1) {
+                if (rc < 0) {
+                    errno = -rc;
+                    return -1;
+                }
+                return 0;
+            }
+        }
+    }
+    return real_ioctl(fd, req, arg);
 }
 
 /* --- changelogs, from $LL_FAKE_CHANGELOG --------------------------------- */

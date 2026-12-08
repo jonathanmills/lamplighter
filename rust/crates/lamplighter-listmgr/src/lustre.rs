@@ -40,6 +40,9 @@ extern "C" {
     #[cfg(feature = "fid")]
     fn llapi_path2fid(path: *const c_char, fid: *mut EntryId) -> c_int;
     #[cfg(feature = "fid")]
+    fn llapi_fd2fid(fd: c_int, fid: *mut EntryId) -> c_int;
+    fn llapi_file_get_stripe(path: *const c_char, lum: *mut c_void) -> c_int;
+    #[cfg(feature = "fid")]
     fn llapi_fid2path(device: *const c_char, fidstr: *const c_char, path: *mut c_char, pathlen: c_int,
                       recno: *mut i64, linkno: *mut c_int) -> c_int;
 }
@@ -192,4 +195,220 @@ pub fn project_get_id(log: &LogState, path: &[u8]) -> i32 {
         libc::close(fd);
         rc
     }
+}
+
+/// Lustre_GetFidByFd
+#[cfg(feature = "fid")]
+pub fn fd2fid(log: &LogState, fd: c_int) -> Result<EntryId, i32> {
+    let mut id = EntryId::default();
+    // SAFETY: an open descriptor and a struct lu_fid.
+    let rc = unsafe { llapi_fd2fid(fd, &mut id) };
+    if rc != 0 && rc != -libc::ENOENT && rc != -libc::ESTALE {
+        logs::display(log, LVL_DEBUG, "Fd2Fid", format!("llapi_fd2fid()={rc}").as_bytes());
+    }
+    if rc != 0 { Err(rc) } else { Ok(id) }
+}
+
+// --- stripes ---------------------------------------------------------------
+//
+// The layouts liblustreapi returns (struct lov_user_md_v1, _v3,
+// lov_comp_md_v1 and their entries), read at the offsets of Lustre's
+// headers. rust/difftest/c/lumoffs.c prints those offsets from the
+// headers a build uses, and the side-by-side tests check them against
+// these constants.
+
+/// LOV_USER_MAGIC_V1, _V3, _COMP_V1
+pub const LOV_USER_MAGIC_V1: u32 = 0x0bd1_0bd0;
+pub const LOV_USER_MAGIC_V3: u32 = 0x0bd3_0bd0;
+pub const LOV_USER_MAGIC_COMP_V1: u32 = 0x0bd6_0bd0;
+pub const LOV_PATTERN_F_RELEASED: u32 = 0x8000_0000;
+pub const LCME_FL_INIT: u32 = 0x10;
+/// LOV_MAXPOOLNAME
+pub const LOV_MAXPOOLNAME: usize = 15;
+/// LUM_SIZE_MAX: sizeof(struct lov_user_md_v3) + LOV_MAX_STRIPE_COUNT objects
+pub const LUM_SIZE_MAX: usize = 48 + 2000 * 24;
+/// IOC_MDC_GETFILESTRIPE: _IOWR('i', 21, struct lov_user_md *)
+pub const IOC_MDC_GETFILESTRIPE: u64 = 0xc008_6915;
+
+/// Offsets in the layouts: (lov_user_md: magic, pattern, stripe_size,
+/// stripe_count, layout_gen, objects; v3: pool_name, objects; an object:
+/// size, oi_id, oi_seq, ost_gen, ost_idx; lov_comp_md_v1: layout_gen,
+/// entry_count, entries; an entry: size, flags, offset)
+pub mod off {
+    pub const LMM_MAGIC: usize = 0;
+    pub const LMM_PATTERN: usize = 4;
+    pub const LMM_STRIPE_SIZE: usize = 24;
+    pub const LMM_STRIPE_COUNT: usize = 28;
+    pub const LMM_LAYOUT_GEN: usize = 30;
+    pub const LMM_OBJECTS_V1: usize = 32;
+    pub const LMM_POOL_NAME: usize = 32;
+    pub const LMM_OBJECTS_V3: usize = 48;
+    pub const OBJ_SIZE: usize = 24;
+    pub const OBJ_OI_ID: usize = 0;
+    pub const OBJ_OI_SEQ: usize = 8;
+    pub const OBJ_OST_GEN: usize = 16;
+    pub const OBJ_OST_IDX: usize = 20;
+    pub const LCM_LAYOUT_GEN: usize = 8;
+    pub const LCM_ENTRY_COUNT: usize = 14;
+    pub const LCM_ENTRIES: usize = 32;
+    pub const LCME_SIZE: usize = 48;
+    pub const LCME_FLAGS: usize = 4;
+    pub const LCME_OFFSET: usize = 24;
+}
+
+/// TAG_STRIPE
+const TAG_STRIPE: &str = "GetStripe";
+
+fn u16_at(b: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_ne_bytes(b.get(o..o + 2)?.try_into().ok()?))
+}
+fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_ne_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+fn u64_at(b: &[u8], o: usize) -> Option<u64> {
+    Some(u64::from_ne_bytes(b.get(o..o + 8)?.try_into().ok()?))
+}
+
+/// set_empty_stripe
+pub fn empty_stripe() -> (crate::attrset::StripeInfo, Vec<crate::attrset::StripeItem>) {
+    // (VALID_NOSTRIPE: HAVE_LLAPI_FSWAP_LAYOUTS, every Lustre since 2.4)
+    (crate::attrset::StripeInfo { validator: -1, ..Default::default() }, Vec::new())
+}
+
+/// objects2stripe_items
+fn objects(lum: &[u8], at: usize, count: usize) -> Option<Vec<crate::attrset::StripeItem>> {
+    (0..count).map(|i| {
+        let o = at + i * off::OBJ_SIZE;
+        Some(crate::attrset::StripeItem {
+            obj_id: u64_at(lum, o + off::OBJ_OI_ID)?,
+            obj_seq: u64_at(lum, o + off::OBJ_OI_SEQ)?,
+            ost_gen: u32_at(lum, o + off::OBJ_OST_GEN)?,
+            ost_idx: u32_at(lum, o + off::OBJ_OST_IDX)?,
+        })
+    }).collect()
+}
+
+/// fill_stripe_info: the stripe information of a layout (v1, v3, or for a
+/// composite layout the last initialised component's), or -errno
+pub fn fill_stripe_info(log: &LogState, lum: &[u8])
+    -> Result<(crate::attrset::StripeInfo, Vec<crate::attrset::StripeItem>), i32> {
+    use crate::attrset::StripeInfo;
+    let short = || -libc::EINVAL;
+    let magic = u32_at(lum, off::LMM_MAGIC).ok_or_else(short)?;
+    match magic {
+        LOV_USER_MAGIC_V1 | LOV_USER_MAGIC_V3 => {
+            let pattern = u32_at(lum, off::LMM_PATTERN).ok_or_else(short)?;
+            let count = u16_at(lum, off::LMM_STRIPE_COUNT).ok_or_else(short)? as u32;
+            let released = pattern & LOV_PATTERN_F_RELEASED != 0;
+            let v3 = magic == LOV_USER_MAGIC_V3;
+            let pool_name = if v3 {
+                let p = lum.get(off::LMM_POOL_NAME..off::LMM_POOL_NAME + LOV_MAXPOOLNAME).ok_or_else(short)?;
+                lamplighter_config::cstr(p).to_vec()
+            } else {
+                Vec::new()
+            };
+            let info = StripeInfo {
+                stripe_size: u32_at(lum, off::LMM_STRIPE_SIZE).ok_or_else(short)?,
+                // (v1: no stripe for released layouts; v3 keeps the count,
+                // as C does)
+                stripe_count: if released && !v3 { 0 } else { count },
+                pool_name,
+                validator: u16_at(lum, off::LMM_LAYOUT_GEN).ok_or_else(short)? as i32,
+            };
+            let items = if count == 0 || released {
+                Vec::new()
+            } else {
+                let at = if v3 { off::LMM_OBJECTS_V3 } else { off::LMM_OBJECTS_V1 };
+                objects(lum, at, count as usize).ok_or_else(short)?
+            };
+            Ok((info, items))
+        }
+        LOV_USER_MAGIC_COMP_V1 => {
+            // FIXME in C: only the last initialised component is kept (a
+            // better support of PFL needs a schema change)
+            let n = u16_at(lum, off::LCM_ENTRY_COUNT).ok_or_else(short)? as usize;
+            // no component: no stripe. (C set an empty stripe, then read
+            // component 0 anyway, whose offset in an empty layout is the
+            // composite layout itself, and recursed until the stack ran out.)
+            if n == 0 {
+                return Ok(empty_stripe());
+            }
+            let mut last = 0;
+            for i in 1..n {
+                let flags = u32_at(lum, off::LCM_ENTRIES + i * off::LCME_SIZE + off::LCME_FLAGS).ok_or_else(short)?;
+                if flags & LCME_FL_INIT != 0 {
+                    last = i;
+                }
+            }
+            let o = u32_at(lum, off::LCM_ENTRIES + last * off::LCME_SIZE + off::LCME_OFFSET).ok_or_else(short)?;
+            let sub = lum.get(o as usize..).ok_or_else(short)?;
+            // (a component is a plain layout: never a composite one, which
+            // would recurse)
+            if u32_at(sub, off::LMM_MAGIC) == Some(LOV_USER_MAGIC_COMP_V1) {
+                return Err(-libc::EINVAL);
+            }
+            let (mut info, items) = fill_stripe_info(log, sub)?;
+            // the composite layout's generation, not the component's
+            info.validator = u32_at(lum, off::LCM_LAYOUT_GEN).ok_or_else(short)? as i32;
+            Ok((info, items))
+        }
+        _ => {
+            logs::display(log, LVL_CRIT, TAG_STRIPE,
+                // (%#X: "0X" and upper case, "0" alone for zero)
+                if magic == 0 { "Unsupported Luster magic number from getstripe: 0".to_string() } else {
+                    format!("Unsupported Luster magic number from getstripe: 0X{magic:X}")
+                }.as_bytes());
+            Err(-libc::EINVAL)
+        }
+    }
+}
+
+/// File_GetStripeByDirFd: the stripes of `name` in the directory `dirfd`
+/// (an empty layout when it has none), or -errno (logged as C does)
+pub fn stripe_by_dirfd(log: &LogState, dirfd: c_int, name: &[u8])
+    -> Result<(crate::attrset::StripeInfo, Vec<crate::attrset::StripeItem>), i32> {
+    if name.is_empty() {
+        return Err(-libc::EFAULT);
+    }
+    let mut lum = vec![0u8; LUM_SIZE_MAX];
+    let n = name.len().min(LUM_SIZE_MAX - 1);
+    lum[..n].copy_from_slice(&name[..n]);
+    // SAFETY: an open directory and a LUM_SIZE_MAX buffer, as C passes it.
+    let rc = unsafe { libc::ioctl(dirfd, IOC_MDC_GETFILESTRIPE as _, lum.as_mut_ptr()) };
+    if rc == 0 {
+        return fill_stripe_info(log, &lum);
+    }
+    let rc = -std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if rc == -libc::ENODATA {
+        logs::display(log, LVL_DEBUG, TAG_STRIPE, &cat!(b"File ", name, b" has no stripe information"));
+        return Ok(empty_stripe());
+    }
+    if rc != -libc::ENOENT && rc != -libc::ESTALE {
+        logs::display(log, LVL_CRIT, TAG_STRIPE, &cat!(format!("Error {rc} getting stripe info for ").as_bytes(), name));
+    }
+    Err(rc)
+}
+
+/// File_GetStripeByPath: the stripes of a path (an empty layout when it
+/// has none), or -errno (logged as C does)
+pub fn stripe_by_path(log: &LogState, path: &[u8])
+    -> Result<(crate::attrset::StripeInfo, Vec<crate::attrset::StripeItem>), i32> {
+    if path.is_empty() {
+        return Err(-libc::EFAULT);
+    }
+    let c = CString::new(lamplighter_config::cstr(path)).map_err(|_| -libc::EINVAL)?;
+    let mut lum = vec![0u8; LUM_SIZE_MAX];
+    // SAFETY: a C string and a LUM_SIZE_MAX buffer, as C passes them.
+    let rc = unsafe { llapi_file_get_stripe(c.as_ptr(), lum.as_mut_ptr() as *mut c_void) };
+    if rc == 0 {
+        return fill_stripe_info(log, &lum);
+    }
+    if rc == -libc::ENODATA {
+        logs::display(log, LVL_DEBUG, TAG_STRIPE, &cat!(b"File ", path, b" has no stripe information"));
+        return Ok(empty_stripe());
+    }
+    if rc != -libc::ENOENT && rc != -libc::ESTALE {
+        logs::display(log, LVL_CRIT, TAG_STRIPE, &cat!(format!("Error {rc} getting stripe info for ").as_bytes(), path));
+    }
+    Err(rc)
 }

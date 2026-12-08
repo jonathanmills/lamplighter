@@ -25,6 +25,7 @@
 pub mod access;
 pub mod attrs;
 pub mod boolexpr;
+pub mod chglogcfg;
 pub mod cvt;
 pub mod helpers;
 mod lexer;

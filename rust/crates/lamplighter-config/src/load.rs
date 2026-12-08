@@ -26,6 +26,8 @@ pub struct Loaded {
     /// the EntryProcessor and FS_Scan modules (the daemon's, stage 5b)
     pub entryproc: Option<crate::scancfg::EntryProcConfig>,
     pub fsscan: Option<crate::scancfg::FsScanConfig>,
+    /// the ChangeLog module (builds with changelogs, stage 5c)
+    pub chglog: Option<crate::chglogcfg::ChglogConfig>,
     /// the policy definitions only (stage 2a.3: "defs")
     pub defs: Option<Policies>,
     /// the whole policies module (stage 2a.4)
@@ -40,7 +42,7 @@ pub struct Loaded {
 
 /// The modules, in rbh_cfg.c's order, with the C module names.
 pub const MODULES: &[(&str, &str)] = &[("global", "global"), ("log", "logs"), ("updt", "updt params"), ("lmgr", "list manager"),
-                                       ("entryproc", "entry processor"), ("fsscan", "FS scan"), ("defs", "policies"), ("policies", "policies"), ("smi", "status managers")];
+                                       ("entryproc", "entry processor"), ("fsscan", "FS scan"), ("chglog", "changelog reader"), ("defs", "policies"), ("policies", "policies"), ("smi", "status managers")];
 
 /// Why loading failed: rbh_cfg_load's message.
 pub struct LoadError(pub Vec<u8>);
@@ -114,6 +116,7 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
                 let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);
                 crate::scancfg::read_fs_scan(&cfg, &out.registry, &state, numbers).map(|c| out.fsscan = Some(c))
             }
+            "chglog" => crate::chglogcfg::read_chglog(&cfg, &state).map(|c| out.chglog = Some(c)),
             "defs" => {
                 // global_config as the General module set it (its default otherwise)
                 let numbers = out.global.as_ref().map_or(false, |g| g.uid_gid_as_numbers);

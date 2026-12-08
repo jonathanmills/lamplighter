@@ -89,7 +89,17 @@ batched, the lines the pipeline's flush and its workers log as they
 end, and the ms-per-entry variables: they measure the machine and
 its threads' timing, not the engine.
 
-Usage: scantest.py --ref DIR --cand CMD [--only NAME] scan-cases/*.toml
+Lustre (stage 5c, --lustre, scan-cases-lustre/*.toml): Lustre builds of
+both engines scan a case's tree as a Lustre filesystem, through
+c/fakelustre.so (FIDs, the .lustre directories, layouts): `fs_type =
+lustre`, and a case's `stripes` (the lines of $LL_FAKE_STRIPES) give its
+files' layouts (a step's `stripes` replaces them from that step on;
+`fix_stripes`, with `fixed`: the reference's layouts only, an input on
+which C is right). `fix_ref` may also correct the reference's
+`database` dump (its lines in order, tables headed "== <table>").
+The schema is the Lustre reference's (--dbtest).
+
+Usage: scantest.py --ref DIR --cand CMD [--only NAME] [--lustre --dbtest D] scan-cases/*.toml
   --cand: the candidate engine ("ref" runs the reference against itself,
   which checks that the comparison is deterministic)
 """
@@ -110,6 +120,10 @@ DBS = {"ref": "robinhood_scan_ref", "cand": "robinhood_scan_cand"}
 TREES = Path("/build/scantree")
 ENV = Path("/build/difftest-env/scan")
 SQL_SHIM = "/build/difftest-c/sqllog.so"
+FAKE_LUSTRE = "/build/difftest-c-lustre/fakelustre.so"
+DBTEST = "/build/difftest-c/dbtest"
+# the Lustre mode's environment for each side's engine (set for each case)
+LUSTRE_ENV: dict[str, dict[str, str]] = {}
 FAKE_TIME = 1796000000
 
 
@@ -217,13 +231,23 @@ def conf_for(side: str, tree: Path | None, replace: list[list[str]], gate: bool 
     return path
 
 
+def write_stripes(side: str, where: dict) -> None:
+    """Lustre: the layouts each side's c/fakelustre.so gives (`fix_stripes`:
+    the reference's, an input on which C is right)"""
+    text = where.get("stripes", "")
+    if side == "ref" and where.get("fix_stripes") is not None:
+        text = where["fix_stripes"]
+    (ENV / f"stripes-{side}").write_text(text)
+
+
 def fresh_db(ref: str, side: str, conf: Path) -> None:
     db = DBS[side]
     mysql("-e", f"DROP DATABASE IF EXISTS {db}; CREATE DATABASE {db}; "
                 f"GRANT ALL PRIVILEGES ON {db}.* TO 'robinhood'@'%';")
     # the schema, created by the reference list manager (as setup_lustre.sh)
-    subprocess.run(["/build/difftest-c/dbtest", str(conf), "@lmgrcreate"], cwd="/tmp", capture_output=True,
-                   env=dict(os.environ, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs"), check=True)
+    subprocess.run([DBTEST, str(conf), "@lmgrcreate"], cwd="/tmp", capture_output=True,
+                   env=dict(os.environ, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs", **LUSTRE_ENV.get(side, {})),
+                   check=True)
 
 
 def dump(side: str) -> list[str]:
@@ -276,6 +300,8 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     moves this side's time() forward (c/sqllog.c reads the offset from
     $LL_TIME_OFFSET_FILE)."""
     env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
+    if LUSTRE_ENV:
+        env.update(LUSTRE_ENV[side], LD_PRELOAD=f"{SQL_SHIM} {FAKE_LUSTRE}")
     env.pop("LL_SQL_LOG", None)
     env.pop("LL_TIME_OFFSET_FILE", None)
     args = [x.replace("{logs}", str(logs_dir(side))) for x in args]
@@ -361,8 +387,13 @@ def main() -> int:
     ap.add_argument("--ref", required=True)
     ap.add_argument("--cand", required=True)
     ap.add_argument("--only")
+    ap.add_argument("--lustre", action="store_true")
+    ap.add_argument("--dbtest")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
+    global DBTEST
+    if a.dbtest:
+        DBTEST = a.dbtest
     ref_cmd = [f"{a.ref}/src/robinhood/lamplighter"]
     cand_cmd = ref_cmd if a.cand == "ref" else a.cand.split()
     failed, total = [], 0
@@ -388,6 +419,19 @@ def main() -> int:
             def edits(side):
                 return case.get("replace", []) + (case.get("fix_replace", []) if side == "ref" else [])
 
+            if a.lustre:
+                if tree is None:
+                    raise SystemExit(f"{case['name']}: a Lustre case needs a `tree`")
+                ENV.mkdir(parents=True, exist_ok=True)
+                if case.get("fix_stripes") is not None and not case.get("fixed"):
+                    raise SystemExit(f"{case['name']}: `fix_stripes` needs `fixed` (the C bug it corrects)")
+                for side in DBS:
+                    write_stripes(side, case)
+                    LUSTRE_ENV[side] = {"LL_FAKE_LUSTRE": f"{tree}:lustre",
+                                        "LL_FAKE_STRIPES": str(ENV / f"stripes-{side}")}
+
+                def edits(side, plain=edits):
+                    return [["fs_type = tmpfs;", "fs_type = lustre;"]] + plain(side)
             confs = {side: conf_for(side, tree, edits(side)) for side in DBS}
             for side in DBS:
                 fresh_db(a.ref, side, confs[side])
@@ -398,6 +442,10 @@ def main() -> int:
                 if step.get("run"):
                     subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
                     freeze_atimes(tree)
+                if "stripes" in step:
+                    # (Lustre: the layouts from this step on)
+                    for side in DBS:
+                        write_stripes(side, step)
                 now = FAKE_TIME + 1000 * k
                 # the signals, in order: the step's own (`signal`, `after`,
                 # `reload`), then those of `then` (a list of the same keys)
@@ -441,7 +489,7 @@ def main() -> int:
                 if (expect or fix_ref) and not (step.get("fixed") or case.get("fixed")):
                     raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
                 names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles",
-                         "stdout": "stdout", "variables": "vars"}
+                         "stdout": "stdout", "variables": "vars", "database": "database"}
 
                 def corrected(what, x):
                     key = names.get(what)
@@ -461,7 +509,7 @@ def main() -> int:
                             out.extend(line.split("\n"))
                         # the reference's parts are sorted (but the log files'
                         # sections, which keep their headers in place)
-                        return out if key == "logfiles" else sorted(out)
+                        return out if key in ("logfiles", "database") else sorted(out)
                     return x
 
                 parts = [(what, corrected(what, x), y) for what, x, y in parts]

@@ -27,12 +27,17 @@ use lamplighter_tools::lmgr_err2str;
 
 use crate::{now, ENTRYPROC_TAG};
 
-/// The stages of a POSIX build's standard pipeline
+/// The stages of the standard pipeline (CHGLOG_CLR in changelog builds)
 pub const STAGE_GET_FID: usize = 0;
 pub const STAGE_GET_INFO_DB: usize = 1;
 pub const STAGE_GET_INFO_FS: usize = 2;
 pub const STAGE_PRE_APPLY: usize = 3;
 pub const STAGE_DB_APPLY: usize = 4;
+#[cfg(feature = "changelogs")]
+pub const STAGE_CHGLOG_CLR: usize = 5;
+#[cfg(feature = "changelogs")]
+pub const STAGE_RM_OLD_ENTRIES: usize = 6;
+#[cfg(not(feature = "changelogs"))]
 pub const STAGE_RM_OLD_ENTRIES: usize = 5;
 
 /// db_op_type
@@ -64,6 +69,8 @@ pub struct Op {
     pub fs_attr_need: AttrMask,
     pub db_exists: bool,
     pub db_op: Option<DbOp>,
+    /// db_stripe_ok: the database's stripes are current (not written)
+    pub db_stripe_ok: bool,
     /// the end-of-scan operation (RM_OLD_ENTRIES, with its callback)
     pub gc: Option<GcOp>,
 }
@@ -121,6 +128,12 @@ pub struct Ctx<'a> {
     pub sm_cfgs: Vec<lamplighter_config::smcfg::SmConfig>,
     /// entry_proc_conf.match_classes (off when there is no fileclass)
     pub match_classes: bool,
+    /// the filesystem (FID builds: its .lustre directories and FIDs)
+    pub fs: lamplighter_listmgr::fsinfo::FsInfo,
+    /// global_config.fs_type is "lustre"
+    pub is_lustre: bool,
+    /// global_config.lustre_projid
+    pub lustre_projid: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -128,7 +141,7 @@ impl<'a> Ctx<'a> {
     pub fn new(log: LogState, schema: &'a Schema<'a>, pols: &'a Policies, updt: &'a UpdtParams, ep: &'a EntryProcConfig,
                lmgr_cfg: &'a LmgrConfig, fs_path: Vec<u8>, root_id: EntryId, numbers: bool) -> Ctx<'a> {
         Ctx { log, schema, pols, updt, ep, lmgr_cfg, fs_path, root_id, numbers, sm_cfgs: Vec::new(),
-              match_classes: ep.match_classes }
+              match_classes: ep.match_classes, fs: Default::default(), is_lustre: false, lustre_projid: false }
     }
 
     fn display(&self, level: i32, msg: &[u8]) {
@@ -148,8 +161,8 @@ impl<'a> Ctx<'a> {
                 self.db_apply(lmgr, op);
                 Next::Remove
             }
-            // GET_FID: scans push their operations at GET_INFO_DB (POSIX
-            // builds know the ids); RM_OLD_ENTRIES: the special operation
+            STAGE_GET_FID => self.get_fid(op),
+            // RM_OLD_ENTRIES: the special operation
             _ => Next::Remove,
         }
     }
@@ -231,9 +244,130 @@ impl<'a> Ctx<'a> {
     }
 
     /// EntryProc_get_info_db: whether the entry goes on
+    /// EntryProc_get_fid: the FID of a scanned entry, from its parent's
+    /// FID and its name, or its path
+    fn get_fid(&self, op: &mut Op) -> Next {
+        #[cfg(feature = "fid")]
+        {
+            let fs = &self.fs;
+            let a = &op.fs_attrs;
+            let path = if a.has(ATTR_INDEX_PARENT_ID) && a.has(ATTR_INDEX_NAME) {
+                lamplighter_config::cat!(fs.fid_path(&a.parent_id), b"/", a.name)
+            } else if a.has(ATTR_INDEX_FULLPATH) {
+                a.fullpath.clone()
+            } else {
+                self.display(LVL_CRIT, b"Error: not enough information to get fid: parent_id/name or fullpath needed");
+                return Next::Remove;
+            };
+            let mut r = lamplighter_listmgr::lustre::path2fid(&self.log, &path);
+            // Lustre 2.3: -EINVAL when the parent is the root (LU-3245)
+            if r == Err(-libc::EINVAL) && a.has(ATTR_INDEX_FULLPATH) {
+                r = lamplighter_listmgr::lustre::path2fid(&self.log, &a.fullpath);
+            }
+            match r {
+                Ok(id) => {
+                    op.entry_id = Some(id);
+                    Next::Stage(STAGE_GET_INFO_DB)
+                }
+                Err(_) => Next::Remove,
+            }
+        }
+        #[cfg(not(feature = "fid"))]
+        {
+            let _ = op;
+            self.display(LVL_CRIT, b"Error: unexpected stage in a filesystem with no fid: STAGE_GET_FID.");
+            Next::Remove
+        }
+    }
+
+    /// is_lustre_special: <root>/.lustre or <root>/.lustre/fid
+    fn is_lustre_special(&self, op: &Op) -> bool {
+        #[cfg(feature = "fid")]
+        {
+            let fs = &self.fs;
+            if let Some(id) = op.entry_id {
+                if id == fs.dot_lustre_fid || id == fs.fid_fid {
+                    self.display(LVL_DEBUG, format!("Ignoring special lustre directory {}", id.to_str()).as_bytes());
+                    return true;
+                }
+            } else {
+                let a = &op.fs_attrs;
+                if a.has(ATTR_INDEX_PARENT_ID) && a.has(ATTR_INDEX_NAME) && a.parent_id == self.root_id
+                    && a.name == b".lustre" {
+                    self.display(LVL_DEBUG, &lamplighter_config::cat!(format!("Ignoring special lustre directory {}/",
+                        self.root_id.to_str()).as_bytes(), a.name));
+                    return true;
+                }
+                if let Some(x) = fs_or_db(op, ATTR_INDEX_FULLPATH) {
+                    if x.fullpath == fs.dot_lustre_dir() {
+                        self.display(LVL_DEBUG, &lamplighter_config::cat!(b"Ignoring special lustre directory <",
+                            x.fullpath, b">"));
+                        return true;
+                    }
+                }
+            }
+        }
+        let _ = op;
+        false
+    }
+
+    /// check_fullpath (FID builds): a relative path from the database
+    /// (under an unknown directory) means the path must be updated
+    fn check_fullpath(&self, op: &mut Op) {
+        let id = op.entry_id.unwrap_or_default();
+        let (attrs, need) = (&mut op.db_attrs, &mut op.fs_attr_need);
+        if !attrs.has(ATTR_INDEX_FULLPATH) || attrs.fullpath.first() == Some(&b'/') {
+            return;
+        }
+        #[cfg(feature = "fid")]
+        if let Some(slash) = attrs.fullpath.iter().position(|&c| c == b'/') {
+            let parent = &attrs.fullpath[..slash];
+            let rest = &attrs.fullpath[slash + 1..];
+            match EntryId::scan_sfid(parent) {
+                None => self.display(LVL_MAJOR, &lamplighter_config::cat!(format!("Entry {} has an inconsistent \
+                    relative path: ", id.to_str()).as_bytes(), attrs.fullpath)),
+                Some(pid) if !rest.contains(&b'/') => self.display(LVL_EVENT, &lamplighter_config::cat!(format!(
+                    "Parent dir for entry {} is unknown (parent: {}, child name: '", id.to_str(), pid.to_str())
+                    .as_bytes(), rest, b"'): updating entry path info")),
+                // FIXME in C: the parent information of an upper entry
+                // should be updated
+                Some(_) => {}
+            }
+        }
+        let _ = id;
+        unset(&mut attrs.mask, ATTR_INDEX_FULLPATH);
+        need.std |= (1 << ATTR_INDEX_PARENT_ID) | (1 << ATTR_INDEX_NAME) | (1 << ATTR_INDEX_FULLPATH);
+    }
+
+    /// check_stripe_info: whether the database's stripes are current
+    #[cfg(feature = "lustre")]
+    fn check_stripe_info(&self, lmgr: &mut Lmgr, op: &mut Op) {
+        use lamplighter_listmgr::get::{check_stripe, VALID_EXISTS};
+        let id = op.entry_id.unwrap_or_default();
+        if !op.fs_attrs.has(ATTR_INDEX_STRIPE_INFO) {
+            if check_stripe(lmgr, &id, VALID_EXISTS) != DB_SUCCESS {
+                self.display(LVL_DEBUG, format!("{}: stripe information is missing/invalid in DB", id.to_str())
+                    .as_bytes());
+                if !(op.fs_attrs.has(ATTR_INDEX_STRIPE_INFO) && op.fs_attrs.has(ATTR_INDEX_STRIPE_ITEMS)) {
+                    op.fs_attr_need.set_index(ATTR_INDEX_STRIPE_INFO);
+                    op.fs_attr_need.set_index(ATTR_INDEX_STRIPE_ITEMS);
+                }
+            } else {
+                op.db_stripe_ok = true;
+            }
+        } else if check_stripe(lmgr, &id, op.fs_attrs.stripe_info.validator) == DB_SUCCESS {
+            op.db_stripe_ok = true;
+        } else {
+            self.display(LVL_DEBUG, format!("{}: stripe information has changed", id.to_str()).as_bytes());
+        }
+    }
+
     fn get_info_db(&self, lmgr: &mut Lmgr, op: &mut Op) -> bool {
         if op.entry_id == Some(self.root_id) {
             self.display(LVL_DEBUG, b"Ignoring record for root directory");
+            return false;
+        }
+        if self.is_lustre_special(op) {
             return false;
         }
         if !op.fs_attrs.has(ATTR_INDEX_FULLPATH) {
@@ -267,11 +401,19 @@ impl<'a> Ctx<'a> {
         }
         op.fs_attr_need.status |= self.all_status_mask();
         let is_link = op.fs_attrs.has(ATTR_INDEX_TYPE) && op.fs_attrs.type_ == b"symlink";
+        #[cfg(feature = "lustre")]
+        let is_file = op.fs_attrs.has(ATTR_INDEX_TYPE) && op.fs_attrs.type_ == b"file";
         if !op.db_exists {
             op.db_op = Some(DbOp::Insert);
             if !op.fs_attrs.has(ATTR_INDEX_CREATION_TIME) {
                 op.fs_attrs.mask.set_index(ATTR_INDEX_CREATION_TIME);
                 op.fs_attrs.creation_time = now() as u64;
+            }
+            // the stripes of a file, unless the scan got them
+            #[cfg(feature = "lustre")]
+            if is_file && !(op.fs_attrs.has(ATTR_INDEX_STRIPE_INFO) && op.fs_attrs.has(ATTR_INDEX_STRIPE_ITEMS)) {
+                op.fs_attr_need.set_index(ATTR_INDEX_STRIPE_INFO);
+                op.fs_attr_need.set_index(ATTR_INDEX_STRIPE_ITEMS);
             }
             if is_link && !op.fs_attrs.has(ATTR_INDEX_LINK) {
                 op.fs_attr_need.set_index(ATTR_INDEX_LINK);
@@ -281,8 +423,13 @@ impl<'a> Ctx<'a> {
         } else {
             op.db_op = Some(DbOp::Update);
             if op.fs_attrs.has(ATTR_INDEX_TYPE) {
-                // POSIX: inodes are recycled, read links again
-                if !is_link || op.fs_attrs.has(ATTR_INDEX_LINK) {
+                // POSIX: inodes are recycled, read links again; Lustre: a
+                // link known from the filesystem or the database is kept
+                #[cfg(feature = "lustre")]
+                let known = fs_or_db(op, ATTR_INDEX_LINK).is_some();
+                #[cfg(not(feature = "lustre"))]
+                let known = op.fs_attrs.has(ATTR_INDEX_LINK);
+                if !is_link || known {
                     unset(&mut op.fs_attr_need, ATTR_INDEX_LINK);
                 } else {
                     op.fs_attr_need.set_index(ATTR_INDEX_LINK);
@@ -294,13 +441,20 @@ impl<'a> Ctx<'a> {
             if !op.fs_attrs.has(ATTR_INDEX_PARENT_ID) {
                 op.fs_attr_need.set_index(ATTR_INDEX_PARENT_ID);
             }
+            #[cfg(feature = "lustre")]
+            if is_file && self.is_lustre {
+                self.check_stripe_info(lmgr, op);
+            }
         }
-        // (check_fullpath: FID builds only)
+        self.check_fullpath(op);
         true
     }
 
     /// EntryProc_get_info_fs: whether the entry goes on
     fn get_info_fs(&self, op: &mut Op) -> bool {
+        #[cfg(feature = "fid")]
+        let path = self.fs.fid_path(&op.entry_id.unwrap_or_default());
+        #[cfg(not(feature = "fid"))]
         let Some(path) = fs_or_db(op, ATTR_INDEX_FULLPATH).map(|a| a.fullpath.clone()) else {
             self.display(LVL_CRIT, b"Entry path is needed for retrieving file info");
             return false;
@@ -309,6 +463,45 @@ impl<'a> Ctx<'a> {
         if setting::detect_fake_mtime(self.ep.detect_fake_mtime) && fs_or_db(op, ATTR_INDEX_CREATION_TIME).is_some()
             && op.fs_attrs.has(ATTR_INDEX_LAST_MOD) {
             self.check_and_warn_fake_mtime(op);
+        }
+        #[cfg(feature = "lustre")]
+        {
+            let need_stripe = |op: &Op| op.fs_attr_need.has_std(ATTR_INDEX_STRIPE_INFO)
+                || op.fs_attr_need.has_std(ATTR_INDEX_STRIPE_ITEMS);
+            // stripes only for files
+            if need_stripe(op) && fs_or_db(op, ATTR_INDEX_TYPE).is_some_and(|a| a.type_ != b"file") {
+                unset(&mut op.fs_attr_need, ATTR_INDEX_STRIPE_INFO);
+                unset(&mut op.fs_attr_need, ATTR_INDEX_STRIPE_ITEMS);
+            }
+            if need_stripe(op) {
+                match lamplighter_listmgr::lustre::stripe_by_path(&self.log, &path) {
+                    Ok((info, items)) => {
+                        op.fs_attrs.mask.set_index(ATTR_INDEX_STRIPE_INFO);
+                        op.fs_attrs.mask.set_index(ATTR_INDEX_STRIPE_ITEMS);
+                        op.fs_attrs.stripe_info = info;
+                        op.fs_attrs.stripe_items = items;
+                    }
+                    Err(_) => {
+                        unset(&mut op.fs_attrs.mask, ATTR_INDEX_STRIPE_INFO);
+                        unset(&mut op.fs_attrs.mask, ATTR_INDEX_STRIPE_ITEMS);
+                    }
+                }
+            }
+            // projid: files and directories
+            let t = fs_or_db(op, ATTR_INDEX_TYPE).map(|a| a.type_.clone());
+            if self.lustre_projid && op.fs_attr_need.has_std(ATTR_INDEX_PROJID)
+                && t.as_deref().is_some_and(|t| t == b"file" || t == b"dir") {
+                let rc = lamplighter_listmgr::lustre::project_get_id(&self.log, &path);
+                if rc < 0 {
+                    self.display(LVL_MAJOR, &lamplighter_config::cat!(b"Failed to get lustre projid for ", path, b" (",
+                        t.unwrap_or_default(), format!("): error {rc}").as_bytes()));
+                } else {
+                    self.display(LVL_FULL, format!("{}: projid={rc}", op.entry_id.unwrap_or_default().to_str())
+                        .as_bytes());
+                    op.fs_attrs.mask.set_index(ATTR_INDEX_PROJID);
+                    op.fs_attrs.projid = rc as u32;
+                }
+            }
         }
         let id = op.entry_id.unwrap_or_default();
         if op.fs_attr_need.status != 0 {
@@ -361,6 +554,10 @@ impl<'a> Ctx<'a> {
                 Err(e) => self.display(LVL_MAJOR, &lamplighter_config::cat!(b"readlink failed on ", path, b": ",
                     crate::strerror(e).as_bytes())),
             }
+        }
+        // FIXME in C: some special files should not be inserted at all
+        if self.is_lustre_special(op) {
+            return false;
         }
         if setting::match_classes(self.match_classes) {
             let db = op.db_attrs.clone();
@@ -430,6 +627,11 @@ impl<'a> Ctx<'a> {
             *m = AttrMask { std: m.std & tmp.std, status: m.status & tmp.status, sm_info: m.sm_info & tmp.sm_info };
             if setting::fileclass_when(self.updt.fileclass.when) == UPDT_ALWAYS && !op.fs_attrs.has(ATTR_INDEX_FILECLASS) {
                 unset(&mut op.fs_attrs.mask, ATTR_INDEX_CLASS_UPDATE);
+            }
+            #[cfg(feature = "lustre")]
+            if op.db_stripe_ok {
+                unset(&mut op.fs_attrs.mask, ATTR_INDEX_STRIPE_INFO);
+                unset(&mut op.fs_attrs.mask, ATTR_INDEX_STRIPE_ITEMS);
             }
             if is_null(&op.fs_attrs.mask) {
                 op.db_op = Some(DbOp::None);
