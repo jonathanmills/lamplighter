@@ -88,8 +88,8 @@ database or the web UI.
   in a fresh Rocky Linux 9.7 container: each tool, run without `-f`,
   looks in `/etc/lamplighter.d` (the same check fails on the 1.3.1
   packages), and the man pages and links are in place.
-- The restart on upgrade, on a real system (the test node): the 1.3.1 to
-  1.3.2 upgrade restarted `lamplighter@testfs`.
+- The restart on upgrade, on a real system: the 1.3.1 to 1.3.2 upgrade
+  restarted the running `lamplighter@<fs>` service.
 
 ## 1.3.1 (2026-12-07)
 
