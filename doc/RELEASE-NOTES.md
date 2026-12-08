@@ -35,6 +35,16 @@ The C daemon is unchanged.
 Rebuild the engine's source RPM and `dnf upgrade`. Nothing changes in the
 configuration, the Robinhood database or the web UI.
 
+### How 1.3.1 was tested
+
+- The side-by-side tests (`devenv.sh rust-test`): 3045 of 3045 cases
+  identical, the fixed ones checked against the correct result instead of
+  C's; the scan cases, configuration fuzzing (40,000 mutants, no
+  difference), the Lustre build's 100 of 100.
+- The engine's source RPM built, rebuilt and installed from a clean clone
+  in a fresh Rocky Linux 9.7 container; the web UI package's install test
+  and the smoke test pass.
+
 ## 1.3.0 (2026-12-07)
 
 ### `lamplighter-report` is now `lux-report`
