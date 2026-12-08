@@ -19,7 +19,7 @@ stage, from the outside in. The plan, rules and stages are in
 | `Makefile.am` | Builds the workspace from the engine's `make`, with what `configure` decided. `make dist` bundles the crates (`cargo vendor`), so builds from a tarball or SRPM work offline. |
 | `tools/check_licences.py` | Fails on any crate whose licence is not on the allowlist (run by `make check`) |
 | `tools/gen_parser_tables.py` | Copies Bison's parse tables from the committed `src/cfg_parsing/conf_yacc.c` into `lamplighter-config/src/tables.rs`; `--check` verifies the copy |
-| `difftest/` | The side-by-side tests: the C reference built from `v1.0.0` against the candidates, on the same data |
+| `difftest/` | The side-by-side tests: the C references (`v1.0.0` for the tools, `v1.2.0` for the engine) against the candidates, on the same data |
 
 ## Building and testing
 
@@ -42,8 +42,10 @@ webui/devenv/devenv.sh rust-test
 ## The side-by-side tests
 
 `difftest/run.sh` takes four steps:
-1. Builds the C engine at the `v1.0.0` tag, cached in
-   `/build/reference/v1.0.0`, with a fixed `SOURCE_DATE_EPOCH`.
+1. Builds the C references, cached in `/build/reference/<tag>`, with a
+   fixed `SOURCE_DATE_EPOCH`: `v1.0.0` for the configuration and the
+   tools (stages 1 to 4), `v1.2.0` for the engine (stage 5: wrtest and the
+   scans). `REFERENCE_TAG` and `ENGINE_REFERENCE_TAG` override them.
 2. Scans the generated test tree into its own database,
    `robinhood_difftest`. The web UI's dev data is never touched.
 3. Builds the Rust candidates with the reference's version and build date.

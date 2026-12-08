@@ -24,8 +24,14 @@ come from redesign that Rust makes less risky.
 
 - **Prove it, then replace it.** Each Rust piece runs side by side with
   the C code it replaces, on the same input, and must give the same
-  output. The C reference is built from the `v1.0.0` tag, so it stays
-  fixed and reproducible.
+  output. The C reference is built from a release tag, so it stays
+  fixed and reproducible: `v1.0.0` for the configuration and the tools
+  (stages 1 to 4, whose C sources left `master` after it), `v1.2.0` for
+  the engine (stage 5 on: the list manager's writes, the scan, the
+  pipeline and the changelog reader), so that the engine is proven
+  against the fixes from the first real-Lustre runs (MDT migrations,
+  changelog clears), not against the bugs they fixed. **Decided
+  2026-12-07 (maintainer).**
 - **The Rust binary simply replaces the C one** once its comparison
   tests pass. The C source can then leave `master`; it stays in the
   history and at `v1.0.0`.

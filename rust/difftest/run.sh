@@ -3,7 +3,11 @@
 # Copyright (C) 2026 Jonathan Mills
 #
 # Run the side-by-side tests in the dev workbench (devenv.sh rust-test):
-#   1. build the C reference (v1.0.0, cached) and test data
+#   1. build the C references (cached) and test data: v1.0.0 for the
+#      configuration and the tools (stages 1 to 4: their C sources left the
+#      tree after v1.0.0), v1.2.0 for the engine (stage 5: the list
+#      manager's writes, the scan and the pipeline, which v1.2.0 fixed on
+#      Lustre; doc/RUST-PLAN.md, decided 2026-12-07)
 #   2. build the Rust workspace's binaries and examples with the reference's
 #      build information (version, release, the same fixed build date)
 #   3. compare reference and candidate for every case in cases/*.toml
@@ -14,12 +18,15 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tag=${REFERENCE_TAG:-v1.0.0}
+etag=${ENGINE_REFERENCE_TAG:-v1.2.0}
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1795824000}
 ref=/build/reference/$tag
+eref=/build/reference/$etag
 cur=/build/lamplighter
 target=/build/difftest-target
 
 bash "$here/build_reference.sh" "$tag"
+bash "$here/build_reference.sh" "$etag"
 bash "$here/setup.sh" "$ref"
 
 # The C cfgdump: Robinhood's parser from the reference, printing its trees
@@ -48,7 +55,8 @@ gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/incl
     "$r/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
     $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -lmariadb -lz -lpthread -ldl -lm -ljemalloc
 gcc -O1 -Wall -shared -fPIC -o /build/difftest-c/sqllog.so "$here/c/sqllog.c" -ldl
-# Stage 5a: wrtest, the reference list manager's writes
+# Stage 5a: wrtest, the engine reference's list manager writes
+r=$eref/src
 gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$r/include" -I"$r/list_mgr" \
     -I"$r/cfg_parsing" $(pkg-config --cflags glib-2.0) -o /build/difftest-c/wrtest "$here/c/wrtest.c" \
     -Wl,--start-group "$r/cfg_parsing/.libs/librbhcfg.a" "$r/fs_scan/.libs/libfsscan.a" \
@@ -82,9 +90,9 @@ python3.12 "$src/rust/tools/gen_parser_tables.py" --check \
 python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release" "$here"/cases/*.toml "$@"
 
 # Stage 5b: scans compared by their result: the Rust engine (a test-only
-# example) against the reference. SCAN_CANDIDATE=ref runs the reference
+# example) against the engine reference. SCAN_CANDIDATE=ref runs the reference
 # against itself, which checks that the comparison is deterministic.
-python3.12 "$here/scantest.py" --ref "$ref" --cand "${SCAN_CANDIDATE:-$target/release/examples/lamplighter}" \
+python3.12 "$here/scantest.py" --ref "$eref" --cand "${SCAN_CANDIDATE:-$target/release/examples/lamplighter}" \
     "$here"/scan-cases/*.toml
 
 # Stage 1: differential fuzzing of the configuration parser (mutants run

@@ -136,7 +136,8 @@ PY
         ;;
     rust-test)
         # Rust: cargo tests, crate licences, then the side-by-side tests
-        # against the C reference built from v1.0.0 (doc/RUST-PLAN.md).
+        # against the C references (v1.0.0 for the tools, v1.2.0 for the engine;
+        # doc/RUST-PLAN.md).
         wb /devenv/engine/build.sh >/dev/null || exit 1
         wb make -s -C /build/lamplighter/rust check || exit 1
         wb bash /src/rust/difftest/run.sh "$@"
