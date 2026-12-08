@@ -53,6 +53,7 @@ Usage: difftest.py --ref DIR --cur DIR --rust DIR [--only NAME] cases/*.toml
 
 import argparse
 import difflib
+import json
 import re
 import subprocess
 import sys
@@ -142,6 +143,8 @@ def main() -> int:
     ap.add_argument("--src", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--only")
     ap.add_argument("--quiet", action="store_true", help="print failures and the summary only")
+    ap.add_argument("--dump-expect", action="store_true",
+                    help="for a failing case marked `fixed`, print the candidate's parts as its `expect` table")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
     subst = {"ref": a.ref, "cur": a.cur, "rust": a.rust, "conf": a.conf, "cdump": a.cdump, "cload": a.cload, "cdb": a.cdb, "cwr": a.cwr,
@@ -172,9 +175,11 @@ def main() -> int:
         for f in found:
             yield f"{case['name']}: {f.replace(subst['src'] + '/', '')}", f
 
-    failed, total = [], 0
+    failed, total, ordinal = [], 0, {}
     for f in a.files:
+        ordinal[f] = -1
         for case in tomllib.loads(Path(f).read_text())["case"]:
+          ordinal[f] += 1
           for name, file in instances(case):
             if a.only and a.only not in name:
                 continue
@@ -228,8 +233,9 @@ def main() -> int:
                     for line in x:
                         for pat, repl in fix_ref[key]:
                             line = re.sub(pat, repl, line)
-                        out.append(line)
-                    return out
+                        # (a substitution may add lines: "\n" splits them)
+                        out.extend(line.split("\n"))
+                    return sorted(out) if sort and key in ("stdout", "stderr") else out
                 return x
 
             parts = [(what, corrected(what, x), y) for what, x, y in parts]
@@ -239,6 +245,17 @@ def main() -> int:
                     print(f"  PASS  {name}  ({len(parts[1][1])} lines)")
                 continue
             failed.append(name)
+            if a.dump_expect and case.get("fixed"):
+                # the candidate's differing parts, as the case's `expect`
+                # (after checking by hand that they are the correct result)
+                keys = {"exit code": "exit", "stdout": "stdout", "stderr": "stderr", "SQL": "sql",
+                        "log files": "logfiles"}
+                print(f"#EXPECT {f} {ordinal[f]}")
+                print("[case.expect]")
+                for what, x, y in bad:
+                    print(f"{keys[what]} = " + json.dumps(y, ensure_ascii=False, indent=4).replace("\n]", ",\n]"))
+                print("#END")
+                continue
             print(f"  FAIL  {name}")
             for what, x, y in bad:
                 print(f"        {what} differs:")

@@ -8,9 +8,10 @@
 //! becomes "%zu"). The chunks are printed with libc's printf family and
 //! strftime, so widths, flags and odd formats behave exactly as in C.
 //!
-//! As in C, one chunk structure is reused while parsing: the fields a
-//! chunk does not set (its strftime format, its status manager attribute)
-//! are the previous chunk's.
+//! Each chunk starts empty. (C reused one chunk structure while parsing,
+//! so a chunk kept the fields it did not set from the previous one: in
+//! `%A{%Y}|%TY` the second directive kept the strftime format `%Y` and
+//! printed a literal "%Y" instead of the year. Fixed.)
 
 use std::ffi::CString;
 use std::os::raw::c_char;
@@ -378,10 +379,10 @@ fn mod_attr(ctx: &Ctx, s: &[u8], pos: usize, chunk: &mut Chunk) -> Option<usize>
 /// The attributes the directives need are added to `disp`.
 pub fn prepare(ctx: &Ctx, format: &[u8], disp: &mut AttrMask) -> Option<Vec<Chunk>> {
     let mut chunks = Vec::new();
-    let mut cur = Chunk::default();
+    let mut cur: Chunk;
     let mut pos = 0;
     while pos < format.len() {
-        cur.format = Vec::with_capacity(50);
+        cur = Chunk { format: Vec::with_capacity(50), ..Chunk::default() };
         let r = extract_chunk(ctx, format, pos, &mut cur, disp);
         chunks.push(cur.clone());
         pos = r?;

@@ -788,12 +788,24 @@ env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
 name = "lux-report -d 5 --count-min 30 (report.conf)"
-reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--count-min", "30"]
+# the correct result: C's -d 5, since all five have far more than 30
+# entries (C sends `SELECT (null).id ...` here, which MariaDB rejects)
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5"]
 candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--count-min", "30"]
 argv0 = "lux-report"
 stderr = true
-sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C builds `SELECT (null).id ...` for a directory count filter alone, which MariaDB rejects"
+
+[[case]]
+name = "lux-report -d 5 --count-min 3000 (report.conf)"
+# only two directories have more than 3000 entries: C's -d 2
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "2"]
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--count-min", "3000"]
+argv0 = "lux-report"
+stderr = true
+env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C builds `SELECT (null).id ...` for a directory count filter alone, which MariaDB rejects"
 
 [[case]]
 name = "lux-report -d 5 --by-szratio 1K.. (report.conf)"
@@ -848,6 +860,16 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads POSIX SOFT_RM keys with the FID format, which never matches: --deferred-rm listed nothing"
+[case.expect]
+stdout = [
+    "             rm_time,                        id,     type,       user,      group,       size,             last_mod,                                     path",
+    " 2026/11/23 02:13:20,          84ABCC3/16776962,      dir,        bob, proj-astro,          0,  2026/11/19 14:53:20,                      /data/scratch/gone2",
+    " 2026/11/24 06:00:00,          84ABCC3/16776961,     file,      alice, proj-astro,    1.21 KB,  2026/11/18 11:06:40,               /data/home/alice/gone1.dat",
+    "",
+    "Total: 2 entries, 1234 bytes (1.21 KB)",
+]
+
 
 [[case]]
 name = "lux-report -R -c -P /data/home (report.conf)"
@@ -857,6 +879,16 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads POSIX SOFT_RM keys with the FID format, which never matches: --deferred-rm listed nothing"
+[case.expect]
+stdout = [
+    "filter path: /data/home",
+    "             rm_time,                        id,     type,       user,      group,            size,             last_mod,                                     path",
+    " 2026/11/24 06:00:00,          84ABCC3/16776961,     file,      alice, proj-astro,            1234,  2026/11/18 11:06:40,               /data/home/alice/gone1.dat",
+    "",
+    "Total: 1 entries, 1234 bytes (1.21 KB)",
+]
+
 
 [[case]]
 name = "lux-report --deferred-rm -C x (report.conf)"
@@ -875,6 +907,13 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads POSIX SOFT_RM keys with the FID format, which never matches: --deferred-rm listed nothing"
+[case.expect]
+stdout = [
+    " 2026/11/24 06:00:00,          84ABCC3/16776961,     file,      alice, proj-astro,    1.21 KB,  2026/11/18 11:06:40,               /data/home/alice/gone1.dat",
+    " 2026/11/23 02:13:20,          84ABCC3/16776962,      dir,        bob, proj-astro,          0,  2026/11/19 14:53:20,                      /data/scratch/gone2",
+]
+
 
 [[case]]
 name = "lux-report --next-maintenance (report.conf)"
@@ -884,6 +923,7 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+
 
 [[case]]
 name = "lux-report --cancel-maintenance (report.conf)"
@@ -902,6 +942,12 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads the stored time with atoi: a date after 2038 wrapped to 1963, in the past"
+[case.expect]
+stdout = [
+    "Next maintenance: 2099/12/31 00:00:00",
+]
+
 
 [[case]]
 name = "lux-report --next-maintenance (report.conf)"
@@ -911,6 +957,12 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads the stored time with atoi: a date after 2038 wrapped to 1963, in the past"
+[case.expect]
+stdout = [
+    "Next maintenance: 2099/12/31 00:00:00",
+]
+
 
 [[case]]
 name = "lux-report --next-maintenance=202001011200 -c (report.conf)"
@@ -965,6 +1017,12 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads POSIX SOFT_RM keys with the FID format, which never matches: --deferred-rm listed nothing"
+fix_ref = { stdout = [
+    ['^(             rm_time,.*)$', """\\1
+ 2026/11/23 02:13:20,          84ABCC3/16776962,      dir,        bob, proj-astro,               0,  2026/11/19 14:53:20,                      /data/scratch/gone2
+ 2026/11/24 06:00:00,          84ABCC3/16776961,     file,      alice, proj-astro,            1234,  2026/11/18 11:06:40,               /data/home/alice/gone1.dat"""],
+    ['^Total: 0 entries, 0 bytes \(0\)$', 'Total: 2 entries, 1234 bytes (1.21 KB)']] }
 
 [[case]]
 name = "lux-report -a (report.conf)"
@@ -1001,6 +1059,16 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads POSIX SOFT_RM keys with the FID format, which never matches: --deferred-rm listed nothing"
+[case.expect]
+stdout = [
+    "             rm_time,                        id,     type,       user,      group,       size,             last_mod,                                     path",
+    " 2026/11/23 02:13:20,          84ABCC3/16776962,      dir,        bob, proj-astro,          0,  2026/11/19 14:53:20,                      /data/scratch/gone2",
+    " 2026/11/24 06:00:00,          84ABCC3/16776961,     file,      alice, proj-astro,    1.21 KB,  2026/11/18 11:06:40,               /data/home/alice/gone1.dat",
+    "",
+    "Total: 2 entries, 1234 bytes (1.21 KB)",
+]
+
 
 [[case]]
 name = "lux-report -R -c -r (report.conf)"
@@ -1010,6 +1078,16 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads POSIX SOFT_RM keys with the FID format, which never matches: --deferred-rm listed nothing"
+[case.expect]
+stdout = [
+    "             rm_time,                        id,     type,       user,      group,            size,             last_mod,                                     path",
+    " 2026/11/24 06:00:00,          84ABCC3/16776961,     file,      alice, proj-astro,            1234,  2026/11/18 11:06:40,               /data/home/alice/gone1.dat",
+    " 2026/11/23 02:13:20,          84ABCC3/16776962,      dir,        bob, proj-astro,               0,  2026/11/19 14:53:20,                      /data/scratch/gone2",
+    "",
+    "Total: 2 entries, 1234 bytes (1.21 KB)",
+]
+
 
 [[case]]
 name = "lux-report -R -P /data/home (report.conf)"
@@ -1019,6 +1097,16 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C reads POSIX SOFT_RM keys with the FID format, which never matches: --deferred-rm listed nothing"
+[case.expect]
+stdout = [
+    "filter path: /data/home",
+    "             rm_time,                        id,     type,       user,      group,       size,             last_mod,                                     path",
+    " 2026/11/24 06:00:00,          84ABCC3/16776961,     file,      alice, proj-astro,    1.21 KB,  2026/11/18 11:06:40,               /data/home/alice/gone1.dat",
+    "",
+    "Total: 1 entries, 1234 bytes (1.21 KB)",
+]
+
 
 [[case]]
 name = "lux-report --next-maintenance (report.conf)"
@@ -1028,6 +1116,7 @@ argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+
 
 [[case]]
 name = "lux-report --next-maintenance -c (report.conf)"
@@ -1047,3 +1136,14 @@ stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 files = ["/build/difftest-env/schema/*.conf"]
+
+# a failed query of the removed entries: MariaDB's message in the log (C
+# passes sizeof(1024), 4 bytes, as the buffer size, and logged "Tab")
+[[case]]
+name = "lux-report -R, SOFT_RM missing (nosoftrm.conf)"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/nosoftrm.conf", "-R"]
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/nosoftrm.conf", "-R"]
+argv0 = "lux-report"
+stderr = true
+fixed = "C logs 3 characters of MariaDB's message when the SOFT_RM query fails (sizeof(1024) as the buffer size)"
+fix_ref = { stderr = [["code=2, Tab$", "code=2, Table 'robinhood_difftest_nosoftrm.SOFT_RM' doesn't exist"]] }

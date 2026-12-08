@@ -295,8 +295,11 @@ impl Rep<'_> {
             self.display(LVL_CRIT, b"ERROR: Failed to build filter");
             return;
         }
-        // (C passes no options: -F does not apply here)
-        self.run_report(out, &fields, filter.as_mut(), None, flags, 1, false,
+        // the report's options, -F included (C passed none; fixed. The
+        // fileclass and project groupings never use the accounting table,
+        // so the result is the same)
+        let opt = self.opt(flags);
+        self.run_report(out, &fields, filter.as_mut(), Some(&opt), flags, 1, false,
             b"ERROR: Could not retrieve class information from database.");
     }
 
@@ -1080,7 +1083,7 @@ impl Rep<'_> {
             }
             return;
         }
-        match self.lmgr.set_var("NextMaintenance", (when as u32).to_string().as_bytes()) {
+        match self.lmgr.set_var("NextMaintenance", when.to_string().as_bytes()) {
             Ok(()) => self.display(LVL_EVENT, b"Next maintenance time has been set successfully"),
             Err(_) => self.display(LVL_CRIT, b"ERROR setting variable NextMaintenance in database"),
         }
@@ -1091,8 +1094,11 @@ impl Rep<'_> {
         let csv = flags & CSV != 0;
         match self.lmgr.get_var("NextMaintenance") {
             Ok(v) => {
-                // (atoi: a time after 2038 wraps, as in C)
-                let ts = lamplighter_config::cvt::str2int_atoi(&v) as i64;
+                // the stored seconds, as a 64-bit number (C's atoi wrapped a
+                // time after 2038 into 1963, "in the past"; fixed)
+                let digits: Vec<u8> = v.iter().copied().skip_while(|c| c.is_ascii_whitespace())
+                    .take_while(|c| c.is_ascii_digit()).collect();
+                let ts = std::str::from_utf8(&digits).ok().and_then(|d| d.parse::<i64>().ok()).unwrap_or(0);
                 let date = lamplighter_tools::display::date_str_signed(ts);
                 // SAFETY: time(NULL)
                 let now = unsafe { libc::time(std::ptr::null_mut()) as i64 };

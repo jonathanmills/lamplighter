@@ -1,5 +1,40 @@
 # Lamplighter release notes
 
+## 1.3.1 (unreleased)
+
+Bug fixes in the read-only query tools, `lux-report` and `lux-find`.
+They come from the Rust work: where the C code's behaviour was wrong, the
+Rust code now does what is correct, and each fix is tested against the
+correct result (`doc/RUST-PLAN.md`, "C bugs fixed in the Rust code").
+The C daemon is unchanged.
+
+### `lux-report`
+
+- **Logs where the configuration says.** Its log lines went to stderr,
+  as in 1.1 to 1.3.0, instead of the configured `Log::log_file`.
+- **`--deferred-rm` (`-R`) lists the removed entries** of a filesystem
+  without Lustre. It listed nothing: the C code read their keys as
+  Lustre FIDs.
+- **`--next-maintenance` handles dates after 2038.** A date set for 2099
+  read back as 1963, "in the past: no effect".
+- **`--top-dirs --count-min` works.** It failed with an SQL error.
+- **A failed query of the removed entries logs MariaDB's whole message**,
+  not its first 3 characters.
+
+### `lux-find`
+
+- **`-exec` keeps a command's last output line whole** when it does not
+  end with a newline (`noeol` was printed as `noeo`).
+- **`-printf` directives no longer inherit the previous one's time
+  format**: in `%RC{%d}|%TY`, `%TY` prints the year, not a literal `%Y`.
+- **The root as the only argument** sends each condition once in its SQL
+  (they were repeated; the result was the same).
+
+### Upgrading from 1.3.0
+
+Rebuild the engine's source RPM and `dnf upgrade`. Nothing changes in the
+configuration, the Robinhood database or the web UI.
+
 ## 1.3.0 (2026-12-07)
 
 ### `lamplighter-report` is now `lux-report`
