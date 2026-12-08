@@ -4,21 +4,21 @@ version = 3
 
 [[package]]
 name = "lamplighter-common"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "lamplighter-config"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "lamplighter-engine"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "lamplighter-config",
  "lamplighter-listmgr",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "lamplighter-listmgr"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "lamplighter-config",
  "libc",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "lux-report"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "lamplighter-common",
  "lamplighter-config",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "lamplighter-tools"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "lamplighter-common",
  "lamplighter-config",
@@ -63,7 +63,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lux-du"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "lamplighter-common",
  "lamplighter-config",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "lux-find"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "lamplighter-common",
  "lamplighter-config",

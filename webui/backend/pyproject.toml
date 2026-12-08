@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lamplighter-webui"
-version = "1.3.1"
+version = "1.3.2"
 description = "Web UI and monitoring API for Lamplighter"
 license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]

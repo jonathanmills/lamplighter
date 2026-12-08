@@ -1,5 +1,37 @@
 # Lamplighter release notes
 
+## 1.3.2 (2026-12-07)
+
+Two packaging fixes, found when 1.3.1 was installed on a real system.
+
+- **`lux-find`, `lux-du` and `lux-report` find their configuration in
+  `/etc/lamplighter.d`.** Since 1.1.0, when the Rust tools came in, an
+  installed tool looked in `/usr/etc/lamplighter.d` and needed `-f` to
+  run ("No config file (or too many) found matching
+  /usr/etc/lamplighter.d/*.conf"). The C build turned configure's default
+  `/usr/etc` into `/etc`; the Rust build was given the raw value. The
+  tests always pass `-f`, so they never saw it; the package test now
+  runs each tool without it.
+- **An upgrade restarts the running daemons** (`lamplighter@<fs>`) with
+  the new binary. Before, an upgrade left a daemon running the old
+  binary, or stopped. Upgrades *to* 1.3.2 already restart them: the
+  restart runs from the new package.
+
+### Upgrading from 1.3.0 or 1.3.1
+
+Rebuild the engine's source RPM and `dnf upgrade`; the daemons restart
+on their own. Nothing changes in the configuration, the Robinhood
+database or the web UI.
+
+### How 1.3.2 was tested
+
+- The engine's source RPM built, rebuilt and installed from a clean clone
+  in a fresh Rocky Linux 9.7 container: each tool, run without `-f`,
+  looks in `/etc/lamplighter.d` (the same check fails on the 1.3.1
+  packages), and the man pages and links are in place.
+- The restart on upgrade, on a real system (the test node): the 1.3.1 to
+  1.3.2 upgrade restarted `lamplighter@testfs`.
+
 ## 1.3.1 (2026-12-07)
 
 Bug fixes in the read-only query tools, `lux-report` and `lux-find`.

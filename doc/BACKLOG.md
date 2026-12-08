@@ -11,8 +11,10 @@ were proposed, not a priority.
 
 Start here to pick the work up again.
 
-**Current release: 1.3.1 (2026-12-07)**, fixes in `lux-report` and
-`lux-find` from the Rust work, which now fixes C's bugs instead of
+**Current release: 1.3.2 (2026-12-07)**: the Rust tools find their
+configuration in `/etc/lamplighter.d`, and an upgrade restarts the
+daemon. 1.3.1 (2026-12-07): fixes in `lux-report` and `lux-find` from
+the Rust work, which now fixes C's bugs instead of
 copying them (`doc/RUST-PLAN.md`). 1.3.0 (2026-12-07) renamed
 `lamplighter-report` to `lux-report`, in `/usr/bin` (item 10). Next on
 the Rust side: the C bugs of stages 5a, 2 and 1.
