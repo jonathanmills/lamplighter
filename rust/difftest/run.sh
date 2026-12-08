@@ -162,6 +162,24 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
      cargo build -q --release --locked --workspace --bins --examples --features "$features")
     python3.12 "$here/difftest.py" --ref "$lref" --cur "$cur" --rust "$target-lustre/release" "$here"/cases-lustre/*.toml
 
+    # Stage 5c: Lustre scans, the Rust engine against the engine reference's
+    # Lustre build (FIDs and layouts from c/fakelustre.so)
+    bash "$here/build_reference.sh" "$etag" lustre
+    elr=/build/reference/$etag-lustre/src
+    gcc -O1 -Wall -DHAVE_CONFIG_H -D_MYSQL -D_MYSQL5 -I/usr/include/mysql -I"$L/include" -I"$elr/include" \
+        -I"$elr/list_mgr" -I"$elr/cfg_parsing" $(pkg-config --cflags glib-2.0) \
+        -o /build/difftest-c-lustre/dbtest-engine "$here/c/dbtest.c" \
+        -Wl,--start-group "$elr/cfg_parsing/.libs/librbhcfg.a" "$elr/fs_scan/.libs/libfsscan.a" \
+        "$elr/entry_processor/.libs/libentryproc.a" "$elr/policies/.libs/libpolicies.a" \
+        "$elr/chglog_reader/.libs/libchglog_rd.a" \
+        "$elr/robinhood/.libs/librbhhelpers.a" "$elr/list_mgr/.libs/liblistmgr.a" "$elr/common/.libs/libcommontools.a" \
+        "$elr/cfg_parsing/.libs/libconfigparsing.a" -Wl,--end-group \
+        $(pkg-config --libs glib-2.0 gmodule-2.0 gthread-2.0) -L"$L/lib64" -Wl,-rpath,"$L/lib64" -llustreapi \
+        -lmariadb -lz -lpthread -ldl -lm -ljemalloc
+    python3.12 "$here/scantest.py" --lustre --ref "/build/reference/$etag-lustre" \
+        --dbtest /build/difftest-c-lustre/dbtest-engine \
+        --cand "${SCAN_CANDIDATE:-$target-lustre/release/examples/lamplighter}" "$here"/scan-cases-lustre/*.toml
+
     # The C daemon's changelog processing (not a Rust comparison: the Rust
     # changelog reader is stage 5c): the current engine, Lustre build, on
     # replayed changelog records (migrations to another MDT)

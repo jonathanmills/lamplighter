@@ -120,6 +120,9 @@ pub struct FsInfo {
     /// 0 until initialised
     pub fs_key: u64,
     pub root_id: EntryId,
+    /// the FIDs of <mount>/.lustre and <mount>/.lustre/fid (FID builds)
+    pub dot_lustre_fid: EntryId,
+    pub fid_fid: EntryId,
 }
 
 pub(crate) fn strerror(e: i32) -> String {
@@ -169,6 +172,22 @@ fn lstat(path: &[u8]) -> Result<libc::stat, i32> {
 }
 
 impl FsInfo {
+    /// get_dot_lustre_dir: <mount>/.lustre
+    pub fn dot_lustre_dir(&self) -> Vec<u8> {
+        cat!(self.mount_point, b"/.lustre")
+    }
+
+    /// get_fid_dir: <mount>/.lustre/fid/ (with its final slash)
+    pub fn fid_dir(&self) -> Vec<u8> {
+        cat!(self.mount_point, b"/.lustre/fid/")
+    }
+
+    /// BuildFidPath: <mount>/.lustre/fid/<FID>
+    #[cfg(feature = "fid")]
+    pub fn fid_path(&self, id: &EntryId) -> Vec<u8> {
+        cat!(self.fid_dir(), id.to_str().as_bytes())
+    }
+
     /// path2id (POSIX: fs_key and the inode number from lstat; FID builds:
     /// llapi_path2fid)
     pub fn path2id(&self, log: &LogState, path: &[u8]) -> Result<EntryId, i32> {
@@ -206,11 +225,15 @@ impl FsInfo {
             self.mount_point = mountp.to_vec();
             // _set_mount_point: the FIDs of the special directories
             #[cfg(feature = "fid")]
-            for dir in [cat!(mountp, b"/.lustre"), cat!(mountp, b"/.lustre/fid/")] {
-                if let Err(rc) = self.path2id(log, &dir) {
-                    logs::display(log, LVL_MAJOR, "_set_mount_point", &cat!(b"Error: failed to get FID for special directory <",
-                        dir, b">: ", strerror(rc.abs()), b"."));
-                    return Err(rc);
+            for (k, dir) in [cat!(mountp, b"/.lustre"), cat!(mountp, b"/.lustre/fid/")].into_iter().enumerate() {
+                match self.path2id(log, &dir) {
+                    Ok(id) if k == 0 => self.dot_lustre_fid = id,
+                    Ok(id) => self.fid_fid = id,
+                    Err(rc) => {
+                        logs::display(log, LVL_MAJOR, "_set_mount_point", &cat!(b"Error: failed to get FID for special \
+                            directory <", dir, b">: ", strerror(rc.abs()), b"."));
+                        return Err(rc);
+                    }
                 }
             }
         }

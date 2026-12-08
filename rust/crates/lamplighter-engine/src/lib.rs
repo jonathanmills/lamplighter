@@ -14,13 +14,9 @@
 //! POSIX builds only so far (entry ids are inodes): with `fid`, the
 //! modules are left out, as GET_FID needs a Lustre filesystem.
 
-#[cfg(not(feature = "fid"))]
 pub mod entryproc;
-#[cfg(not(feature = "fid"))]
 pub mod pipeline;
-#[cfg(not(feature = "fid"))]
 pub mod scan;
-#[cfg(not(feature = "fid"))]
 pub mod status;
 
 /// The C code's tags
@@ -33,7 +29,6 @@ pub fn now() -> i64 {
     unsafe { libc::time(std::ptr::null_mut()) as i64 }
 }
 
-#[cfg(not(feature = "fid"))]
 pub(crate) fn strerror(e: i32) -> String {
     // SAFETY: strerror returns a valid C string.
     unsafe { std::ffi::CStr::from_ptr(libc::strerror(e)).to_string_lossy().into_owned() }

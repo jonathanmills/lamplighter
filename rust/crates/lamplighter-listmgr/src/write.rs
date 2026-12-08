@@ -294,6 +294,15 @@ pub fn batch_compat(s: &Schema, m1: &AttrMask, m2: &AttrMask) -> bool {
             return false;
         }
     }
+    // and the stripe attributes (stripe_attr_set)
+    #[cfg(feature = "lustre")]
+    {
+        let stripes = |m: &AttrMask| (mask_test(m, ATTR_INDEX_STRIPE_INFO), mask_test(m, ATTR_INDEX_STRIPE_ITEMS));
+        let (a, b) = (stripes(m1), stripes(m2));
+        if !(a == b || a == (false, false) || b == (false, false)) {
+            return false;
+        }
+    }
     true
 }
 
@@ -319,7 +328,12 @@ pub fn batch_insert_no_tx(lmgr: &mut Lmgr, s: &Schema, ids: &[EntryId], attrs: &
         no_name_warning(lmgr, &pks[0], &attrs[0], attrs.len());
     }
     run_batch_insert(lmgr, s, &full, &pks, attrs, Table::Annex, true, true, None, numbers)?;
-    // (stripe information: Lustre builds, with the changelog reader)
+    #[cfg(feature = "lustre")]
+    if mask_test(&full, ATTR_INDEX_STRIPE_INFO) || mask_test(&full, ATTR_INDEX_STRIPE_ITEMS) {
+        let validators: Vec<i32> = attrs.iter().map(stripe_validator).collect();
+        let refs: Vec<&AttrSet> = attrs.iter().collect();
+        batch_insert_stripe_info(lmgr, &pks, &validators, &refs, true)?;
+    }
     Ok(())
 }
 
@@ -455,6 +469,23 @@ pub fn update(lmgr: &mut Lmgr, s: &Schema, id: &EntryId, a: &AttrSet, numbers: b
                 }
             }
         }
+        #[cfg(feature = "lustre")]
+        if a.has(ATTR_INDEX_STRIPE_INFO) {
+            let mut only = AttrSet::default();
+            only.mask.set_index(ATTR_INDEX_STRIPE_INFO);
+            only.stripe_info = a.stripe_info.clone();
+            if a.has(ATTR_INDEX_STRIPE_ITEMS) {
+                only.mask.set_index(ATTR_INDEX_STRIPE_ITEMS);
+                only.stripe_items = a.stripe_items.clone();
+            }
+            let r = batch_insert_stripe_info(lmgr, &[pk.clone()], &[a.stripe_info.validator], &[&only], true);
+            if let Err(e) = lmgr.step(r, "ListMgr_Update", 135) {
+                match fail(lmgr, e) {
+                    None => continue 'retry,
+                    Some(rc) => return Err(rc),
+                }
+            }
+        }
         let r = lmgr.commit();
         match lmgr.step(r, "ListMgr_Update", 143) {
             Err((_, true)) => continue,
@@ -554,4 +585,82 @@ mod tests {
     fn dmask_like_c() {
         assert_eq!(dmask(&AttrMask { std: 0x12, status: 0, sm_info: 0x3 }), "0X12/0/0X3");
     }
+}
+
+// --- stripes (Lustre builds) ----------------------------------------------
+// Translated from Robinhood's src/list_mgr/listmgr_stripe.c.
+
+/// STRIPE_INFO_SET_VALUES
+#[cfg(feature = "lustre")]
+const STRIPE_INFO_SET_VALUES: &str = "validator=VALUES(validator),stripe_count=VALUES(stripe_count),\
+    stripe_size=VALUES(stripe_size),pool_name=VALUES(pool_name)";
+
+/// batch_insert_stripe_info: the stripe information and items of the
+/// entries that have them; with `update_if_exists`, an entry's previous
+/// items are deleted first
+#[cfg(feature = "lustre")]
+pub(crate) fn batch_insert_stripe_info(lmgr: &mut Lmgr, pks: &[String], validators: &[i32], attrs: &[&AttrSet],
+                                       update_if_exists: bool) -> Result<(), i32> {
+    if attrs.iter().any(|a| a.has(ATTR_INDEX_STRIPE_INFO)) {
+        let mut req = format!("INSERT INTO {STRIPE_INFO_TABLE} (id,validator,stripe_count,stripe_size,pool_name) VALUES ")
+            .into_bytes();
+        let mut first = true;
+        for (i, a) in attrs.iter().enumerate() {
+            if !a.has(ATTR_INDEX_STRIPE_INFO) {
+                continue;
+            }
+            let si = &a.stripe_info;
+            req.extend_from_slice(&cat!(format!("{}('{}',{},{},{},'", if first { "" } else { "," }, pks[i],
+                validators[i], si.stripe_count, si.stripe_size).as_bytes(), si.pool_name, b"')"));
+            first = false;
+        }
+        if update_if_exists {
+            req.extend_from_slice(format!(" ON DUPLICATE KEY UPDATE {STRIPE_INFO_SET_VALUES}").as_bytes());
+        }
+        if !first {
+            lmgr.conn.exec(&req, false, false)?;
+        }
+    }
+    if update_if_exists {
+        for (i, a) in attrs.iter().enumerate() {
+            if a.has(ATTR_INDEX_STRIPE_ITEMS) {
+                lmgr.conn.exec(format!("DELETE FROM {STRIPE_ITEMS_TABLE} WHERE id='{}'", pks[i]).as_bytes(), false,
+                               false)?;
+            }
+        }
+    }
+    if !attrs.iter().any(|a| a.has(ATTR_INDEX_STRIPE_ITEMS)) {
+        return Ok(());
+    }
+    let mut req = format!("INSERT INTO {STRIPE_ITEMS_TABLE} (id,stripe_index,ostidx,details) VALUES ").into_bytes();
+    let (mut total, mut first) = (0, true);
+    for (i, a) in attrs.iter().enumerate() {
+        if !a.has(ATTR_INDEX_STRIPE_ITEMS) {
+            continue;
+        }
+        for (k, it) in a.stripe_items.iter().enumerate() {
+            total += 1;
+            // the 20 bytes from ost_gen: ost_gen, obj_id, obj_seq, as in
+            // memory (get_stripe_info reads them back)
+            let mut d = Vec::with_capacity(20);
+            d.extend_from_slice(&it.ost_gen.to_le_bytes());
+            d.extend_from_slice(&it.obj_id.to_le_bytes());
+            d.extend_from_slice(&it.obj_seq.to_le_bytes());
+            let hex: String = d.iter().map(|b| format!("{b:02x}")).collect();
+            req.extend_from_slice(format!("{}('{}',{k},{},x'{hex}')", if first && k == 0 { "" } else { "," }, pks[i],
+                it.ost_idx).as_bytes());
+            first = false;
+        }
+    }
+    if total > 0 {
+        lmgr.conn.exec(&req, false, false)?;
+    }
+    Ok(())
+}
+
+/// The validator a stripe update records (HAVE_LLAPI_FSWAP_LAYOUTS: the
+/// layout's, VALID_NOSTRIPE without one)
+#[cfg(feature = "lustre")]
+fn stripe_validator(a: &AttrSet) -> i32 {
+    if a.has(ATTR_INDEX_STRIPE_INFO) { a.stripe_info.validator } else { -1 }
 }

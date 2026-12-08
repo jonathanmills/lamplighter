@@ -964,3 +964,47 @@ impl RmList {
         Ok(Some((id, a)))
     }
 }
+
+/// VALID_EXISTS: ListMgr_CheckStripe only checks that the stripe exists
+#[cfg(feature = "lustre")]
+pub const VALID_EXISTS: i32 = -2;
+
+/// ListMgr_CheckStripe: DB_SUCCESS when the entry's stripe information is
+/// in the database (VALID_EXISTS) or has this validator; DB_OUT_OF_DATE
+/// when it changed; DB_NOT_EXISTS, DB_ATTR_MISSING or an error otherwise
+#[cfg(feature = "lustre")]
+pub fn check_stripe(lmgr: &mut Lmgr, id: &EntryId, validator: i32) -> i32 {
+    let pk = id2pk(id);
+    let fid = id.to_str();
+    let req = format!("SELECT validator FROM {STRIPE_INFO_TABLE} WHERE id='{pk}'");
+    let log = lmgr.conn.log.clone();
+    let rc = loop {
+        let mut res = match lmgr.conn.exec(req.as_bytes(), true, false) {
+            Ok(r) => r.expect("a result"),
+            Err(rc) if lmgr.delayed_retry(rc, "ListMgr_CheckStripe", 374) => continue,
+            Err(rc) => break rc,
+        };
+        let row = match res.next_record(&log, 1) {
+            Ok(r) => r,
+            Err(rc) if lmgr.delayed_retry(rc, "ListMgr_CheckStripe", 380) => continue,
+            Err(rc) => break rc,
+        };
+        let Some(row) = row else { break DB_NOT_EXISTS };
+        let Some(v) = row.into_iter().next().flatten() else { break DB_ATTR_MISSING };
+        let v = lamplighter_config::cstr(&v).to_vec();
+        if validator == VALID_EXISTS {
+            logs::display(&log, LVL_FULL, LISTMGR_TAG, &cat!(format!("{fid}: validator exists (").as_bytes(), v,
+                b"): OK"));
+            break DB_SUCCESS;
+        } else if lamplighter_config::cvt::str2int_atoi(&v) != validator {
+            logs::display(&log, LVL_FULL, LISTMGR_TAG, &cat!(format!("{fid}: stripe change detected: gen ").as_bytes(),
+                v, format!("->{validator}").as_bytes()));
+            break DB_OUT_OF_DATE;
+        } else {
+            logs::display(&log, LVL_FULL, LISTMGR_TAG, format!("{fid}: stripe gen is unchanged ({validator})").as_bytes());
+            break DB_SUCCESS;
+        }
+    };
+    logs::display(&log, LVL_FULL, LISTMGR_TAG, format!("{fid}: ListMgr_CheckStripe returns with status={rc}").as_bytes());
+    rc
+}

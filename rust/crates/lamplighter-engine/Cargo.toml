@@ -1,6 +1,6 @@
 [package]
 name = "lamplighter-engine"
-description = "Lamplighter's scanner and entry pipeline in Rust (stage 5b: proven against C, not shipped)"
+description = "Lamplighter's scanner and entry pipeline in Rust (stages 5b and 5c: proven against C, not shipped)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

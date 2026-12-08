@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5c (doc/RUST-PLAN.md): Lustre scans, compared by their result
+# (scantest.py --lustre): entries by FID (from their descriptors, or the
+# pipeline's GET_FID), the .lustre directories left out, and the files'
+# layouts (from the parent directory's ioctl during the scan, or by path
+# in the pipeline), stored in STRIPE_INFO and STRIPE_ITEMS and checked
+# again by their layout generation at each rescan.
+
+[[case]]
+name = "Lustre: FIDs, layouts and rescans"
+tree = "lustre1"
+prepare = """
+mkdir -p d1/d2 pool empty .lustre/fid
+echo one > d1/v1 && echo two > d1/d2/v3 && echo three > pool/comp
+echo four > pool/plain && echo five > d1/released && echo six > d1/broken
+echo seven > d1/odd && echo eight > d1/nolayout
+ln -s d1/v1 link && mkfifo fifo
+touch .lustre/hidden .lustre/fid/hidden2
+"""
+stripes = """
+d1/v1 v1 1048576 2 3 obj=0:0x1001:0:0 obj=1:0x2001:0:7
+d1/d2/v3 v3 4194304 1 5 fast obj=3:0x3001:0x100000400:1
+pool/comp comp 9 @0x10 v1 1048576 1 1 obj=0:0x10:0:0 @0x10 v3 4194304 2 2 big obj=1:0x20:0:0 obj=2:0x21:0:0 @0 v1 4194304 4 0
+pool/plain v3 1048576 0 1 -
+d1/released v1 1048576 2 4 0x80000001 obj=0:0x5:0:0 obj=1:0x6:0:0
+d1/broken err=5
+d1/odd magic=0bd90bd0
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+# the same layouts: their generations unchanged, nothing written again
+[[case.step]]
+args = ["--scan", "--once"]
+# layouts change (a new generation, other objects), one goes away, a
+# new file, an entry moved
+[[case.step]]
+run = "echo ten > d1/d2/new && mv pool/plain d1/plain"
+stripes = """
+d1/v1 v1 1048576 4 4 obj=0:0x1001:0:0 obj=1:0x2001:0:7 obj=2:0x3001:0:0 obj=3:0x4001:0:0
+d1/d2/v3 v3 4194304 1 5 fast obj=3:0x3001:0x100000400:1
+pool/comp comp 10 @0x10 v1 1048576 1 1 obj=0:0x10:0:0 @0x10 v3 4194304 2 2 big obj=1:0x20:0:0 obj=2:0x21:0:0 @0x10 v1 4194304 4 1 obj=0:0x30:0:0 obj=1:0x31:0:0 obj=2:0x32:0:0 obj=3:0x33:0:0
+d1/plain v3 1048576 0 2 -
+d1/released v1 1048576 2 4 0x80000001
+d1/d2/new v1 65536 1 0 obj=5:0x77:0:0
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "Lustre: a partial scan of one file"
+tree = "lustre2"
+prepare = """
+mkdir -p a/b && echo x > a/b/f && echo y > a/g
+"""
+stripes = """
+a/b/f v1 1048576 1 2 obj=0:0x42:0:0
+a/g v1 1048576 1 1 obj=1:0x43:0:0
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+stripes = """
+a/b/f v1 1048576 2 3 obj=0:0x42:0:0 obj=1:0x44:0:0
+a/g v1 1048576 1 1 obj=1:0x43:0:0
+"""
+args = ["--scan=/build/scantree/lustre2/a/b/f", "--once"]
+fixed = """the entries on a partial scan's path are processed without their \
+directory's descriptor: C asked their layout through that descriptor anyway \
+(-1), failed with EBADF and logged it as a critical error; the pipeline then \
+kept the database's layout without checking its generation, so a changed \
+layout was missed. The Rust code asks by path at once"""
+[case.step.fix_ref]
+log = [['^GetStripe \| Error -9 getting stripe info for f$', '']]
+# and C kept the database's layout (its generation was not checked
+# against the file's): the new one, generation 3 over two objects
+database = [
+    ['^(\S+)\t2\t1\t1048576\t$', '\g<1>\t3\t2\t1048576\t'],
+    ['^(\S+)\t0\t0\t(\\0\\0\\0\\0B.*)$',
+     '\g<1>\t0\t0\t\g<2>\n\g<1>\t1\t1\t\\0\\0\\0\\0D\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0'],
+]
+
+[[case]]
+name = "Lustre: a composite layout without components"
+tree = "lustre3"
+prepare = "echo x > empty && echo y > plain"
+stripes = """
+empty comp 3
+plain v1 1048576 1 1 obj=0:0x50:0:0
+"""
+# C, on a file without a layout (its correct result: no stripe)
+fix_stripes = """
+plain v1 1048576 1 1 obj=0:0x50:0:0
+"""
+fixed = """a composite layout without components: C set an empty stripe, then \
+read component 0 anyway, whose offset in an empty layout is the composite \
+layout itself, and recursed until the stack ran out (the daemon crashed with \
+SIGSEGV); the Rust code reports no stripe, as for a file without a layout"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
