@@ -14,10 +14,13 @@ EXTRA_DIST = Cargo.toml Cargo.lock crates tools
 
 if RUST
 
+# CONFDIR, not sysconfdir: configure turns the default /usr/etc into
+# /etc, as the C code's SYSCONFDIR (the Rust tools looked for their
+# configuration in /usr/etc/lamplighter.d from 1.1.0 to 1.3.1)
 DATE = `date --utc --date @$${SOURCE_DATE_EPOCH:-$$(date +%s)} '+%F %T'`
 CARGO_ENV = LAMPLIGHTER_VERSION="$(PACKAGE_VERSION)" LAMPLIGHTER_RELEASE="$(RELEASE)" \
 	LAMPLIGHTER_BUILD_DATE="$(DATE)" LAMPLIGHTER_LUSTRE_VERSION="$(LVERSION)" \
-	LAMPLIGHTER_SYSCONFDIR="$(sysconfdir)" LAMPLIGHTER_PKGLIBDIR="$(pkglibdir)" \
+	LAMPLIGHTER_SYSCONFDIR="$(CONFDIR)" LAMPLIGHTER_PKGLIBDIR="$(pkglibdir)" \
 	CARGO_TARGET_DIR="$(abs_builddir)/target"
 # Offline when building from a tarball with vendored crates. RUST_FEATURES
 # comes from configure (Lustre, FID and changelog support).
