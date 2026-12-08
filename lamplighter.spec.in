@@ -406,6 +406,11 @@ rm -rf $RPM_BUILD_ROOT
 %endif
 
 %changelog
+* Mon Dec 07 2026 Jonathan Mills 1.3.0-1
+- Lamplighter 1.3.0: lamplighter-report is now lux-report, in /usr/bin
+  with the other lux- tools; /usr/sbin/lamplighter-report and rbh-report
+  (lamplighter-compat) are links to it (see doc/RELEASE-NOTES.md).
+
 * Sun Dec 06 2026 Jonathan Mills 1.2.0-1
 - Lamplighter 1.2.0: engine fixes from the first runs on real Lustre
   (MDT migration, striped directories, changelog clears, lux-du -s of the
