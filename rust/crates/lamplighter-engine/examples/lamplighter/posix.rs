@@ -531,9 +531,10 @@ pub fn main() {
         if acting {
             if let Some(si) = descr.status_mgr {
                 let name = loaded.registry.instances[si as usize].sm.name;
-                if !lamplighter_engine::actions::STATUS_MANAGERS.contains(&name) {
-                    eprintln!("lamplighter (Rust, test-only): the actions of the '{name}' status manager are not \
-                        translated yet (stage 6e)");
+                let implements = descr.implements.as_deref().unwrap_or(b"");
+                if !lamplighter_engine::actions::sm_translated(name, implements) {
+                    eprintln!("lamplighter (Rust, test-only): the '{}' actions of the '{name}' status manager are \
+                        not translated yet (stage 6e or 6f)", String::from_utf8_lossy(implements));
                     std::process::exit(95);
                 }
             }
@@ -541,7 +542,7 @@ pub fn main() {
             actions.extend(descr.rules.iter().map(|r| &r.action));
             for a in actions {
                 if let lamplighter_config::policies::Action::Function(f) = a {
-                    if !lamplighter_engine::actions::ACTIONS.iter().any(|x| x.as_bytes() == f.as_slice()) {
+                    if !lamplighter_engine::actions::action_translated(f) {
                         eprintln!("lamplighter (Rust, test-only): the action '{}' is not translated yet (stage 6e \
                             or 6f)", String::from_utf8_lossy(f));
                         std::process::exit(95);

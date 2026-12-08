@@ -1,0 +1,339 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6e (doc/RUST-POLICY-RUNS.md), Lustre builds: the backup status
+# manager's archive (backup.c's copy_executor, with the templates'
+# backup_archive policy and its common.copy), side by side with C
+# (v1.2.0). Each side archives into its own backend (in /dev/shm, as in
+# stage5c-backup.toml: {logs}/backend links there), compared entry by
+# entry after each run (`copies`: the backend's directories, with the
+# modes and owners cloned from the filesystem's, the copies' names with
+# their FIDs, contents and mtimes); the database (status, backup path,
+# last archive) and the logs as in the other stage 6 cases. C's module
+# reaches libc directly (RTLD_DEEPBIND): the copies read the FID paths
+# (.lustre/fid/<FID>, hard links here), and its times are on the real
+# clock (normalized as the run's).
+
+
+[[case]]
+name = "backup archive: new files and links, then nothing to do"
+tree = "bkarch1"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+
+[[case]]
+name = "backup archive: modified, renamed, then archived again"
+tree = "bkarch2"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+[[case.step]]
+run = """
+echo more >> d/one && touch -d @1791000000 d/one && mv d/two e/two && touch -h -d @1790000000 e
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+
+[[case]]
+name = "backup archive: renamed and modified: the old copy removed"
+tree = "bkarch3"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+[[case.step]]
+run = """
+mv d/two e/two && echo more >> e/two && touch -d @1791000000 e/two
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+
+[[case]]
+name = "backup archive: files in the backend where directories go"
+tree = "bkarch4"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+for s in ref cand; do B=/build/difftest-env/scan/logs-$s/backend; mkdir -p $B/d; echo x > $B/d/sub; echo y > $B/e; done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--run=backup_archive", "--target=all"]
+
+[[case]]
+name = "backup archive: compressed copies"
+tree = "bkarch5"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = yes;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+
+[[case]]
+name = "backup archive: a new entry whose copy already exists"
+tree = "bkarch6"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule one { target_fileclass = one; condition = true; }\n}\nEntryProcessor {"], ["backup_config {", "FileClass one { definition { type == file and name == \"one\" } }\nbackup_config {"]]
+fixed = "C overwrote a copy already in the backend for a new entry (its check returned -errno = 0): Rust refuses it (EEXIST)"
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+for s in ref cand; do mkdir -p /build/difftest-env/scan/logs-$s/backend/d; echo x > /build/difftest-env/scan/logs-$s/backend/d/one__$(fid d/one); done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--run=backup_archive", "--target=all"]
+[case.step.fix_ref]
+log = [["^(Backup \\| ERROR: new entry .* already exists in the backend\\?! errno=)0, Success$", "\\g<1>17, File exists"], ["^Mod \\| builtin_copy\\(.*$", ""], ["^action_helper \\| \\[.*\\]: copy action: common\\.copy$", ""], ["^cp \\| using IO size = \\d+$", ""], ["^(backup_archive \\| Executing policy action on: \\S+ \\((.*)\\))$", "backup_archive | Error applying action on entry \\g<2>: File exists\\n\\g<1>"], ["^(backup_archive \\| Policy run summary: time=<t>; target=all; )1 successful actions \\(<rate>/sec\\); volume: 6 \\(<rate>/sec\\); 0 entries skipped; 0 errors\\.$", "\\g<1>0 successful actions (<rate>/sec); volume: 0 (<rate>/sec); 0 entries skipped; 1 errors."], ["^backup_archive \\| backup_archive success for .*$", ""], ["^backup_archive \\| done: 1 entries, .*$", "backup_archive | done: none"]]
+logfiles = [["^backup_archive success for .*$", ""]]
+copies = [["^(d/one__\\S+ file 0644 0:0 )6 1790000000 1266feb5840e6ff686bee5ccb1181d73edd2c8a6$", "\\g<1>2 <now> 6fcf9dfbd479ed82697fee719b9f8c610a11ff2a"]]
+database = [["^root\\troot\\tfile\\tnew\\t\\t100035\\t224\\t4\\t0\\t3\\t0\\t0\\t1\\t0\\t0\\t0\\t0\\t0$", "root\troot\tfile\tnew\t\t100041\t232\t5\t0\t4\t0\t0\t1\t0\t0\t0\t0\t0"], ["^root\\troot\\tfile\\tsynchro\\t\\t6\\t8\\t1\\t0\\t1\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\t0$", ""], ["^(0x\\S+\\troot\\troot\\t.*\\t\\+one\\+small_files\\+\\t<now>\\t)synchro\\t\\t<logs>/backend/d/one__\\S+\\t<now>\\t0\\t0$", "\\g<1>new\\t\\tNULL\\t0\\t0\\t0"], ["^backup_archive_status\\t1 successful actions, volume: 6; 0 entries skipped; 0 errors$", "backup_archive_status\t0 successful actions, volume: 0; 0 entries skipped; 1 errors"]]
+
+[[case]]
+name = "backup archive: a transfer running for a modified file"
+tree = "bkarch7"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+[[case.step]]
+run = """
+echo more >> d/one && touch -d @1791000000 d/one
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+for s in ref cand; do touch /build/difftest-env/scan/logs-$s/backend/d/one__$(fid d/one).xfer; done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--run=backup_archive", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+for s in ref cand; do rm /build/difftest-env/scan/logs-$s/backend/d/one__$(fid d/one).xfer; done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--run=backup_archive", "--target=all"]
+
+[[case]]
+name = "backup archive: only files under d/sub, with a rule's parameters"
+tree = "bkarch8"
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+head -c 100000 /dev/urandom > d/big && chown 1:2 d/two
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/* d/sub/* d/sub/deep/* e/*
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule sub {\n        target_fileclass = sub;\n        action_params { nosync = yes; }\n        condition = true;\n    }\n}\nEntryProcessor {"], ["backup_config {", "FileClass sub { definition { tree == \"/build/scantree/bkarch8/d/sub\" } }\nbackup_config {"]]
+[[case.step]]
+run = """
+for side in ref cand; do
+    rm -rf /dev/shm/lamplighter-backend-$side && mkdir -p /dev/shm/lamplighter-backend-$side
+    ln -sfn /dev/shm/lamplighter-backend-$side /build/difftest-env/scan/logs-$side/backend
+done
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]

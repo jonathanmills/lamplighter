@@ -130,6 +130,10 @@ A case's `projids` (the lines of $LL_FAKE_PROJIDS: "<path> <projid>" or
 a step's replace them from that step on. `hsm` does the same for the
 files' HSM states ($LL_FAKE_HSM: "<path> <states> <archive id>
 [<action>]" or "<path> err=<errno>"; no state when not listed).
+The HSM requests (llapi_hsm_request) are recorded in each side's
+{logs}/hsmreq (compare it with `logfiles`); the requests for the FIDs
+listed in the environment's hsmreq_err file ("<FID> <errno>", a case's
+`hsmreq_err` or a step's run writing it) fail.
 
 In daemon mode (no --once, a signal ends the run), the clears are
 compared too, and each side starts from the step's records alone (the
@@ -687,9 +691,12 @@ def main() -> int:
                     LUSTRE_ENV[side] = {"LL_FAKE_LUSTRE": f"{tree}:lustre",
                                         "LL_FAKE_STRIPES": str(ENV / f"stripes-{side}"),
                                         "LL_FAKE_PROJIDS": str(ENV / "projids"),
-                                        "LL_FAKE_HSM": str(ENV / "hsm")}
+                                        "LL_FAKE_HSM": str(ENV / "hsm"),
+                                        "LL_FAKE_HSMREQ": str(logs_dir(side) / "hsmreq"),
+                                        "LL_FAKE_HSMREQ_ERR": str(ENV / "hsmreq_err")}
                 (ENV / "projids").write_text(case.get("projids", ""))
                 (ENV / "hsm").write_text(case.get("hsm", ""))
+                (ENV / "hsmreq_err").write_text(case.get("hsmreq_err", ""))
 
                 def edits(side, plain=edits):
                     return [["fs_type = tmpfs;", "fs_type = lustre;"]] + plain(side)

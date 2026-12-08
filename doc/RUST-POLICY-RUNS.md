@@ -214,8 +214,26 @@ next starts. The first three cannot change a file.
    tree, with `reset_tree`, whose steps compare the database without the
    entries' ctimes, which putting the tree back changes). Two C bugs fixed
    (doc/RUST-PLAN.md); a third, not visible in a test: a compressed copy
-   was synced before its last data were written. Still to do in 6e: the
-   `backup` archive, the `lhsm` archive, and the checks of outstanding
+   was synced before its last data were written.
+   **Second part done (2026-12-08): the `backup` and `lhsm` archives**
+   (Lustre builds). `backup` (backup.c's copy_executor): the checks
+   before the copy (a running transfer, a copy already there), the
+   backend directories made with the modes and owners of the
+   filesystem's, the copy through a temporary `.xfer` file by the
+   policy's action (from the entry's FID path), symbolic links, the old
+   copy removed when the entry moved, and the final check for a file
+   modified during the copy. `lhsm`: `lhsm.archive`'s HSM request
+   (archive id, the copytool's parameters) and the status manager's
+   callback (archiving, or the status read again when the request
+   fails). The test stand-in records each HSM request
+   (c/fakelustre.c's $LL_FAKE_HSMREQ) and fails the ones a case names;
+   scantest.py compares the requests as a log file. Compared with C
+   (v1.2.0): 8 `backup` cases, 18 steps
+   (`scan-cases-lustre/stage6e-backup.toml`, each side's backend compared
+   entry by entry) and 4 `lhsm` cases, 9 steps
+   (`scan-cases-lustre/stage6e-lhsm.toml`). Two C bugs fixed
+   (doc/RUST-PLAN.md). The `backup` and `lhsm` releases and removals
+   stay refused until 6f. Still to do in 6e: the checks of outstanding
    actions (`check_actions_on_startup`, `check_actions_interval`).
 6. **6f, actions that delete.** `common.unlink`, `common.rmdir` (empty
    and recursive policies), `common.move`, `lhsm` release and remove,

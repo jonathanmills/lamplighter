@@ -313,6 +313,12 @@ impl ParamTable {
     /// rbh_params_serialize(RBH_PARAM_CSV [| RBH_PARAM_COMPACT]): with
     /// `compact`, "k=v,k2=v2"
     pub fn serialize_ext(&self, compact: bool) -> Vec<u8> {
+        self.serialize_excl(compact, &[])
+    }
+
+    /// the same, without the parameters named in `exclude`
+    /// (rbh_params_serialize's exclude set)
+    pub fn serialize_excl(&self, compact: bool, exclude: &[&[u8]]) -> Vec<u8> {
         let esc = |s: &[u8]| -> Vec<u8> {
             let mut o = Vec::new();
             for &c in s {
@@ -325,6 +331,9 @@ impl ParamTable {
         };
         let mut out = Vec::new();
         for (k, v) in self.entries() {
+            if exclude.contains(&k.as_slice()) {
+                continue;
+            }
             if !out.is_empty() {
                 out.extend_from_slice(if compact { b",".as_slice() } else { b", " });
             }
@@ -664,7 +673,7 @@ impl PolicyInfo {
         self.aborted.load(Ordering::SeqCst)
     }
 
-    fn numbers(&self) -> bool {
+    pub(crate) fn numbers(&self) -> bool {
         self.env.g.uid_gid_as_numbers
     }
 

@@ -69,6 +69,12 @@
  *   HUA_NONE) to one not listed.
  *
  * For the usage triggers (stage 6b), the OSTs' and pools' usage:
+ * - HSM requests (LL_IOC_HSM_REQUEST, llapi_hsm_request()): with
+ *   $LL_FAKE_HSMREQ, each is appended to that file, one line per item:
+ *       <action> archive=<id> flags=<hex> fid=<FID> extent=<offset>:<length> data='<data>'
+ *   and succeeds, unless $LL_FAKE_HSMREQ_ERR names a file of "<FID>
+ *   <errno>" lines: a request for that FID then fails with that errno
+ *   (and is still recorded, with " -> err=<errno>");
  * - $LL_FAKE_OSTS, "<index>=<bsize>,<blocks>,<bfree>,<bavail>,<files>,
  *   <ffree>" items separated by ';': llapi_obd_statfs(LL_STATFS_LOV) on the
  *   mount point gives an OST its item's numbers, -EAGAIN for an index
@@ -810,6 +816,48 @@ static int fake_hsm(int fd, struct hsm_user_state *hus)
     return rc;
 }
 
+/* LL_IOC_HSM_REQUEST: recorded in $LL_FAKE_HSMREQ (see above) */
+static int fake_hsm_request(const struct hsm_user_request *hur)
+{
+    const char *f = getenv("LL_FAKE_HSMREQ"), *ef = getenv("LL_FAKE_HSMREQ_ERR");
+    const char *data = (const char *)&hur->hur_user_item[hur->hur_request.hr_itemcount];
+    int rc = 0;
+    FILE *fp;
+    __u32 i;
+
+    for (i = 0; i < hur->hur_request.hr_itemcount; i++) {
+        const struct hsm_user_item *it = &hur->hur_user_item[i];
+        char fid[64], line[256];
+        int err = 0;
+
+        snprintf(fid, sizeof(fid), DFID_NOBRACE, PFID(&it->hui_fid));
+        if (ef && (fp = fopen(ef, "r"))) {
+            while (fgets(line, sizeof(line), fp)) {
+                char lf[64];
+                int e;
+
+                if (sscanf(line, "%63s %d", lf, &e) == 2 && !strcmp(lf, fid))
+                    err = e;
+            }
+            fclose(fp);
+        }
+        if (!(fp = fopen(f, "a")))
+            return -errno;
+        fprintf(fp, "%s archive=%u flags=%#llx fid=%s extent=%llu:%lld data='%.*s'%s",
+                hsm_user_action2name(hur->hur_request.hr_action), hur->hur_request.hr_archive_id,
+                (unsigned long long)hur->hur_request.hr_flags, fid,
+                (unsigned long long)it->hui_extent.offset, (long long)it->hui_extent.length,
+                (int)(hur->hur_request.hr_data_len ? hur->hur_request.hr_data_len - 1 : 0), data,
+                err ? "" : "\n");
+        if (err)
+            fprintf(fp, " -> err=%d\n", err);
+        fclose(fp);
+        if (err)
+            rc = -err;
+    }
+    return rc;
+}
+
 /* IOC_MDC_GETFILESTRIPE on a directory: the layout of the name in the
  * buffer */
 int ioctl(int fd, unsigned long req, ...)
@@ -821,6 +869,15 @@ int ioctl(int fd, unsigned long req, ...)
     va_start(ap, req);
     arg = va_arg(ap, void *);
     va_end(ap);
+    if (fake_on() && req == LL_IOC_HSM_REQUEST && arg && getenv("LL_FAKE_HSMREQ")) {
+        int rc = fake_hsm_request(arg);
+
+        if (rc < 0) {
+            errno = -rc;
+            return -1;
+        }
+        return 0;
+    }
     if (fake_on() && req == LL_IOC_HSM_STATE_GET && arg && getenv("LL_FAKE_HSM")) {
         int rc = fake_hsm(fd, arg);
 

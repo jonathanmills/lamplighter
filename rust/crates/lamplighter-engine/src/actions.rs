@@ -26,13 +26,26 @@ use lamplighter_config::smcfg::SmConfig;
 use lamplighter_listmgr::attrset::AttrSet;
 use lamplighter_listmgr::fsinfo::EntryId;
 
-/// The action functions translated: a policy naming another one is refused
-/// before its run starts
-pub const ACTIONS: &[&str] = &["common.log", "alerter.alert", "modeguard.enforce_mode", "common.copy",
-                                "common.sendfile", "common.gzip"];
-/// The status managers whose part in an action is translated (none: no
-/// status manager)
-pub const STATUS_MANAGERS: &[&str] = &["basic", "checker", "alerter", "modeguard"];
+/// Whether an action function is translated (a policy naming another one
+/// is refused before its run starts)
+pub fn action_translated(name: &[u8]) -> bool {
+    const ALL: &[&[u8]] = &[b"common.log", b"alerter.alert", b"modeguard.enforce_mode", b"common.copy",
+                            b"common.sendfile", b"common.gzip"];
+    ALL.contains(&name) || (cfg!(feature = "lhsm") && name == b"lhsm.archive")
+}
+
+/// Whether a status manager's part in an action is translated: in Lustre
+/// builds, backup (with FIDs, as the C module) and lhsm too, for their
+/// archive only (`implements`); their releases and removals come with
+/// the deletions (6f)
+pub fn sm_translated(name: &str, implements: &[u8]) -> bool {
+    match name {
+        "basic" | "checker" | "alerter" | "modeguard" => true,
+        "backup" => cfg!(all(feature = "lustre", feature = "fid")) && implements == b"archive",
+        "lhsm" => cfg!(feature = "lhsm") && implements == b"archive",
+        _ => false,
+    }
+}
 
 /// modeguard's DEFAULT_SET_MASK, DEFAULT_CLEAR_MASK
 const MODEGUARD_DEFAULT: (u32, u32) = (0o2000, 0);
@@ -59,6 +72,8 @@ impl PolicyInfo {
         match sm_name {
             Some("checker") => return self.check_executor(smi.unwrap(), action, e),
             Some("alerter") => return self.alerter_executor(smi.unwrap(), action, e),
+            #[cfg(all(feature = "lustre", feature = "fid"))]
+            Some("backup") => return self.backup_executor(smi.unwrap(), action, e),
             _ => {}
         }
         let id = e.item.id.clone();
@@ -101,6 +116,10 @@ impl PolicyInfo {
             let smi = &self.env.schema.reg.instances[i as usize];
             crate::status::set_status_attr(smi, &mut e.fresh, if rc == 0 { "ok" } else { "failed" });
         }
+        #[cfg(feature = "lhsm")]
+        if let (Some(i), Some("lhsm")) = (smi, sm_name) {
+            self.lhsm_action_cb(i, rc, e);
+        }
         rc
     }
 
@@ -112,6 +131,8 @@ impl PolicyInfo {
             b"common.log" => self.common_log(id, a, params, after),
             b"alerter.alert" => self.alerter_alert(id, a, params),
             b"modeguard.enforce_mode" => self.modeguard_enforce_mode(id, a, after),
+            #[cfg(feature = "lhsm")]
+            b"lhsm.archive" => self.lhsm_archive(id, params),
             b"common.copy" => self.common_copy(a, params, after, 0),
             b"common.sendfile" => self.common_copy(a, params, after, CP_USE_SENDFILE),
             b"common.gzip" => self.common_copy(a, params, after, CP_COMPRESS),
@@ -732,4 +753,157 @@ fn file_clone_attrs(tgt: &std::ffi::CStr, st: &libc::stat) -> i32 {
         }
     }
     0
+}
+
+// --- the backup status manager's archive (stage 6e) ----------------------------
+
+#[cfg(all(feature = "lustre", feature = "fid"))]
+impl PolicyInfo {
+    /// backup_common_executor (the archive: the removal of deleted
+    /// entries' copies is refused before a run, until 6f)
+    fn backup_executor(&self, si: u32, action: &Action, e: &mut Ectx) -> i32 {
+        let implements = self.descr.implements.clone().unwrap_or_default();
+        if implements != b"archive" {
+            logs::display(&self.env.log, LVL_CRIT, "Backup", &cat!(b"Operation not supported by status manager backup: '",
+                implements.as_slice(), b"'"));
+            return -libc::ENOTSUP;
+        }
+        self.backup_copy(si, action, e)
+    }
+
+    /// copy_executor and wrap_file_copy: the entry copied to the backend
+    /// through a temporary ".xfer" copy, by the policy's action (its
+    /// target, `targetpath`; its source, the entry's FID path)
+    fn backup_copy(&self, si: u32, action: &Action, e: &mut Ectx) -> i32 {
+        use crate::status::backup;
+        let env = self.env;
+        let log = &env.log;
+        let smi = &env.schema.reg.instances[si as usize];
+        let cfg = &env.sm_cfgs[si as usize];
+        let fs_path = lamplighter_config::cstr(&env.g.fs_path).to_vec();
+        let fspath = env.fs.lock().unwrap_or_else(|x| x.into_inner()).fid_path(&e.item.id);
+        let id = e.item.id.clone();
+        let (bkpath, is_link, moved) =
+            match backup::archive_precheck(log, smi, cfg, &id, &fspath, &fs_path, &mut e.fresh) {
+                Ok(x) => x,
+                Err(rc) => return rc,
+            };
+        let rc = backup::create_parent_in_backend(log, cfg, &fs_path, &bkpath);
+        if rc != 0 {
+            return rc;
+        }
+        e.after_action = PostAction::Update;
+        if is_link {
+            return backup::archive_symlink(log, smi, &mut e.fresh, &fspath, &bkpath);
+        }
+        // the action's parameters, with the target (and compress, unless
+        // the parameters say otherwise, when the backend compresses)
+        let mut p = ParamTable::new();
+        for (k, v) in e.params.entries() {
+            p.set(&k, &v);
+        }
+        if backup::compress(cfg) && p.get(b"compress").is_none() {
+            p.set(b"compress", b"1");
+        }
+        p.set(b"targetpath", &cat!(bkpath.as_slice(), b".xfer"));
+        // the source: the FID path, in place of the entry's path
+        let saved = (e.fresh.has(ATTR_INDEX_FULLPATH), e.fresh.fullpath.clone());
+        e.fresh.fullpath = fspath.clone();
+        e.fresh.mask.set_index(ATTR_INDEX_FULLPATH);
+        let orig = std::mem::replace(&mut e.params, p);
+        let rc = self.action_helper(action, "copy", e, None);
+        e.params = orig;
+        e.fresh.fullpath = saved.1;
+        if !saved.0 {
+            e.fresh.mask.std &= !(1 << ATTR_INDEX_FULLPATH);
+        }
+        let only_atime = lamplighter_config::reload::setting::last_access_only_atime(env.g.last_access_only_atime);
+        backup::archive_file_done(log, smi, &mut e.fresh, &fspath, &bkpath, moved, rc, self.numbers(), only_atime)
+    }
+}
+
+// --- the lhsm status manager's archive (stage 6e) -----------------------------
+
+// llapi_hsm_request (struct hsm_request, then one struct hsm_user_item, packed: its lu_fid
+// and hsm_extent; then the data: struct hsm_user_request)
+#[cfg(feature = "lhsm")]
+#[link(name = "lustreapi")]
+extern "C" {
+    fn llapi_hsm_request(path: *const libc::c_char, request: *const libc::c_void) -> libc::c_int;
+}
+
+#[cfg(feature = "lhsm")]
+impl PolicyInfo {
+    /// lhsm_action(HUA_ARCHIVE): an HSM archive request for the entry, to
+    /// the archive its parameters name (archive_id, else 0), the other
+    /// parameters passed to the copytool ("k=v,k2=v2")
+    fn lhsm_archive(&self, id: &EntryId, params: &ParamTable) -> i32 {
+        const TAG: &str = "lhsm";
+        const HUA_ARCHIVE: u32 = 10;
+        let log = &self.env.log;
+        let archive_id = match params.get(b"archive_id") {
+            None => 0,
+            Some(v) => {
+                let n = lamplighter_config::cvt::str2int(&v);
+                // (C took -2, -ENOENT, for no archive_id, and gave other
+                // negative numbers back as the action's error, unlogged)
+                if n < 0 {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(b"Invalid archive_id '", v.as_slice(),
+                        b"': index expected"));
+                    return -libc::EINVAL;
+                }
+                n as u32
+            }
+        };
+        let args = params.serialize_excl(true, &[b"archive_id"]);
+        logs::display(log, LVL_DEBUG, TAG, &cat!(format!("action ARCHIVE, fid={}, archive_id={archive_id}, \
+            parameters='", id.to_str()).as_bytes(), args.as_slice(), b"'"));
+        // the request: hsm_request (24 bytes), one hsm_user_item (32), the
+        // data with its final NUL
+        let data_len = if args.is_empty() { 0 } else { args.len() + 1 };
+        let total = 24 + 32 + data_len;
+        let mut buf = vec![0u64; total.div_ceil(8)];
+        {
+            // SAFETY: a byte view of the u64 buffer, `total` bytes long at least
+            let b = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 8) };
+            b[0..4].copy_from_slice(&HUA_ARCHIVE.to_ne_bytes());
+            b[4..8].copy_from_slice(&archive_id.to_ne_bytes());
+            // hr_flags: 0
+            b[16..20].copy_from_slice(&1u32.to_ne_bytes());
+            b[20..24].copy_from_slice(&(data_len as u32).to_ne_bytes());
+            b[24..32].copy_from_slice(&id.seq.to_ne_bytes());
+            b[32..36].copy_from_slice(&id.oid.to_ne_bytes());
+            b[36..40].copy_from_slice(&id.ver.to_ne_bytes());
+            // the whole file: offset 0, length -1
+            b[48..56].copy_from_slice(&u64::MAX.to_ne_bytes());
+            b[56..56 + args.len()].copy_from_slice(&args);
+        }
+        let root = lamplighter_config::cstr(&self.env.g.fs_path).to_vec();
+        let croot = std::ffi::CString::new(root.clone()).unwrap_or_default();
+        // SAFETY: a C string and a request built as liblustreapi's
+        let rc = unsafe { llapi_hsm_request(croot.as_ptr(), buf.as_ptr() as *const libc::c_void) };
+        if rc != 0 {
+            logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR performing HSM request(ARCHIVE, root=", root.as_slice(),
+                format!(", fid={}): {}", id.to_str(), crate::strerror(-rc)).as_bytes()));
+        }
+        rc
+    }
+
+    /// lhsm_action_callback (archive): archiving after a request sent,
+    /// else the status read again from the filesystem
+    fn lhsm_action_cb(&self, si: u32, rc: i32, e: &mut Ectx) {
+        let env = self.env;
+        let smi = &env.schema.reg.instances[si as usize];
+        if rc == 0 {
+            crate::status::set_status_attr(smi, &mut e.fresh, "archiving");
+        } else {
+            let fspath = env.fs.lock().unwrap_or_else(|x| x.into_inner()).fid_path(&e.item.id);
+            let fs_path = lamplighter_config::cstr(&env.g.fs_path).to_vec();
+            let snapshot = e.fresh.clone();
+            let id = e.item.id.clone();
+            crate::status::get_status(&env.log, smi, &env.sm_cfgs[si as usize], &id, &fspath, &fs_path, &snapshot,
+                                      &mut e.fresh);
+        }
+        e.after_action = PostAction::Update;
+    }
 }

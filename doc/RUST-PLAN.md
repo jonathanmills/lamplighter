@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08) |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08); 6e, the actions that copy: the built-in copies and the `backup` and `lhsm` archives done |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -801,6 +801,18 @@ of 2026-12-07); each has a case that checks the correct result.
   source (gzflush on a read stream, which zlib refuses) after writing the
   data: "compression error", the action counted as failed. The stream is
   only closed (`scan-cases/stage6e-copies.toml`).
+- **A backup archive overwrote a copy already in the backend** (stage
+  6e). For a new entry, C's check found an existing copy where the new
+  one goes and logged "ERROR: new entry ... already exists in the
+  backend?! errno=0, Success", but returned -errno, 0: the archive went
+  on and replaced that copy. The archive fails (EEXIST) and the copy is
+  left as it was (`scan-cases-lustre/stage6e-backup.toml`).
+- **Negative `archive_id`s were taken, or failed unlogged** (stage 6e).
+  C's lhsm took `archive_id = -2` (its value is -ENOENT, "no archive_id")
+  for no archive id and archived to archive 0, and gave other negative
+  numbers back as the action's error, with no message. Every negative id
+  is "Invalid archive_id '...': index expected"
+  (`scan-cases-lustre/stage6e-lhsm.toml`).
 - **A compressed copy was synced before its end was written** (stage
   6e, not visible in a test). C called fdatasync() on the target before
   closing the compression stream, which writes the stream's last data: a
