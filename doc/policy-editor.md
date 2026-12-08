@@ -324,7 +324,7 @@ files gave a mean within 1.2 % of the truth, but its margin covered the truth
 sample. Read the margin as a guide, not a guarantee.
 
 Both tiers are estimates. Phase C of Part 2 compares them with the core's
-own count (`lamplighter-report --status-info`, or a log-only run).
+own count (`lux-report --status-info`, or a log-only run).
 
 ## Authorization and audit
 Lamplighter authenticates via Keycloak (OIDC) and uses LDAP group membership
@@ -792,7 +792,7 @@ Gate: a generated file placed in the UI-managed directory is seen by the core.
    generated-file header comment, that the header has no timestamp, and that
    rendering the same policy twice gives byte-identical files (`diff`).
 4. `--test-syntax` on the copy. Then confirm the policy is actually known:
-   `lamplighter-report --status-info <policy>` and the daemon's own log.
+   `lux-report --status-info <policy>` and the daemon's own log.
 5. Compare the editor's impact preview (the histogram range, and "Count by
    sampling") for the same policy with the `--status-info` count, or with the
    count of a log-only run. The count must lie in the histogram's range, and

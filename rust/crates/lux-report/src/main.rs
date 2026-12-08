@@ -6,7 +6,7 @@
 // This software is governed by the CeCILL-C license under French law and
 // abiding by the rules of distribution of free software (see LICENSE).
 
-//! `lamplighter-report`: reports on the filesystem from Lamplighter's
+//! `lux-report` (formerly `lamplighter-report`): reports on the filesystem from Lamplighter's
 //! database. A translation of the C tool (stage 4 of doc/RUST-PLAN.md):
 //! the same options (glibc's getopt_long), output, messages, SQL and exit
 //! codes.

@@ -1,6 +1,6 @@
 [package]
-name = "lamplighter-report"
-description = "lamplighter-report: reports from Lamplighter's database (Robinhood's rbh-report), in Rust"
+name = "lux-report"
+description = "lux-report: reports from Lamplighter's database (Robinhood's rbh-report), in Rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

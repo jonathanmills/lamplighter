@@ -353,6 +353,19 @@ schema or compatibility change.
 
 ## 10. Name the read-only tools alike: `lux-report`
 
+**Done for 1.3.0 (decided 2026-12-07, the maintainer):** `lux-report` is
+installed in `/usr/bin` with the other `lux-` tools (man section 1), so
+the `lux-` tools are again exactly the ones in `/usr/bin`. A user can run
+it only if they can read the configuration and its database password, as
+with `lux-find` and `lux-du`. The old name stays: `/usr/sbin/lamplighter-report`
+(and its man page) as a link in the main package, `rbh-report` in
+`lamplighter-compat`, both pointing at `lux-report`; when the main
+package drops its alias is still open. `renamed_cmds[]` still maps a
+`cmd("rbh-report ...")` action to `lamplighter-report`: the translation
+keeps the program's directory, and `/usr/sbin/lux-report` does not exist.
+It changes when the alias goes. The web UI's `lamplighter-reports`
+scheduler keeps its name (item 8).
+
 **Idea:** rename `lamplighter-report` to `lux-report`, and change the
 naming rule so that it follows what a tool does rather than where it is
 installed (decided 2026-12-02):

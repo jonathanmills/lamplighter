@@ -26,7 +26,7 @@ Hard links: NAMES has one row per name, so a file with several links has
 several rows (in one directory or in several). Each file is counted ONCE,
 in one directory: of its names whose parent is a known directory (or the
 root), the one with the smallest parent id. The totals then match ``du``
-and ``lux-du``/``lamplighter-report`` on the whole filesystem, which count
+and ``lux-du``/``lux-report`` on the whole filesystem, which count
 an inode once. Consequence: a subtree holding only a file's other link
 does not include it (``lux-du`` of that one directory, like ``du`` run on
 it alone, would). A directory with several NAMES rows cannot be a hard

@@ -28,7 +28,7 @@ all_libs += ./librbhhelpers.la ../list_mgr/liblistmgr.la \
 #sbin_PROGRAMS=lamplighter lamplighter-report lamplighter-diff lamplighter-recov lamplighter-undelete lamplighter-import lamplighter-rebind
 # Lamplighter names; the sources keep Robinhood's names (rbh_*.c).
 sbin_PROGRAMS=lamplighter lamplighter-diff lamplighter-undelete lamplighter-rebind
-# lux-du, lux-find and lamplighter-report are Rust (rust/crates, doc/RUST-PLAN.md
+# lux-du, lux-find and lux-report are Rust (rust/crates, doc/RUST-PLAN.md
 # stages 2 to 4), installed by rust/Makefile.am
 
 # dependencies:

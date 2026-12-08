@@ -85,14 +85,14 @@ else
 fi
 
 RH="$VALGRIND $RBH_SBINDIR/lamplighter $RBH_OPT"
-# lamplighter-report, lux-find and lux-du are built by cargo (rust/target) in
+# lux-report, lux-find and lux-du are built by cargo (rust/target) in
 # the source tree
 if [ -d "../../src/robinhood" ]; then
-    REPORT="$VALGRIND ../../rust/target/release/lamplighter-report $RBH_OPT"
+    REPORT="$VALGRIND ../../rust/target/release/lux-report $RBH_OPT"
     FIND="$VALGRIND ../../rust/target/release/lux-find"
     DU="$VALGRIND ../../rust/target/release/lux-du"
 else
-    REPORT="$VALGRIND $RBH_SBINDIR/lamplighter-report $RBH_OPT"
+    REPORT="$VALGRIND $RBH_BINDIR/lux-report $RBH_OPT"
     FIND="$VALGRIND $RBH_BINDIR/lux-find"
     DU="$VALGRIND $RBH_BINDIR/lux-du"
 fi
@@ -1482,7 +1482,7 @@ function link_unlink_remove_test
 	expected_rm=$2
 	sleep_time=$3
 	policy_str="$4"
-    cl_delay=6 # time between action and its impact on lamplighter-report
+    cl_delay=6 # time between action and its impact on lux-report
 
 	if (( $is_lhsm + $is_hsmlite == 0 )); then
 		echo "HSM test only: skipped"
@@ -3775,7 +3775,7 @@ function test_size_updt
 	config_file=$1
 	event_read_delay=$2
 	policy_str="$3"
-    cl_delay=6 # time between action and its impact on lamplighter-report
+    cl_delay=6 # time between action and its impact on lux-report
 
 	init=`date "+%s"`
 
@@ -6965,7 +6965,7 @@ function test_mnt_point
         done
     done
 
-    # check that lamplighter-report output is correct
+    # check that lux-report output is correct
     $REPORT -f $RBH_CFG_DIR/$config_file -q --dump | awk '{print $(NF)}'> rh_report.log
     [ "$DEBUG" = "1" ] && cat rh_report.log
     for e in $dir_rel $file_rel; do
@@ -7160,7 +7160,7 @@ function uid_gid_as_numbers
 
 # Create a file and touch it to set atime/mtime. Check that crtime and
 # ctime are properly set, using the search criteria of lux-find, and
-# display of lamplighter-report. Check that creation_time never changes while
+# display of lux-report. Check that creation_time never changes while
 # ctime does.
 function posix_acmtime
 {
@@ -7240,7 +7240,7 @@ function posix_acmtime
     local db_acmtime=$($FIND $RH_ROOT/ -type f -f $RBH_CFG_DIR/$config_file -printf "%As %Ts %Cs")
     [[ $real_acmtime == $db_acmtime ]] || error "FS and DB times don't match2"
 
-    # Check that FS and DB agree, using lamplighter-report
+    # Check that FS and DB agree, using lux-report
     local newcrtime=$(egrep "creation\s+:" report.out)
     local newctime=$(egrep "last_mdchange\s+:" report.out)
 
@@ -7262,7 +7262,7 @@ function posix_acmtime
     local db_acmtime=$($FIND $RH_ROOT/ -type f -f $RBH_CFG_DIR/$config_file -printf "%As %Ts %Cs")
     [[ $real_acmtime == $db_acmtime ]] || error "FS and DB times don't match3"
 
-    # Check that FS and DB agree, using lamplighter-report
+    # Check that FS and DB agree, using lux-report
     local newcrtime=$(egrep "creation\s+:" report.out)
     local newctime=$(egrep "last_mdchange\s+:" report.out)
 
@@ -7300,7 +7300,7 @@ function db_schema_convert
     populate $nbent
 
     :> rh.log
-    echo "lamplighter-report"
+    echo "lux-report"
     # run rbhv3 report
     $REPORT -f $cfg1 -i -l FULL 2>&1 > rh.log
     [ "$DEBUG" = "1" ] && cat rh.log
@@ -8944,9 +8944,9 @@ function test_hl_count
 
     # reports to be checked:
     #   dump report (9 entries, no root)
-    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q | wc -l) == ($ino+$extra_dir) )) || error "wrong count in 'lamplighter-report -D' output"
+    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q | wc -l) == ($ino+$extra_dir) )) || error "wrong count in 'lux-report -D' output"
     #   dump report with path filter (3 entries)
-    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q -P $RH_ROOT/dir.1 | wc -l) == $ino_subdir )) || error "wrong count in 'lamplighter-report -D -P <path>' output"
+    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q -P $RH_ROOT/dir.1 | wc -l) == $ino_subdir )) || error "wrong count in 'lux-report -D -P <path>' output"
     #   dump find output (whole FS) (10 entries, incl. root)
     (($($FIND -f $RBH_CFG_DIR/$config_file -nobulk | wc -l) == $ino + 1 + $extra_dir))  || error "wrong count in 'lux-find' output"
     #   dump find output (subdir: 3 entries)
@@ -8959,13 +8959,13 @@ function test_hl_count
   	countValues="$(($dcount+$extra_dir));$(($dcount * $fcount))"
     # type counts are in 2nd column
    	colSearch=2
-	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lamplighter-report -i' output"
+	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lux-report -i' output"
 
     #   dump summary with path filter (3 entries)
     $REPORT -f $RBH_CFG_DIR/$config_file -iq -P $RH_ROOT/dir.1 > report.out
     [ "$DEBUG" = "1" ] && cat report.out
   	countValues="1;$fcount"
-	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lamplighter-report -i -P <path>' output"
+	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lux-report -i -P <path>' output"
 
     # create 1 hardlink per file and recheck
     for d in $(seq 1 $dcount); do
@@ -8981,9 +8981,9 @@ function test_hl_count
     paths_subdir=$(($fcount * 2 + 1))
 
     #   dump report (still 9 entries, no root)
-    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q | wc -l) == $ino + $extra_dir )) || error "wrong count in 'lamplighter-report -D' output"
+    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q | wc -l) == $ino + $extra_dir )) || error "wrong count in 'lux-report -D' output"
     #   dump report with path filter (still 3 entries)
-    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q -P $RH_ROOT/dir.1 | wc -l) == $ino_subdir )) || error "wrong count in 'lamplighter-report -D -P <path>' output"
+    (($($REPORT -f $RBH_CFG_DIR/$config_file -D -q -P $RH_ROOT/dir.1 | wc -l) == $ino_subdir )) || error "wrong count in 'lux-report -D -P <path>' output"
     #   dump find output (whole FS) (
     (($($FIND -f $RBH_CFG_DIR/$config_file -nobulk | wc -l) == $paths + 1 ))  || error "wrong count in 'lux-find' output"
     #   dump find output (subdir: 3 entries)
@@ -8993,13 +8993,13 @@ function test_hl_count
     $REPORT -f $RBH_CFG_DIR/$config_file -icq > report.out
     [ "$DEBUG" = "1" ] && cat report.out
   	countValues="$(($dcount + $extra_dir));$(($dcount * $fcount))"
-	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lamplighter-report -i' output"
+	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lux-report -i' output"
 
     #   dump summary with path filter (3 entries)
     $REPORT -f $RBH_CFG_DIR/$config_file -iq -P $RH_ROOT/dir.1 > report.out
     [ "$DEBUG" = "1" ] && cat report.out
   	countValues="1;$fcount"
-	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lamplighter-report -i -P <path>' output"
+	find_allValuesinCSVreport report.out $typeValues $countValues $colSearch || error "wrong count in 'lux-report -i -P <path>' output"
 
 
     rm -f report.out
@@ -14419,7 +14419,7 @@ run_test 305b   test_cntpct_ost_trigger test_trig_cntpct.conf "trigger on inode 
 
 ### projectid related tests
 run_test 350    projectid_test_find info_collect.conf   "Lustre project id and lux-find"
-run_test 351    projectid_test_report info_collect.conf "Lustre project id and lamplighter-report"
+run_test 351    projectid_test_report info_collect.conf "Lustre project id and lux-report"
 run_test 352    projectid_test_chglog info_collect.conf "Lustre project id update with changelogs"
 run_test 353    projectid_test_run test_trig3.conf      "Lustre project id targetted policy run"
 

@@ -14,7 +14,7 @@ stage, from the outside in. The plan, rules and stages are in
 | `crates/lamplighter-listmgr` | The list manager the read-only tools need (stage 2b), on libmariadb through a small binding (`mysql.rs`): connections (`mysql.rs`, `lmgr.rs`), the filesystem identity (`fsinfo.rs`), the report-only schema checks (`init.rs`, `schema.rs`), filters and their SQL (`filter.rs`), reports (`report.rs`), entries and the directory walk (`get.rs`), and in-memory matching (`matching.rs`) |
 | `crates/lamplighter-tools` | What the command-line tools share (Robinhood's `cmd_helpers.c`): the configuration search, glibc getopt, status arguments, `-exec` placeholders and command spawning (through GLib, as C), and the report display (`display.rs`) |
 | `crates/lux-find` | `lux-find`, translated from `rbh_find.c` and `rbh_find_printf.c` (stage 3): it replaces the C binary |
-| `crates/lamplighter-report` | `lamplighter-report`, translated from `rbh_report.c` (stage 4): it replaces the C binary, installed in `/usr/sbin` |
+| `crates/lux-report` | `lux-report` (`lamplighter-report` until 1.3.0), translated from `rbh_report.c` (stage 4): it replaces the C binary, installed in `/usr/bin` |
 | `crates/lux-du` | `lux-du`, translated from `rbh_du.c` (stage 2): it replaces the C binary, installed in `/usr/bin` by `Makefile.am` |
 | `Makefile.am` | Builds the workspace from the engine's `make`, with what `configure` decided. `make dist` bundles the crates (`cargo vendor`), so builds from a tarball or SRPM work offline. |
 | `tools/check_licences.py` | Fails on any crate whose licence is not on the allowlist (run by `make check`) |

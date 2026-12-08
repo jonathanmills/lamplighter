@@ -89,7 +89,7 @@ mkdir -p "$env/xattr"
 : > "$env/xattr/blue" && : > "$env/xattr/plain"
 python3.12 -c 'import os, sys; os.setxattr(sys.argv[1], "user.color", b"blue")' "$env/xattr/blue"
 
-# lamplighter-report's activity, deferred removal and maintenance reports:
+# lux-report's activity, deferred removal and maintenance reports:
 # a copy of the test database in other states (a scan running, a policy
 # run in progress, usage checked, entries removed), which the maintenance
 # cases also write to (stage 4).

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: CECILL-C
 # Copyright (C) 2026 Jonathan Mills
 #
-# Stage 4 (doc/RUST-PLAN.md): lamplighter-report in Rust against the C
-# lamplighter-report of the reference: output, messages, exit code and the
-# SQL sent. Most cases read the difftest database; the activity, removed
+# Stage 4 (doc/RUST-PLAN.md): lux-report in Rust against the C
+# lamplighter-report of the reference, both run as lux-report (argv0):
+# output, messages, exit code and the SQL sent. Most cases read the difftest database; the activity, removed
 # entries, maintenance and top-directories cases read a copy in other
 # states (report.conf, setup.sh), which the maintenance cases write to.
 #
@@ -13,1036 +13,1036 @@
 # counts for these cases).
 
 [[case]]
-name = "lamplighter-report -i"
+name = "lux-report -i"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --fs-info -c"
+name = "lux-report --fs-info -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--fs-info", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--fs-info", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--fs-info", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -q"
+name = "lux-report -i -q"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -r --szprof"
+name = "lux-report -i -r --szprof"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-r", "--szprof"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-r", "--szprof"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-r", "--szprof"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -F"
+name = "lux-report -i -F"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-F"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-F"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-F"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i --count-min 100"
+name = "lux-report -i --count-min 100"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "--count-min", "100"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "--count-min", "100"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "--count-min", "100"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -P /data/home"
+name = "lux-report -i -P /data/home"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/home"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/home"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/home"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -P /data/home/ -C '*'"
+name = "lux-report -i -P /data/home/ -C '*'"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/home/", "-C", "*"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/home/", "-C", "*"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/home/", "-C", "*"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -P /data/projects/proj-*/frank"
+name = "lux-report -i -P /data/projects/proj-*/frank"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/projects/proj-*/frank"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/projects/proj-*/frank"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-P", "/data/projects/proj-*/frank"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -P /"
+name = "lux-report -i -P /"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-P", "/"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -P /tmp"
+name = "lux-report -i -P /tmp"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/tmp"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-P", "/tmp"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-P", "/tmp"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -p 0"
+name = "lux-report -i -p 0"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-p", "0"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-p", "0"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-p", "0"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u"
+name = "lux-report -u"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u alice"
+name = "lux-report -u alice"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "alice"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "alice"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "alice"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --user-info=b*"
+name = "lux-report --user-info=b*"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--user-info=b*"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--user-info=b*"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--user-info=b*"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u alice -S"
+name = "lux-report -u alice -S"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "alice", "-S"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "alice", "-S"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "alice", "-S"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -g"
+name = "lux-report -g"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-g"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-g"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-g"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -g proj-astro -S"
+name = "lux-report -g proj-astro -S"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-g", "proj-astro", "-S"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-g", "proj-astro", "-S"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-g", "proj-astro", "-S"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -g -S -J"
+name = "lux-report -g -S -J"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-g", "-S", "-J"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-g", "-S", "-J"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-g", "-S", "-J"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u -J --csv"
+name = "lux-report -u -J --csv"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "-J", "--csv"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "-J", "--csv"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "-J", "--csv"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --szprof"
+name = "lux-report -u --szprof"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--szprof"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--szprof"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--szprof"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --by-szratio 1M..inf"
+name = "lux-report -u --by-szratio 1M..inf"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1M..inf"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1M..inf"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1M..inf"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --by-size-ratio 0"
+name = "lux-report -u --by-size-ratio 0"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-size-ratio", "0"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-size-ratio", "0"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--by-size-ratio", "0"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --by-szratio 1K..32M-"
+name = "lux-report -u --by-szratio 1K..32M-"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1K..32M-"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1K..32M-"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1K..32M-"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --by-szratio 32~1G -r"
+name = "lux-report -u --by-szratio 32~1G -r"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "32~1G", "-r"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "32~1G", "-r"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "32~1G", "-r"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --by-szratio 3K.."
+name = "lux-report -u --by-szratio 3K.."
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "3K.."]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "3K.."]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "3K.."]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --by-szratio 1K..7"
+name = "lux-report -u --by-szratio 1K..7"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1K..7"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1K..7"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "1K..7"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --by-szratio x"
+name = "lux-report -u --by-szratio x"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "x"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "x"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--by-szratio", "x"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u -F"
+name = "lux-report -u -F"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "-F"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "-F"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "-F"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -u --count-min 1000"
+name = "lux-report -u --count-min 1000"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--count-min", "1000"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-u", "--count-min", "1000"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-u", "--count-min", "1000"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --class-info"
+name = "lux-report --class-info"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--class-info"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--class-info"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--class-info"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --class-info=proj*"
+name = "lux-report --class-info=proj*"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--class-info=proj*"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--class-info=proj*"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--class-info=proj*"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --class-info -C 'x' -F"
+name = "lux-report --class-info -C 'x' -F"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--class-info", "-C", "x", "-F"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--class-info", "-C", "x", "-F"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--class-info", "-C", "x", "-F"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --project-info"
+name = "lux-report --project-info"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--project-info"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--project-info"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--project-info"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --project-info=0"
+name = "lux-report --project-info=0"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--project-info=0"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--project-info=0"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--project-info=0"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --status-info alert"
+name = "lux-report --status-info alert"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--status-info", "alert"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --status-info alert:alert -c"
+name = "lux-report --status-info alert:alert -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert:alert", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert:alert", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--status-info", "alert:alert", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --status-info alert: --szprof"
+name = "lux-report --status-info alert: --szprof"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert:", "--szprof"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert:", "--szprof"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--status-info", "alert:", "--szprof"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --status-info alert_status:clear -q"
+name = "lux-report --status-info alert_status:clear -q"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert_status:clear", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert_status:clear", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--status-info", "alert_status:clear", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --status-info nosuch"
+name = "lux-report --status-info nosuch"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "nosuch"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "nosuch"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--status-info", "nosuch"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --status-info alert:bogus"
+name = "lux-report --status-info alert:bogus"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert:bogus"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--status-info", "alert:bogus"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--status-info", "alert:bogus"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -h"
+name = "lux-report -h"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-h"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-h"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-h"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -V"
+name = "lux-report -V"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-V"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-V"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-V"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report "
+name = "lux-report "
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i extra"
+name = "lux-report -i extra"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "extra"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "extra"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "extra"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --bogus"
+name = "lux-report --bogus"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--bogus"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--bogus"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--bogus"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -l DEBUG -i"
+name = "lux-report -l DEBUG -i"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-l", "DEBUG", "-i"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-l", "DEBUG", "-i"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-l", "DEBUG", "-i"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -l FULL -u alice -P /data/home"
+name = "lux-report -l FULL -u alice -P /data/home"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-l", "FULL", "-u", "alice", "-P", "/data/home"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-l", "FULL", "-u", "alice", "-P", "/data/home"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-l", "FULL", "-u", "alice", "-P", "/data/home"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -d"
+name = "lux-report -d"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-d"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-d"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-d"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -d 5 --by-avgsize"
+name = "lux-report -d 5 --by-avgsize"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-d", "5", "--by-avgsize"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-d", "5", "--by-avgsize"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-d", "5", "--by-avgsize"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -s"
+name = "lux-report -s"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-s"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-s"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-s"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --top-size=10 -c -q"
+name = "lux-report --top-size=10 -c -q"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--top-size=10", "-c", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--top-size=10", "-c", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--top-size=10", "-c", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -s 5 -r -P /data/scratch"
+name = "lux-report -s 5 -r -P /data/scratch"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-s", "5", "-r", "-P", "/data/scratch"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-s", "5", "-r", "-P", "/data/scratch"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-s", "5", "-r", "-P", "/data/scratch"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -s 3 -C '*'"
+name = "lux-report -s 3 -C '*'"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-s", "3", "-C", "*"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-s", "3", "-C", "*"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-s", "3", "-C", "*"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -o"
+name = "lux-report -o"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-o"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-o"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-o"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --oldest-files=5 -r"
+name = "lux-report --oldest-files=5 -r"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--oldest-files=5", "-r"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--oldest-files=5", "-r"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--oldest-files=5", "-r"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -O"
+name = "lux-report -O"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-O"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-O"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-O"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -O 5 -c"
+name = "lux-report -O 5 -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-O", "5", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-O", "5", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-O", "5", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -O 3 -P /data/projects"
+name = "lux-report -O 3 -P /data/projects"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-O", "3", "-P", "/data/projects"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-O", "3", "-P", "/data/projects"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-O", "3", "-P", "/data/projects"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -U"
+name = "lux-report -U"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-U"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -U 5 --by-count"
+name = "lux-report -U 5 --by-count"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-count"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-count"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-count"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -U 5 --by-avgsize -r"
+name = "lux-report -U 5 --by-avgsize -r"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-avgsize", "-r"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-avgsize", "-r"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "5", "--by-avgsize", "-r"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -U 5 --szprof"
+name = "lux-report -U 5 --szprof"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--szprof"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--szprof"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "5", "--szprof"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -U 3 --by-szratio 1M..inf"
+name = "lux-report -U 3 --by-szratio 1M..inf"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "3", "--by-szratio", "1M..inf"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "3", "--by-szratio", "1M..inf"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "3", "--by-szratio", "1M..inf"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -U 5 --count-min 500 -F"
+name = "lux-report -U 5 --count-min 500 -F"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--count-min", "500", "-F"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "--count-min", "500", "-F"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "5", "--count-min", "500", "-F"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -U 5 -P /data/home -c"
+name = "lux-report -U 5 -P /data/home -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "-P", "/data/home", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-U", "5", "-P", "/data/home", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-U", "5", "-P", "/data/home", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -e /data/home/alice"
+name = "lux-report -e /data/home/alice"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -e /data/home/alice/set001/part00009.dat"
+name = "lux-report -e /data/home/alice/set001/part00009.dat"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice/set001/part00009.dat"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice/set001/part00009.dat"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice/set001/part00009.dat"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -e /data/home/alice/set001/part00009.dat -c"
+name = "lux-report -e /data/home/alice/set001/part00009.dat -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice/set001/part00009.dat", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice/set001/part00009.dat", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-e", "/data/home/alice/set001/part00009.dat", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -e /data"
+name = "lux-report -e /data"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/data"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-e", "/data"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -e 0X84ABCC3/1"
+name = "lux-report -e 0X84ABCC3/1"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "0X84ABCC3/1"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "0X84ABCC3/1"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-e", "0X84ABCC3/1"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -e /nonexistent"
+name = "lux-report -e /nonexistent"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/nonexistent"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/nonexistent"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-e", "/nonexistent"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -e /tmp"
+name = "lux-report -e /tmp"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/tmp"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-e", "/tmp"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-e", "/tmp"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -D -q"
+name = "lux-report -D -q"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-D", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-D", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-D", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -D -P /data/home/alice"
+name = "lux-report -D -P /data/home/alice"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-D", "-P", "/data/home/alice"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-D", "-P", "/data/home/alice"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-D", "-P", "/data/home/alice"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-user alice -P /data/home"
+name = "lux-report --dump-user alice -P /data/home"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-user", "alice", "-P", "/data/home"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-user", "alice", "-P", "/data/home"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-user", "alice", "-P", "/data/home"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-user 'b*' -c"
+name = "lux-report --dump-user 'b*' -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-user", "b*", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-user", "b*", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-user", "b*", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-group proj-astro"
+name = "lux-report --dump-group proj-astro"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-group", "proj-astro"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-group", "proj-astro"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-group", "proj-astro"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-status alert:alert"
+name = "lux-report --dump-status alert:alert"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:alert"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:alert"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:alert"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-status alert: -q"
+name = "lux-report --dump-status alert: -q"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-status alert:clear -c -P /data/scratch"
+name = "lux-report --dump-status alert:clear -c -P /data/scratch"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:clear", "-c", "-P", "/data/scratch"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:clear", "-c", "-P", "/data/scratch"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-status", "alert:clear", "-c", "-P", "/data/scratch"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-status nosuch:x"
+name = "lux-report --dump-status nosuch:x"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "nosuch:x"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "nosuch:x"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-status", "nosuch:x"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --dump-status alert"
+name = "lux-report --dump-status alert"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "--dump-status", "alert"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "--dump-status", "alert"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -i -u alice -d 3 --by-avgsize -s 3 -U 3"
+name = "lux-report -i -u alice -d 3 --by-avgsize -s 3 -U 3"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-u", "alice", "-d", "3", "--by-avgsize", "-s", "3", "-U", "3"]
-candidate = ["{rust}/lamplighter-report", "-f", "{here}/difftest.conf", "-i", "-u", "alice", "-d", "3", "--by-avgsize", "-s", "3", "-U", "3"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{here}/difftest.conf", "-i", "-u", "alice", "-d", "3", "--by-avgsize", "-s", "3", "-U", "3"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -d 5 (report.conf)"
+name = "lux-report -d 5 (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-d", "5"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --top-dirs=5 -c (report.conf)"
+name = "lux-report --top-dirs=5 -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--top-dirs=5", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--top-dirs=5", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--top-dirs=5", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -d 5 --count-min 30 (report.conf)"
+name = "lux-report -d 5 --count-min 30 (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--count-min", "30"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--count-min", "30"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--count-min", "30"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -d 5 --by-szratio 1K.. (report.conf)"
+name = "lux-report -d 5 --by-szratio 1K.. (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--by-szratio", "1K.."]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--by-szratio", "1K.."]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-d", "5", "--by-szratio", "1K.."]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -d 10 -q (report.conf)"
+name = "lux-report -d 10 -q (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "10", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-d", "10", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-d", "10", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -a (report.conf)"
+name = "lux-report -a (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-a"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --activity -c (report.conf)"
+name = "lux-report --activity -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--activity", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--activity", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--activity", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -a -q (report.conf)"
+name = "lux-report -a -q (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-a", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -R (report.conf)"
+name = "lux-report -R (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-R"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -R -c -P /data/home (report.conf)"
+name = "lux-report -R -c -P /data/home (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-c", "-P", "/data/home"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-c", "-P", "/data/home"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-R", "-c", "-P", "/data/home"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --deferred-rm -C x (report.conf)"
+name = "lux-report --deferred-rm -C x (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--deferred-rm", "-C", "x"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--deferred-rm", "-C", "x"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--deferred-rm", "-C", "x"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -R -r -q (report.conf)"
+name = "lux-report -R -r -q (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-r", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-r", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-R", "-r", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance (report.conf)"
+name = "lux-report --next-maintenance (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --cancel-maintenance (report.conf)"
+name = "lux-report --cancel-maintenance (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--cancel-maintenance"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--cancel-maintenance"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--cancel-maintenance"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance=20991231 (report.conf)"
+name = "lux-report --next-maintenance=20991231 (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=20991231"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=20991231"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=20991231"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance (report.conf)"
+name = "lux-report --next-maintenance (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance=202001011200 -c (report.conf)"
+name = "lux-report --next-maintenance=202001011200 -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=202001011200", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=202001011200", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=202001011200", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance -c (report.conf)"
+name = "lux-report --next-maintenance -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance=2099 (report.conf)"
+name = "lux-report --next-maintenance=2099 (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=2099"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=2099"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=2099"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance=20991399 (report.conf)"
+name = "lux-report --next-maintenance=20991399 (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=20991399"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=20991399"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance=20991399"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --cancel-maintenance -c (report.conf)"
+name = "lux-report --cancel-maintenance -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--cancel-maintenance", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--cancel-maintenance", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--cancel-maintenance", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -a -i -R --next-maintenance -c (report.conf)"
+name = "lux-report -a -i -R --next-maintenance -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-i", "-R", "--next-maintenance", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-i", "-R", "--next-maintenance", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-a", "-i", "-R", "--next-maintenance", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -a (report.conf)"
+name = "lux-report -a (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-a"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -a -c (report.conf)"
+name = "lux-report -a -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-a", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -a -q (report.conf)"
+name = "lux-report -a -q (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-a", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-a", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -R (report.conf)"
+name = "lux-report -R (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-R"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -R -c -r (report.conf)"
+name = "lux-report -R -c -r (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-c", "-r"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-c", "-r"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-R", "-c", "-r"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report -R -P /data/home (report.conf)"
+name = "lux-report -R -P /data/home (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-P", "/data/home"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "-R", "-P", "/data/home"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "-R", "-P", "/data/home"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance (report.conf)"
+name = "lux-report --next-maintenance (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report --next-maintenance -c (report.conf)"
+name = "lux-report --next-maintenance -c (report.conf)"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/report.conf", "--next-maintenance", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report: schema cases"
+name = "lux-report: schema cases"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{file}", "-i", "-u", "alice", "-s", "3", "-a", "--next-maintenance"]
-candidate = ["{rust}/lamplighter-report", "-f", "{file}", "-i", "-u", "alice", "-s", "3", "-a", "--next-maintenance"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{file}", "-i", "-u", "alice", "-s", "3", "-a", "--next-maintenance"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }

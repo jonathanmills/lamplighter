@@ -12,7 +12,7 @@ either fails to compile (1.1.0, lamplighter-engine) or silently leaves its
 Lustre code out. This fails when such a crate is not in the loop.
 
 Crates that only declare the features to pass them on to their dependencies
-(lux-du, lux-find, lamplighter-report) do not need to be in the loop.
+(lux-du, lux-find, lux-report) do not need to be in the loop.
 
 Usage: check_features.py [path/to/Cargo.toml [path/to/configure.ac]]
 (run by `make check`)

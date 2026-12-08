@@ -107,7 +107,7 @@ CASES
 rm -f "$dump"
 echo "Lustre schema cases: $(ls "$env"/schema-*.conf | wc -l)"
 
-# lamplighter-report: changelog statistics (two MDTs, one index apart) and
+# lux-report: changelog statistics (two MDTs, one index apart) and
 # removed entries, which a Lustre build lists (its keys are FIDs)
 sql "$db" <<'SQL'
 REPLACE INTO VARS VALUES

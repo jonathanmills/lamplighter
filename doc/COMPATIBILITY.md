@@ -37,26 +37,27 @@ These strings are commands that run on production data, sometimes deleting it, s
 
 ## 3. Commands, daemon and packages
 
-**The naming rule follows Unix's `bin`/`sbin` split.** Tools for any user, installed in `/usr/bin`, carry the `lux-` prefix (Latin for *light*): `lux-find` and `lux-du`. Everything else carries the project's name, `lamplighter`: the daemon, the administration tools in `/usr/sbin` (documented in man section 8), helpers, services, users, paths, packages, schemas and environment variables.
+**The naming rule follows Unix's `bin`/`sbin` split.** The read-only query tools, installed in `/usr/bin` (man section 1), carry the `lux-` prefix (Latin for *light*): `lux-find`, `lux-du` and `lux-report`. Everything else carries the project's name, `lamplighter`: the daemon, the administration tools in `/usr/sbin` (documented in man section 8), helpers, services, users, paths, packages, schemas and environment variables.
 
 | Robinhood | Lamplighter |
 |---|---|
 | `rbh-find`, `rbh-du` (`/usr/bin`) | `lux-find`, `lux-du` |
-| `rbh-report`, `rbh-diff`, `rbh-undelete`, `rbh-rebind` (`/usr/sbin`) | `lamplighter-report`, `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind` |
+| `rbh-report` (`/usr/sbin`) | `lux-report` (`/usr/bin`; `lamplighter-report` in `/usr/sbin` until 1.3.0, which stays as a link to it) |
+| `rbh-diff`, `rbh-undelete`, `rbh-rebind` (`/usr/sbin`) | `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind` |
 | `rbh-config` | `lamplighter-config` |
 | daemon `robinhood` | daemon `lamplighter` |
 | `robinhood@<fs>.service`, `/etc/sysconfig/robinhood.<fs>` | `lamplighter@<fs>.service`, `/etc/sysconfig/lamplighter.<fs>` |
 | `/etc/robinhood.d/` | `/etc/lamplighter.d/` |
 | RPMs `robinhood`, `robinhood-adm`, `robinhood-lustre`/`-posix`, … | `lamplighter`, `lamplighter-adm`, `lamplighter-lustre`/`-posix`, …, with `Obsoletes`/`Provides` so an upgrade replaces Robinhood cleanly |
 
-- **`lamplighter-compat`** is an optional package for sites with existing scripts and cron jobs. It provides the old names as links: `rbh-find`/`rbh-du` → `lux-find`/`lux-du`, the other `rbh-*` → `lamplighter-*`, `robinhood` → `lamplighter`, and the renamed helpers (`rbh_cksum.sh` → `lamplighter-cksum.sh`, `rbhext_tool*` → `lamplighter-ext-tool*`).
+- **`lamplighter-compat`** is an optional package for sites with existing scripts and cron jobs. It provides the old names as links: `rbh-find`/`rbh-du`/`rbh-report` → `lux-find`/`lux-du`/`lux-report` (`rbh-report` stays in `/usr/sbin`), the other `rbh-*` → `lamplighter-*`, `robinhood` → `lamplighter`, and the renamed helpers (`rbh_cksum.sh` → `lamplighter-cksum.sh`, `rbhext_tool*` → `lamplighter-ext-tool*`).
 - **Internal source identifiers stay** (`rbh_*` functions, `RBH_*` macros, module library names). Users never see them, and keeping them makes merging CEA's future fixes easy.
 
 ## 4. Trying Lamplighter on a copy of a Robinhood database
 
 1. `mysqldump` the Robinhood database, and restore it on a test node. The node must be a Lustre client configured like the production one, with the same filesystem mounted.
 2. Install Lamplighter, copy the configuration file into `/etc/lamplighter.d/`, and point it at the restored database.
-3. Use the read-only tools and the web UI: `lamplighter-report`, `lux-find`, `lux-du`.
+3. Use the read-only tools and the web UI: `lux-report`, `lux-find`, `lux-du`.
 
 **Warning: the test node shares the production filesystem.**
 - **Never read the MDT changelog with the production reader ID** (usually `cl1`). Reading clears records, which takes them away from the production Robinhood. Run scan-free and read-only, or register a separate changelog reader for the test.

@@ -4,8 +4,7 @@
 """Enforce Lamplighter's naming rule (CLAUDE.md, doc/COMPATIBILITY.md).
 
 Only the read-only query tools use the "lux-" prefix: lux-find, lux-du
-and lux-report (the decided name for lamplighter-report, doc/BACKLOG.md
-item 10). Everything else is named "lamplighter": the daemon,
+and lux-report (lamplighter-report until 1.3.0, doc/BACKLOG.md item 10). Everything else is named "lamplighter": the daemon,
 the tools that run or change things, helpers, services, users, paths,
 packages, schemas and environment variables. This check fails on any other "lux" name in
 a tracked file. Prose about the prefix itself ("lux-", "Lux") is fine.

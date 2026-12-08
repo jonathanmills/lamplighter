@@ -62,7 +62,7 @@ The full contract, including exactly how renamed commands in configuration files
 
 There is a French connection too: the lamplighter (*l'allumeur de réverbères*) is one of the best-loved characters in Saint-Exupéry's *Le Petit Prince*, a fitting nod to Robinhood's French origins.
 
-**Tools for every user carry the prefix `lux-`**, Latin for *light*: `lux-find` and `lux-du`, installed in `/usr/bin`. Everything else carries the project's own name, following Unix's `bin`/`sbin` split: the daemon `lamplighter` (run as `lamplighter@<fsname>.service`) and the administration tools in `/usr/sbin`, `lamplighter-report`, `lamplighter-config` and the rest.
+**The read-only query tools carry the prefix `lux-`**, Latin for *light*: `lux-find`, `lux-du` and `lux-report`, installed in `/usr/bin`. Everything else carries the project's own name, following Unix's `bin`/`sbin` split: the daemon `lamplighter` (run as `lamplighter@<fsname>.service`) and the administration tools in `/usr/sbin`, `lamplighter-config`, `lamplighter-diff` and the rest.
 
 **And a second story, from Rome:** once the census of the whole people was complete, a censor performed the *lustrum*, the purification of the people. First you count everything, then you purify. Lamplighter works the same way: it takes a census of the filesystem into a database, then runs policies over what it found. *Lustrum* is also an ancestor of the word "lustre". The whole naming discussion is in [doc/NAMING.md](doc/NAMING.md).
 
@@ -206,7 +206,7 @@ Perl build helpers are being replaced with Python, and the kernel's `checkpatch.
 
 | Area | Where it stands |
 |---|---|
-| Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine under Lamplighter's names, with fixes from the first runs on a real Lustre filesystem (1.2.0); `lux-find`, `lux-du` and `lamplighter-report` are Rust translations, identical to the C tools in side-by-side tests. |
+| Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine under Lamplighter's names, with fixes from the first runs on a real Lustre filesystem (1.2.0); `lux-find`, `lux-du` and `lux-report` are Rust translations, identical to the C tools in side-by-side tests. |
 | Rename to Lamplighter (`lamplighter`, `lamplighter-*`, `lux-find`/`lux-du`, `/etc/lamplighter.d`, packages, `lamplighter-compat`) | Done, following [doc/COMPATIBILITY.md](doc/COMPATIBILITY.md). Upgrading over installed Robinhood RPMs and the engine's full integration suite still need testing on a Linux host with Lustre. |
 | Web UI | Feature-complete with Robinhood's PHP GUI: overview, users and groups, triage with Lustre jobstats, cold data, fileclasses and policies, search, browsing, scheduled reports and graphs, CSV/JSON export, sign-in (OIDC and LDAP), roles and the audit log. |
 | Policy Editor | New in 1.2: report, purge, empty-directory (rmdir), checksum and archive (Lustre HSM) policies from the web UI, checked by the engine's own parser, with an impact preview and two-person approval for anything that deletes. Tested in the development environment (approved purge and rmdir policies, run by the real daemon, removed exactly what was predicted and nothing else); the first test on a real filesystem is planned ([doc/policy-editor.md](doc/policy-editor.md), Part 2). |
@@ -243,7 +243,7 @@ rpmbuild --rebuild rpms/SRPMS/lamplighter-*.src.rpm     # RPMs in ~/rpmbuild/RPM
 
 This builds the POSIX packages: `lamplighter-posix`, `lamplighter-adm` (`lamplighter-config`), `lamplighter-tests` and `lamplighter-compat` (Robinhood's command names, only if you need them). For Lustre, add `--with lustre` to `rpmbuild --rebuild` on a host with the Lustre client and its development package; the Lustre build has not been tested in this project's own environment yet.
 
-Then install the packages, create the database (`lamplighter-config create_db`), put your configuration in `/etc/lamplighter.d/<fsname>.conf` (templates are in `/etc/lamplighter.d/templates/`, and a Robinhood configuration works unchanged), and start `lamplighter@<fsname>.service`. Robinhood's installation guide covers the details: [doc/ROBINHOOD-README.md](doc/ROBINHOOD-README.md), with Lamplighter's names (`lamplighter` for `robinhood`, `lamplighter-report` and friends for `rbh-report` and friends, `lux-find`/`lux-du` for `rbh-find`/`rbh-du`, `/etc/lamplighter.d` for `/etc/robinhood.d`).
+Then install the packages, create the database (`lamplighter-config create_db`), put your configuration in `/etc/lamplighter.d/<fsname>.conf` (templates are in `/etc/lamplighter.d/templates/`, and a Robinhood configuration works unchanged), and start `lamplighter@<fsname>.service`. Robinhood's installation guide covers the details: [doc/ROBINHOOD-README.md](doc/ROBINHOOD-README.md), with Lamplighter's names (`lamplighter` for `robinhood`, `lux-report`, `lux-find` and `lux-du` for `rbh-report`, `rbh-find` and `rbh-du`, `lamplighter-diff` and friends for `rbh-diff` and friends, `/etc/lamplighter.d` for `/etc/robinhood.d`).
 
 ### The web UI
 

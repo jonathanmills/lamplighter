@@ -6,7 +6,7 @@
 //! Reports (ListMgr_Report): aggregates over the entries, grouped by
 //! some fields, from ACCT_STAT when every field and filter is in it,
 //! else from ENTRIES (joining NAMES for parent conditions). Size
-//! profiles come with lamplighter-report (stage 4).
+//! profiles come with lux-report (stage 4).
 
 use lamplighter_config::attrs::*;
 use lamplighter_config::logs::{self, LVL_CRIT, LVL_EVENT};
