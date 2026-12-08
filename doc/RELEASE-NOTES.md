@@ -18,6 +18,32 @@ else changes: the same options, output and exit codes.
   the configuration file and its database password. Installing it in
   `/usr/bin` gives no one new access.
 
+### Upgrading from 1.2
+
+Rebuild both source RPMs and `dnf upgrade` the packages, as for 1.2.0.
+Nothing changes in the configuration, the Robinhood database or the web
+UI's schema. Restart `lamplighter@<fs>` and `lamplighter-webui`
+afterwards.
+
+### How 1.3 was tested
+
+- The side-by-side tests of the Rust tools, now run as `lux-report`
+  (`devenv.sh rust-test`: 3032 of 3032 cases identical, the Lustre
+  build's 100 of 100), and the smoke test, with the naming check.
+- The engine's source RPM built, rebuilt and installed in a clean Rocky
+  Linux 9.7 container exactly as the README says: `/usr/bin/lux-report`,
+  `/usr/sbin/lamplighter-report` and `rbh-report` resolve to it, and both
+  man pages are in the package. The web UI package's install test passes
+  (`webui/packaging/test-rpm.sh`).
+
+### Also in this release
+
+The engine's Rust work (`rust/5-scan`) continues on its own branch; none
+of it ships in 1.3.0. A bug found there is still open: `lux-report`, like
+`lamplighter-report` in 1.1 and 1.2, writes its log lines to stderr,
+where the C tool wrote to the configured `Log::log_file`. It will be
+fixed in a 1.3.x release.
+
 ## 1.2.0 (2026-12-06)
 
 Lamplighter 1.2 brings the **Policy Editor**: policies created, previewed
