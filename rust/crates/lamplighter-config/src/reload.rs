@@ -182,6 +182,7 @@ fn log_reload(c: &LogConfig, cur: &mut Current, log: &LogState) {
         if !cur.forced_log_file {
             logs::display(log, LVL_MAJOR, TAG, &cat!(b"Log::log_file modified: '", l.log_file, b"'->'", c.log_file, b"'"));
             l.log_file = c.log_file.clone();
+            logs::set_file_name(logs::Which::Log, &c.log_file);
         } else {
             logs::display(log, LVL_EVENT, TAG, b"Log file is forced by command line. Not taking configuration \
                 parameter Log::log_file into account.");
@@ -191,11 +192,13 @@ fn log_reload(c: &LogConfig, cur: &mut Current, log: &LogState) {
         logs::display(log, LVL_MAJOR, TAG,
             &cat!(b"Log::report_file modified: '", l.report_file, b"'->'", c.report_file, b"'"));
         l.report_file = c.report_file.clone();
+        logs::set_file_name(logs::Which::Report, &c.report_file);
     }
     if c.alert_file != l.alert_file {
         logs::display(log, LVL_MAJOR, TAG,
             &cat!(b"Log::alert_file modified: '", l.alert_file, b"'->'", c.alert_file, b"'"));
         l.alert_file = c.alert_file.clone();
+        logs::set_file_name(logs::Which::Alert, &c.alert_file);
     }
     if c.alert_mail != l.alert_mail {
         logs::display(log, LVL_MAJOR, TAG, b"Log::alert_mail changed in config file, but cannot be modified dynamically");
@@ -204,6 +207,7 @@ fn log_reload(c: &LogConfig, cur: &mut Current, log: &LogState) {
         logs::display(log, LVL_MAJOR, TAG,
             &cat!(b"Log::changelogs_file modified: '", l.changelogs_file, b"'->'", c.changelogs_file, b"'"));
         l.changelogs_file = c.changelogs_file.clone();
+        logs::set_file_name(logs::Which::Changelogs, &c.changelogs_file);
     }
     if c.stats_interval != l.stats_interval {
         // PRI_TT: printed unsigned

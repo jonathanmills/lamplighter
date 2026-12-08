@@ -59,21 +59,18 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX except two steps of the SIGHUP reload (5b.6: a new log file, the ignore rules and modeguard masks); 5c and the FID parts wait for Lustre. Merged to `master` unfinished for 1.1 (test programs only) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX except the last step of the SIGHUP reload (5b.6 step 4: the ignore rules and modeguard masks); 5c and the FID parts wait for Lustre. Merged to `master` unfinished for 1.1 (test programs only) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
 **Resumed (2026-12-07):** `master` (1.2.0, and the `lux-report` rename
 for 1.3.0) is merged into `rust/5-scan`, the engine's reference is now
-v1.2.0 (see the rules), and `rust-test` is green. Next: 5b.6 step 3, a
-new log file. The Rust code has no log output layer yet (every line goes
-to stderr), so this step adds it: the log, report, alert and changelog
-streams (a file, stdout/stderr or syslog), C's flushes, the check for a
-renamed or rotated file every 300 s, and the switch after a reload. It
-also fixes the shipped `lux-report`, which logs to stderr where the C
-`lamplighter-report` wrote to the configured `log_file` (the cases use
-`log_file = stderr`, so they could not see it).
+v1.2.0 (see the rules), and `rust-test` is green. 5b.6 step 3 (the log
+streams) is done; it also fixes the shipped `lux-report`, which logged
+to stderr where the C `lamplighter-report` wrote to the configured
+`log_file`. Next: 5b.6 step 4 (the ignore rules and the modeguard masks
+on reload), the last POSIX piece of 5b.
 
 Stages 5 and later need a real Lustre test system (not a production
 site), and a review by the maintainer of anything that deletes data.
@@ -280,6 +277,29 @@ Stage 5 is done in three steps:
   scan whatever it is), `max_batch_size` (how much is batched is
   timing), `stay_in_fs` (it needs a mount inside the tree), and the
   retry intervals (they apply after a connection is lost).
+  Step 3 (done): the log streams (rbh_logs.c), which the Rust code did
+  not have: every line went to stderr, as before InitializeLogs.
+  InitializeLogs now opens the log, the report, the alerts and (changelog
+  builds) the changelog dump, each stdout, stderr, syslog or a file;
+  lines carry the program and host names; files are buffered and flushed
+  as C's stdio files are (at exit too); stdout is one buffer with the
+  tools' output; and every 300 s of time() a file whose name is gone or
+  names another inode is opened again, which is also how a reloaded
+  `log_file` takes effect. The daemon's `-L` and its rule for a terminal
+  (log to stderr) came with it. The tools use it too: `lux-report` now
+  logs where the configuration says, as C's `lamplighter-report` does
+  (1.1.0 to 1.3.0 logged to stderr), and `lux-du` and `lux-find` set the
+  log, report and alert files to stderr first, as C does. Compared on the
+  tools (`cases/logs.toml`, 11 cases: files, levels, the program and host
+  names, stdout with a report, a file that cannot be opened, CRIT lines
+  before exit, syslog through c/sqllog.c) and on scans
+  (`scan-cases/stage5b-logs.toml`: logging to files, `-L`, a log file
+  renamed while the daemon runs, with and without a new file in its
+  place, and a reload that names a new file; the clock moved 301 s with
+  c/sqllog.c's `LL_TIME_OFFSET_FILE`). Identical to C, 84 of 84 runs; a
+  candidate that never checks the file names fails the 3 cases that need
+  it, and one whose reload does not pass the new name on fails the
+  reload case.
   5b is otherwise done on POSIX: what remains of
   stage 5 needs Lustre (the backup and lhsm status managers, GET_FID, the
   changelog reader).
@@ -459,6 +479,26 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **A command's error lines lose their last byte** (cb_stderr_to_log):
   the newline, or, for a last line with none, its last character
   ("last" is logged as "las").
+- **The log is flushed after a line of level MAJOR or more verbose**:
+  vDisplayLogFn compares the line's level (`debug_level >= LVL_MAJOR`),
+  so a CRIT line, the most severe, waits in the buffer (for the next line,
+  30 seconds or the exit), and every MAJOR, EVENT, VERB, DEBUG and FULL
+  line is flushed at once. The Rust code does the same.
+- **`lux-du` and `lux-find` set the log, report and alert files to
+  stderr**, not `changelogs_file`: a Lustre build still opens (creates)
+  that one.
+- **A reload changes a stream only if it is a regular file**: the check
+  of the file names skips stdout, stderr and syslog, so a reload from
+  `log_file = stderr` to a file never takes effect; an alert or changelog
+  file that was not set at start-up is never opened. A reloaded name is a
+  path: a reload to `log_file = stderr` from a file opens a file named
+  `stderr` in the daemon's working directory at the next check (read in
+  the C code, not compared: both sides would share that directory).
+- **Syslog lines are neither cut nor cleaned**: C hands the format and
+  its arguments to vsyslog, with the tag in front; only lines written to
+  a file or a terminal are cut at 2048 bytes and cleaned.
+- **Every line's thread number is 1** in the Rust code, where C numbers
+  each thread as it first logs. The comparison normalizes the prefix.
 
 ## Stage 5b: undefined behaviour in the C code
 
@@ -480,6 +520,15 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **Status manager placeholders with no entry** (`{<policy>.status}`
   and the like in `completion_command`): C looks the value up in a NULL
   attribute set and crashes. Rust substitutes an empty value. Not tested.
+- **A log file that cannot be opened again** at the check of the file
+  names (its directory removed): C's `f_log` becomes NULL, then
+  `fstat(fileno(NULL))` or, at the next check, `fclose(NULL)` crashes.
+  The Rust code logs to stderr, as C does for a stream with no file, and
+  tries again at the next check. Not tested.
+- **The lock taken twice by log_cfg_reload** (already noted for step 1):
+  the second write lock fails, and the reload leaves the log's lock held
+  until the signal thread's next line; other threads that log wait for
+  it. The Rust streams have one lock, taken per line.
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 

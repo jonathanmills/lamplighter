@@ -30,7 +30,7 @@ use crate::daemon::{self, Daemon, MODULE_MASK_ENTRY_PROCESSOR, MODULE_MASK_FS_SC
 const MAIN_TAG: &str = "Main";
 
 fn usage() -> ! {
-    eprintln!("usage: lamplighter --scan[=DIR] --once [--no-gc] -f FILE");
+    eprintln!("usage: lamplighter --scan[=DIR] --once [--no-gc] [-L LOGFILE] -f FILE");
     std::process::exit(2);
 }
 
@@ -39,6 +39,8 @@ pub fn main() {
     let (mut scan, mut once, mut nogc) = (false, false, false);
     let mut partial: Option<Vec<u8>> = None;
     let mut config: Option<Vec<u8>> = None;
+    // -L, --log-file: force_log_file
+    let mut forced_log: Option<Vec<u8>> = None;
     let mut i = 1;
     while i < args.len() {
         let a = &args[i];
@@ -68,6 +70,11 @@ pub fn main() {
             config = Some(args.get(i).cloned().unwrap_or_else(|| usage()));
         } else if let Some(f) = a.strip_prefix(b"--config-file=") {
             config = Some(f.to_vec());
+        } else if a == b"-L" || a == b"--log-file" {
+            i += 1;
+            forced_log = Some(args.get(i).cloned().unwrap_or_else(|| usage()));
+        } else if let Some(f) = a.strip_prefix(b"--log-file=") {
+            forced_log = Some(f.to_vec());
         } else {
             usage();
         }
@@ -87,7 +94,21 @@ pub fn main() {
         }
     };
     let mut log = loaded.log_state.clone();
-    log.initialize(b"lamplighter", loaded.log.as_ref().expect("Log"));
+    // log_config as the daemon has it: a log file given on the command line
+    // stays (log_cfg_set keeps it), and a daemon that runs in a terminal
+    // logs to stderr
+    let mut logcfg = loaded.log.clone().expect("Log");
+    let mut forced_log_file = false;
+    if let Some(f) = forced_log {
+        logcfg.log_file = f;
+        forced_log_file = true;
+    }
+    // SAFETY: isatty on a descriptor number.
+    if !forced_log_file && unsafe { libc::isatty(2) } == 1 {
+        logcfg.log_file = b"stderr".to_vec();
+        forced_log_file = true;
+    }
+    log.initialize(b"lamplighter", &logcfg);
     let g = loaded.global.as_ref().expect("General");
     let lmgr_cfg = loaded.lmgr.as_ref().expect("ListManager");
     let ep = loaded.entryproc.as_ref().expect("EntryProcessor");
@@ -114,10 +135,10 @@ pub fn main() {
         boot_time: String::from_utf8_lossy(&daemon::strftime(boot_time)).into_owned(),
         running_mask: Default::default(), scanner: OnceLock::new(), entryproc: OnceLock::new(),
         cur: Mutex::new(Current {
-            global: g.clone(), log: loaded.log.clone().expect("Log"), updt: updt.clone(), lmgr: lmgr_cfg.clone(),
+            global: g.clone(), log: logcfg.clone(), updt: updt.clone(), lmgr: lmgr_cfg.clone(),
             entryproc: Some(ep.clone()), fsscan: Some(fsscan.clone()), policies: pols.clone(),
             smi: loaded.smi.clone().unwrap_or_default(), registry: loaded.registry.clone(),
-            forced_level: false, forced_log_file: false,
+            forced_level: false, forced_log_file,
         }),
         wanted: WANTED,
     }));

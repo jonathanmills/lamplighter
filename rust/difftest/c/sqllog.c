@@ -18,6 +18,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <time.h>
 
 typedef struct st_mysql MYSQL;
@@ -50,6 +51,34 @@ int mysql_real_query(MYSQL *mysql, const char *q, unsigned long length)
     return real(mysql, q, length);
 }
 
+/* With $LL_TIME_OFFSET_FILE set (and no $LL_FAKE_TIME), time() runs on the
+ * real clock plus the number of seconds that file holds, read again
+ * whenever the file changes (its change time, to the nanosecond): the
+ * side-by-side tests move a running engine's clock forward (its check of
+ * the log file names every 300 s of time()), and the next time() sees it. */
+static time_t time_offset(void)
+{
+    static struct timespec seen;
+    static time_t offset;
+    const char *path = getenv("LL_TIME_OFFSET_FILE");
+    struct stat st;
+    FILE *f;
+    long long v;
+
+    if (path == NULL || stat(path, &st) != 0)
+        return offset;
+    if (st.st_ctim.tv_sec != seen.tv_sec || st.st_ctim.tv_nsec != seen.tv_nsec) {
+        seen = st.st_ctim;
+        f = fopen(path, "r");
+        if (f != NULL) {
+            if (fscanf(f, "%lld", &v) == 1)
+                offset = (time_t)v;
+            fclose(f);
+        }
+    }
+    return offset;
+}
+
 time_t time(time_t *t)
 {
     static time_t (*real)(time_t *);
@@ -64,7 +93,11 @@ time_t time(time_t *t)
     }
     if (real == NULL)
         real = (time_t (*)(time_t *))dlsym(RTLD_NEXT, "time");
-    return real(t);
+    now = real(NULL);
+    now += time_offset();
+    if (t != NULL)
+        *t = now;
+    return now;
 }
 
 /*
