@@ -19,7 +19,7 @@
 %global __provides_exclude_from ^%{venv}/.*$
 
 Name:           lamplighter-webui
-Version:        1.3.0
+Version:        1.3.1
 Release:        1%{?dist}
 Summary:        Web UI and monitoring API for Lamplighter
 License:        GPL-2.0-or-later
@@ -134,6 +134,10 @@ fi
 %config(noreplace) %attr(0640,root,lamplighter-webui) %{_sysconfdir}/lamplighter.d/webui/config.yaml
 
 %changelog
+* Mon Dec 07 2026 Jonathan Mills - 1.3.1-1
+- Lamplighter 1.3.1: no change in the web UI; released with the engine's
+  tool fixes (see doc/RELEASE-NOTES.md).
+
 * Mon Dec 07 2026 Jonathan Mills - 1.3.0-1
 - Lamplighter 1.3.0: the web UI names lux-report (formerly
   lamplighter-report); no other change (see doc/RELEASE-NOTES.md).

@@ -11,12 +11,14 @@ were proposed, not a priority.
 
 Start here to pick the work up again.
 
-**Next release, 1.3.0:** `lamplighter-report` is now `lux-report`, in
-`/usr/bin` (item 10, done on `master`).
+**Current release: 1.3.1 (2026-12-07)**, fixes in `lux-report` and
+`lux-find` from the Rust work, which now fixes C's bugs instead of
+copying them (`doc/RUST-PLAN.md`). 1.3.0 (2026-12-07) renamed
+`lamplighter-report` to `lux-report`, in `/usr/bin` (item 10). Next on
+the Rust side: the C bugs of stages 5a, 2 and 1.
 
 **Releases:** 1.0.0 (2026-11-28), 1.1.0 (2026-12-02: the Blue theme, the
-Rust `lux-find`, `lux-du` and `lamplighter-report`), **1.2.0 (2026-12-06,
-current)**: the Policy Editor (item 3), the roles that say who can delete
+Rust `lux-find`, `lux-du` and `lamplighter-report`), 1.2.0 (2026-12-06): the Policy Editor (item 3), the roles that say who can delete
 data (`doc/ROLES.md`), and the engine fixes from the first real-Lustre
 runs (prepared as 1.1.1, never released). Each release has both source
 RPMs, the Checkmk MKP and `SHA256SUMS` on GitHub.

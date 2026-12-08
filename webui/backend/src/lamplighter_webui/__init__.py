@@ -2,4 +2,4 @@
 # Copyright (C) 2026 Jonathan Mills
 """Lamplighter web UI back end."""
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"

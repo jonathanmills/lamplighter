@@ -5,7 +5,7 @@
 AC_PREREQ(2.59)
 
 # Lamplighter is based on the Robinhood Policy Engine 3.2.0 (CEA).
-AC_INIT( [lamplighter], [1.3.0], [https://github.com/jonathanmills/lamplighter/issues])
+AC_INIT( [lamplighter], [1.3.1], [https://github.com/jonathanmills/lamplighter/issues])
 RELEASE="1"
 
 AC_DEFINE_UNQUOTED(RELEASE, "$RELEASE", [release info])

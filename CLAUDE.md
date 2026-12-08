@@ -8,7 +8,7 @@ Lamplighter, a fork of the Robinhood Policy Engine (v3) by CEA: a C daemon plus 
 
 ## Fork goals
 
-Where the work stands and what comes next: `doc/BACKLOG.md`, "Where things stand" (current release 1.2.0; bugs ship as 1.2.x point releases). Post-1.0 feature ideas live in `doc/BACKLOG.md`. Do not implement them before the 1.0 release (all web UI features and scale testing complete) unless asked.
+Where the work stands and what comes next: `doc/BACKLOG.md`, "Where things stand" (current release 1.3.1; bugs ship as 1.3.x point releases). Post-1.0 feature ideas live in `doc/BACKLOG.md`. Do not implement them before the 1.0 release (all web UI features and scale testing complete) unless asked.
 
 - **Design for HPC scale.** Target sites run Lustre filesystems that will grow beyond 100 PB: plan for 5 to 20 billion entries per filesystem and serious hardware. One Lamplighter installation serves one filesystem (as Robinhood does); sites run one installation per filesystem. Judge every feature by its cost at that size (no full-table work on requests; collector work partitioned and parallel; storage that does not grow with jobs x targets x time), and do not claim scale without measurements. Known gaps and the plan are in `doc/webui-design.md` (Scale).
 This fork keeps the Robinhood v3 engine and its MariaDB backend, and modernizes everything around them:

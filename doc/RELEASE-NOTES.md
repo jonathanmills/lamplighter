@@ -1,6 +1,6 @@
 # Lamplighter release notes
 
-## 1.3.1 (unreleased)
+## 1.3.1 (2026-12-07)
 
 Bug fixes in the read-only query tools, `lux-report` and `lux-find`.
 They come from the Rust work: where the C code's behaviour was wrong, the
