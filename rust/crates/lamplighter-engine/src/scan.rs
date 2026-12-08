@@ -728,7 +728,7 @@ impl<'a> Scanner<'a> {
         #[cfg(not(feature = "fid"))]
         let id = EntryId { fs_key: self.fs_key, inode: st.st_ino };
         let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: None, no_warning: false,
-                             fs_path: &self.g.fs_path, reg: Some(schema.reg) };
+                             fs_path: &self.g.fs_path, reg: Some(schema.reg), time_mod: None };
         let mut rc = Match::NoMatch;
         // the rules as a reload updated them (fs_scan_config, read live)
         let live = lamplighter_config::reload::ignore_rules();
@@ -1276,7 +1276,8 @@ impl<'a> Scanner<'a> {
         use lamplighter_tools::exec;
         let descr = format!("scan completion command '{}'", String::from_utf8_lossy(&cmd[0]));
         let ctx = exec::SubstCtx { log: &self.log, reg, id: None, attrs: None, addl: &[], fsname: &self.fsname,
-                                   fs_path: &self.g.fs_path, cfg_path: &self.cfg_path };
+                                   fs_path: &self.g.fs_path, cfg_path: &self.cfg_path, user: None,
+                                   smi: None };
         match exec::subst_shell_params(&ctx, cmd, &descr) {
             Err(_) => self.display(LVL_MAJOR, &cat!(b"Invalid scan completion command: ", cmd.join(&b' '))),
             Ok(c) => {

@@ -224,7 +224,7 @@ impl Du<'_> {
 
     fn add_stats(&self, st: &mut [Stat; TYPE_COUNT], id: &EntryId, a: &AttrSet) {
         let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.smi, no_warning: false,
-            fs_path: &self.g.fs_path, reg: None };
+            fs_path: &self.g.fs_path, reg: None, time_mod: None };
         let matches = match &self.expr {
             None => true,
             Some(e) => entry_matches(&ctx, id, a, e) == Match::Match,
@@ -589,7 +589,7 @@ fn run(bin: &str, out: &mut Out) -> i32 {
                 logs::display(&log, LVL_FULL, DU_TAG, &cat!(b"Expression matching: ", &s[..s.len().min(4095)]));
             }
         }
-        let ctx = filter::Ctx { schema: &schema, log: &log, fs_path: &g.fs_path, smi };
+        let ctx = filter::Ctx { schema: &schema, log: &log, fs_path: &g.fs_path, smi, time_mod: None };
         let _ = filter::convert_boolexpr(&ctx, e, &mut entry_filter, 0, BoolOp::And, numbers);
         let _ = filter::convert_boolexpr(&ctx, e, &mut parent_filter, 0, BoolOp::And, numbers);
     }

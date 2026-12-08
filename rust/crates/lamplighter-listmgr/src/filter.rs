@@ -157,7 +157,7 @@ impl Filter {
     }
 
     /// lmgr_simple_filter_add_block
-    fn add_block(&mut self, flags: u32) {
+    pub fn add_block(&mut self, flags: u32) {
         self.items.push(FItem { flags, index: 0, comp: Cmp::Equal, value: FValue::Int(0) });
     }
 
@@ -173,6 +173,8 @@ pub struct Ctx<'a, 'r> {
     pub fs_path: &'a [u8],
     /// the status manager instance of the expression's policy
     pub smi: Option<u32>,
+    /// a policy run's time modifier (None elsewhere)
+    pub time_mod: Option<&'a crate::matching::TimeMod>,
 }
 
 /// field_type
@@ -280,7 +282,64 @@ fn criteria2filter(ctx: &Ctx, t: &Triplet, numbers: bool) -> Result<(u32, Cmp, F
                 Crit::Creation => ATTR_INDEX_CREATION_TIME,
                 _ => ATTR_INDEX_LAST_MDCHANGE,
             };
-            (idx, cmp(oppose(t.op))?, FValue::Int((now() - int(&t.val)) as u32 as i64))
+            let dur = crate::matching::time_modify(ctx.log, int(&t.val), ctx.time_mod);
+            (idx, cmp(oppose(t.op))?, FValue::Int((now() - dur) as u32 as i64))
+        }
+        Crit::RmTime => {
+            let deleted = ctx.smi.map_or(false, |i| ctx.schema.reg.smi(i).sm.flags & lamplighter_config::smi::SM_DELETED != 0);
+            if !deleted {
+                log(ctx.log, LVL_CRIT, b"rm_time condition out of a 'remove' policy");
+                return Err(());
+            }
+            let dur = crate::matching::time_modify(ctx.log, int(&t.val), ctx.time_mod);
+            (ATTR_INDEX_RM_TIME, cmp(oppose(t.op))?, FValue::Int((now() - dur) as u32 as i64))
+        }
+        Crit::SmInfo => {
+            use lamplighter_config::smi::{CritType, DbType as SDb, SmAttr};
+            let Some(attr) = ctx.schema.reg.attr_get(ctx.log, ctx.smi, &t.attr_name) else {
+                log(ctx.log, LVL_CRIT, &cat!(b"couldn't find criteria '", t.attr_name, b"' in context"));
+                return Err(());
+            };
+            let idx = attr.index();
+            log(ctx.log, LVL_FULL, format!("Attribute index of '{}' = {}|{}", String::from_utf8_lossy(&t.attr_name),
+                flags_hex(idx & ATTR_INDEX_FLG_MASK), idx & !ATTR_INDEX_FLG_MASK).as_bytes());
+            let def = match attr {
+                SmAttr::Status { .. } => &crate::matching::STATUS_DEF,
+                SmAttr::Info { def, .. } => def,
+            };
+            // set_filter_value_generic
+            let mut opp = false;
+            let v = match def.db_type {
+                SDb::Text => FValue::Str(Some(s(&t.val))),
+                SDb::Int | SDb::Uint if def.crit_type == CritType::Duration => {
+                    if t.op == Comp::Equal && int(&t.val) == 0 {
+                        FValue::Int(0)
+                    } else {
+                        opp = true;
+                        let v = now() - int(&t.val);
+                        FValue::Int(if def.db_type == SDb::Int { v as i32 as i64 } else { v as u32 as i64 })
+                    }
+                }
+                SDb::Int | SDb::Uint | SDb::Bool | SDb::Short | SDb::Ushort => FValue::Int(int(&t.val)),
+                SDb::Bigint | SDb::Biguint => FValue::Int(int(&t.val)),
+                SDb::EnumFtype => {
+                    let ty = int(&t.val) as usize;
+                    FValue::Str(crate::attrset::TYPE_DB_NAMES.get(ty).filter(|_| ty > 0).map(|x| x.as_bytes().to_vec()))
+                }
+                SDb::Id => {
+                    log(ctx.log, LVL_MAJOR, b"Criteria type non supported: ID");
+                    return Err(());
+                }
+                SDb::StripeInfo | SDb::StripeItems => {
+                    log(ctx.log, LVL_MAJOR, b"Criteria type non supported: STRIPE_INFO/STRIPE_ITEMS");
+                    return Err(());
+                }
+                _ => {
+                    log(ctx.log, LVL_MAJOR, b"Unexpected criteria type in set_filter_value_generic()");
+                    return Err(());
+                }
+            };
+            (idx, cmp(if opp { oppose(t.op) } else { t.op })?, v)
         }
         Crit::Fileclass => (ATTR_INDEX_FILECLASS, cmp(t.op)?, FValue::Str(Some(s(&t.val)))),
         Crit::Status => {
@@ -290,14 +349,13 @@ fn criteria2filter(ctx: &Ctx, t: &Triplet, numbers: bool) -> Result<(u32, Cmp, F
         Crit::Projid if cfg!(feature = "lustre") => (ATTR_INDEX_PROJID, cmp(t.op)?, FValue::Int(int(&t.val) as u32 as i32 as i64)),
         Crit::Pool if cfg!(feature = "lustre") => (ATTR_INDEX_STRIPE_INFO, cmp(t.op)?, FValue::Str(Some(s(&t.val)))),
         Crit::Ost if cfg!(feature = "lustre") => (ATTR_INDEX_STRIPE_ITEMS, cmp(t.op)?, FValue::Int(int(&t.val) as u32 as i64)),
-        // rm_time, status manager attributes, xattrs: no read-only tool
-        // turns them into SQL yet
+        // xattrs (and the Lustre criteria of a POSIX build) never become SQL
         _ => return Err(()),
     })
 }
 
 /// cond2sql_ok: can (part of) this expression become SQL?
-fn cond2sql_ok(ctx: &Ctx, e: &Node, numbers: bool) -> bool {
+pub fn cond2sql_ok(ctx: &Ctx, e: &Node, numbers: bool) -> bool {
     match e {
         Node::Unary(_, a) => cond2sql_ok(ctx, a, numbers),
         Node::Condition(t) => match criteria2filter(ctx, t, numbers) {
@@ -465,11 +523,21 @@ fn t_is_absolute(t: &Triplet) -> bool {
     matches!(&t.val, CondValue::Str(s) if s.first() == Some(&b'/'))
 }
 
-/// convert_boolexpr_to_simple_filter (flags without FILTER_FLAG_NOT)
+/// convert_boolexpr_to_simple_filter (FILTER_FLAG_NOT: 'NOT (<expr>)',
+/// added whole or not at all)
 pub fn convert_boolexpr(ctx: &Ctx, e: &Node, filter: &mut Filter, flags: u32, op_ctx: BoolOp, numbers: bool)
     -> Result<(), i32> {
     if !is_simple_expr(ctx.log, e, 0, op_ctx) {
         return Err(DB_INVALID_ARG);
+    }
+    if flags & FILTER_FLAG_NOT != 0 {
+        let not = Node::Unary(BoolOp::Not, Box::new(e.clone()));
+        let prev = filter.items.len();
+        let rc = append_simple_expr(ctx, &not, filter, flags & !FILTER_FLAG_NOT, 0, op_ctx, numbers);
+        if rc.is_err() {
+            filter.items.truncate(prev);
+        }
+        return rc;
     }
     append_simple_expr(ctx, e, filter, flags, 0, op_ctx, numbers)
 }

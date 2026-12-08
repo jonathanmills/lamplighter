@@ -533,6 +533,9 @@ pub struct IterOpt {
     /// entries missing from the main tables are returned with their
     /// directory attributes only
     pub allow_no_attr: bool,
+    /// cursor_id (cursor_is_set): an unsorted, limited request goes on
+    /// after this entry (the policy runs' successive requests)
+    pub cursor: Option<EntryId>,
 }
 
 /// A ListMgr_Iterator over the entries matching a filter.
@@ -540,6 +543,11 @@ pub struct Iter {
     res: crate::mysql::ResultSet,
     mask: AttrMask,
     allow_no_attr: bool,
+    /// the request is ordered by primary key, so it can go on after the
+    /// last entry returned (uses_pk_cursor, last_id)
+    uses_pk_cursor: bool,
+    last_id: Option<EntryId>,
+    result_count: u64,
 }
 
 /// dirattr2str
@@ -626,8 +634,13 @@ impl Iter {
             }
         };
         let mut req: Vec<u8> = Vec::new();
+        let mut has_where = false;
+        let pk_cursor_eligible;
         match filter.filter(|f| !f.is_empty()) {
-            None => select_all(&mut req, distinct),
+            None => {
+                select_all(&mut req, distinct);
+                pk_cursor_eligible = true;
+            }
             Some(filter) => {
                 let prefix = sort_table.unwrap_or(MAIN_TABLE);
                 let (fd_type, fd_str, fd_index) = dir_filter(lmgr, filter, prefix, numbers);
@@ -638,6 +651,7 @@ impl Iter {
                     .iter().filter(|&&n| n > 0).count();
                 if nbft == 0 && fd_type == DirFilter::None {
                     select_all(&mut req, distinct);
+                    pk_cursor_eligible = true;
                 } else {
                     let mut from = Vec::new();
                     let (mut query_tab, d2) = filter::filter_from(&fcnt, &mut from, None, 0);
@@ -704,6 +718,9 @@ impl Iter {
                     req.extend_from_slice(&from);
                     req.extend_from_slice(b" WHERE ");
                     req.extend_from_slice(&where_);
+                    has_where = true;
+                    pk_cursor_eligible = nbft == 1 && query_tab == Some(MAIN_TABLE) && fd_type == DirFilter::None
+                        && !distinct;
                 }
             }
         }
@@ -719,17 +736,47 @@ impl Iter {
                 req.extend_from_slice(format!(" ORDER BY dirattr_sort {o}").as_bytes());
             }
         }
-        // (no cursor: the read-only tools never ask for one)
+        // an unsorted, limited request: split on the primary key
+        let mut uses_pk_cursor = false;
+        if !do_sort && pk_cursor_eligible {
+            if let Some(o) = opt.filter(|o| o.list_count_max > 0) {
+                uses_pk_cursor = true;
+                if let Some(c) = o.cursor {
+                    req.extend_from_slice(format!("{}{MAIN_TABLE}.id>'{}'", if has_where { " AND " } else { " WHERE " },
+                        id2pk(&c)).as_bytes());
+                }
+                req.extend_from_slice(format!(" ORDER BY {MAIN_TABLE}.id ASC").as_bytes());
+            }
+        }
         if let Some(o) = opt.filter(|o| o.list_count_max > 0) {
             req.extend_from_slice(format!(" LIMIT {}", o.list_count_max).as_bytes());
         }
         let res = lmgr.conn.exec(&req, true, false)?.expect("a result");
-        Ok(Iter { res, mask, allow_no_attr: opt.map_or(false, |o| o.allow_no_attr) })
+        let result_count = res.num_rows();
+        Ok(Iter { res, mask, allow_no_attr: opt.map_or(false, |o| o.allow_no_attr), uses_pk_cursor, last_id: None,
+                  result_count })
     }
 
     /// An iterator over the ids a query returns (ListMgr_ListUntagged)
     pub(crate) fn from_result(res: crate::mysql::ResultSet, mask: AttrMask, opt: Option<IterOpt>) -> Iter {
-        Iter { res, mask, allow_no_attr: opt.is_some_and(|o| o.allow_no_attr) }
+        let result_count = res.num_rows();
+        Iter { res, mask, allow_no_attr: opt.is_some_and(|o| o.allow_no_attr), uses_pk_cursor: false, last_id: None,
+               result_count }
+    }
+
+    /// ListMgr_GetIteratorCursor: the last entry returned, to go on after
+    /// it (DB_NOT_SUPPORTED: the request is not split on the primary key;
+    /// DB_NOT_EXISTS: nothing returned yet)
+    pub fn cursor(&self) -> Result<EntryId, i32> {
+        if !self.uses_pk_cursor {
+            return Err(DB_NOT_SUPPORTED);
+        }
+        self.last_id.ok_or(DB_NOT_EXISTS)
+    }
+
+    /// ListMgr_GetIteratorResultCount
+    pub fn result_count(&self) -> u64 {
+        self.result_count
     }
 
     /// ListMgr_GetNext: the next entry and its attributes (None at the end)
@@ -748,6 +795,7 @@ impl Iter {
                 logs::display(&log, LVL_MAJOR, LISTMGR_TAG, &cat!(b"Unexpected format for database key: '", pk, b"'"));
                 return Err(DB_INVALID_ARG);
             };
+            self.last_id = Some(id);
             let pk = String::from_utf8_lossy(lamplighter_config::cstr(&pk)).into_owned();
             match get_by_pk(lmgr, s, &pk, &mut a, numbers) {
                 Ok(()) => return Ok(Some((id, a))),

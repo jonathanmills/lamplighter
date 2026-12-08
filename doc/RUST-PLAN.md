@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, and 6b, the triggers, done (2026-12-08) |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, and 6c, the dry-run selection, done (2026-12-08) |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -771,6 +771,31 @@ of 2026-12-07); each has a case that checks the correct result.
 - **A warning lacked its newline** (stage 6b): "Duplicate arguments for
   --run and --check-thresholds ... Assuming --check-thresholds=..." had
   no final newline, and the next log line was glued to it.
+- **A run on an OST could stop early, believing its target reached**
+  (stage 6c). C computes a file's blocks on an OST (BlocksOnOST) with
+  an unsigned subtraction of the OST's index in the file's layout from
+  the file's full stripes: for a file with fewer full stripes than that
+  index, it wrapped around (12297829382473033728 blocks for a 4-byte
+  file striped over three OSTs), so a run targeting that OST counted the
+  file as freeing more than any target and stopped, leaving the OST over
+  its threshold. The OST holds none of such a file (or only its partial
+  last stripe, when that falls on it). Lustre case with the file as the
+  run's last candidate, so both sides act on the same entries.
+- **The "could not reach the target" warning printed the wrong blocks**
+  (stage 6c). For a target in blocks on the target devices (an OST or
+  pool run), C's message gave the blocks done and the target's plain
+  block count (0) instead: "104 blocks in target device/0 targeted". It
+  gives the target devices' blocks done and targeted (Lustre cases).
+- **A policy sorted by `last_mdchange` never acted** (stage 6c). The
+  configuration accepts `lru_sort_attr = last_mdchange`, but C's run
+  cannot read that attribute when it checks an entry again ("Cannot
+  determine if sort criteria value changed (missing attribute
+  'last_mdchange'): skipping entry"), so every entry was skipped and
+  counted as an error. Fixing it would make such policies start acting
+  (deleting, for a purge) after the switch to Rust, so, by the
+  maintainer's decision (2026-12-08), the Rust daemon refuses the run
+  with a message naming the policy and the attributes to use instead.
+  The correct result is C's without its run (`scan-cases/stage6c-dryrun.toml`).
 
 ## Stage 5b: undefined behaviour in the C code
 

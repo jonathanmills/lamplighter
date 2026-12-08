@@ -39,6 +39,10 @@ pub struct SubstCtx<'a> {
     pub fsname: &'a [u8],
     pub fs_path: &'a [u8],
     pub cfg_path: &'a [u8],
+    /// the action's parameters (looked up first), for a policy run
+    pub user: Option<&'a dyn Fn(&[u8]) -> Option<Vec<u8>>>,
+    /// the policy's status manager: its attributes without a prefix
+    pub smi: Option<u32>,
 }
 
 /// match_varname: empty, or a letter then letters, digits, '_' or '.'
@@ -80,6 +84,10 @@ fn no_fid(ctx: &SubstCtx) -> Lookup {
 
 fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
     use lamplighter_config::cvt::eq_nocase;
+    // 1) user parameters (the action's)
+    if let Some(v) = ctx.user.and_then(|u| u(name)) {
+        return Lookup::Value(v);
+    }
     let attr = |index: u32| -> Lookup {
         let Some(attrs) = ctx.attrs else {
             logs::display(ctx.log, LVL_MAJOR, PARAMS_TAG, b"ERROR: entry attributes are not available in this context");
@@ -140,10 +148,10 @@ fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
     if let Some(v) = val {
         return Lookup::Value(v.to_vec());
     }
-    // 4) status manager attributes: "<instance>.<attribute>" (there is no
-    // status manager in this context)
-    if name.contains(&b'.') {
-        match ctx.reg.attr_get(ctx.log, None, name) {
+    // 4) status manager attributes: "<instance>.<attribute>", or the
+    // context's status manager's
+    if name.contains(&b'.') || ctx.smi.is_some() {
+        match ctx.reg.attr_get(ctx.log, ctx.smi, name) {
             Some(SmAttr::Status { smi }) => {
                 // (with no entry, C dereferences a NULL attribute set: not
                 // tested, doc/RUST-PLAN.md)
@@ -159,8 +167,29 @@ fn lookup(ctx: &SubstCtx, name: &[u8]) -> Lookup {
     Lookup::NotFound
 }
 
+/// quote_shell_arg: between single quotes, each ' as '\''
+pub fn quote_shell_arg(arg: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'\''];
+    for &c in arg {
+        if c == b'\'' {
+            out.extend_from_slice(b"'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push(b'\'');
+    out
+}
+
 /// subst_params(str, descr, ..., quote=false, strict_braces=true)
 fn subst_params(ctx: &SubstCtx, s: &[u8], descr: &str) -> Option<Vec<u8>> {
+    subst_params_ext(ctx, s, descr, false, true)
+}
+
+/// subst_params: the placeholders of `s` replaced (`quote`: each value
+/// quoted for a shell; `strict`: braces must pair, and every {...} be a
+/// placeholder, else anything that is not a name is left as is)
+pub fn subst_params_ext(ctx: &SubstCtx, s: &[u8], descr: &str, quote: bool, strict: bool) -> Option<Vec<u8>> {
     let crit = |m: Vec<u8>| logs::display(ctx.log, LVL_CRIT, PARAMS_TAG, &m);
     let find = |c: u8, from: usize| s[from..].iter().position(|&x| x == c).map(|p| p + from);
     let mut out = Vec::new();
@@ -168,32 +197,46 @@ fn subst_params(ctx: &SubstCtx, s: &[u8], descr: &str) -> Option<Vec<u8>> {
     let mut pass = 0;
     loop {
         let begin = find(b'{', pass);
-        let end = find(b'}', pass);
-        let Some(begin) = begin else {
-            if end.is_some() {
-                crit(cat!(b"ERROR: unexpected '}' near '", &s[pass..], b"' in ", descr));
+        let (begin, end) = if strict {
+            let end = find(b'}', pass);
+            let Some(begin) = begin else {
+                if end.is_some() {
+                    crit(cat!(b"ERROR: unexpected '}' near '", &s[pass..], b"' in ", descr));
+                    return None;
+                }
+                break;
+            };
+            let Some(end) = end else {
+                crit(cat!(b"ERROR: unmatched '{' in ", descr));
+                return None;
+            };
+            if end < begin {
+                crit(cat!(b"ERROR: unexpected '}' near '", &s[pass..=begin], b"' in ", descr));
                 return None;
             }
-            break;
+            (begin, end)
+        } else {
+            let Some(begin) = begin else { break };
+            // the first '}' after the '{' (none: the rest is as is)
+            let Some(end) = find(b'}', begin) else { break };
+            (begin, end)
         };
-        let Some(end) = end else {
-            crit(cat!(b"ERROR: unmatched '{' in ", descr));
-            return None;
-        };
-        if end < begin {
-            crit(cat!(b"ERROR: unexpected '}' near '", &s[pass..=begin], b"' in ", descr));
-            return None;
-        }
         let name = &s[begin + 1..end];
         if !match_varname(name) {
-            crit(cat!(b"Unexpected variable syntax near '", &s[begin..=end], b"' in ", descr));
-            return None;
+            if strict {
+                crit(cat!(b"Unexpected variable syntax near '", &s[begin..=end], b"' in ", descr));
+                return None;
+            }
+            // not a placeholder: look further
+            pass = begin + 1;
+            continue;
         }
         // build_cmd
         if begin > last {
             out.extend_from_slice(&s[last..begin]);
         }
         match lookup(ctx, name) {
+            Lookup::Value(v) if quote => out.extend_from_slice(&quote_shell_arg(lamplighter_config::cstr(&v))),
             Lookup::Value(v) => out.extend_from_slice(lamplighter_config::cstr(&v)),
             Lookup::Missing => return None,
             Lookup::NotFound => {

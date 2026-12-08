@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6c (doc/RUST-POLICY-RUNS.md), Lustre builds: policy runs in
+# dry-run mode on OSTs, pools and project ids (the stripes from
+# c/fakelustre.c's $LL_FAKE_STRIPES, the OSTs' usage from $LL_FAKE_OSTS),
+# the entries checked again by FID (<mount>/.lustre/fid). Compared as in
+# scan-cases/stage6c-dryrun.toml.
+
+
+[[case]]
+name = "Lustre dry run: all, then an OST, then a pool"
+tree = "ldrun1"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=ost:1", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=pool:fast", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=pool:s*", "--dry-run"]
+
+[[case]]
+name = "Lustre dry run: an OST's usage level"
+tree = "ldrun2"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=ost:0", "--target-usage=80", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=ost:2", "--target-usage=99", "--dry-run"]
+
+[[case]]
+name = "Lustre dry run: a pool's usage level"
+tree = "ldrun3"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "for the blocks on the target devices, C's warning that a target was not reached printed the blocks done and the target's blocks (0) instead of the target devices' blocks"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=pool:fast", "--target-usage=50", "--dry-run"]
+[case.step.fix_ref]
+log = [["^(.*)104 blocks in target device/0 targeted$", "\\g<1>104 blocks in target device/6400 targeted"]]
+
+[[case]]
+name = "Lustre dry run: an OST usage trigger"
+tree = "ldrun4"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = ost_usage; high_threshold_pct = 80%; low_threshold_pct = 70%; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "for the blocks on the target devices, C's warning that a target was not reached printed the blocks done and the target's blocks (0) instead of the target devices' blocks; for an OST or pool trigger, C kept the usage of the last OST or pool it checked instead of the highest (stage 6b)"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--dry-run", "--once"]
+[case.step.fix_ref]
+log = [["^(.*)104 blocks in target device/0 targeted$", "\\g<1>104 blocks in target device/2000 targeted"], ["^cleanup \\| Current usage max is 50.00%$", "cleanup | Current usage max is 95.00%"]]
+database = [["^MaxUsage\t50.00$", "MaxUsage\t95.00"]]
+
+[[case]]
+name = "Lustre dry run: a pool usage trigger"
+tree = "ldrun5"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = pool_usage(fast, slow); high_threshold_pct = 60%; low_threshold_pct = 50%; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "for the blocks on the target devices, C's warning that a target was not reached printed the blocks done and the target's blocks (0) instead of the target devices' blocks; for an OST or pool trigger, C kept the usage of the last OST or pool it checked instead of the highest (stage 6b)"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--dry-run", "--once"]
+[case.step.fix_ref]
+log = [["^(.*)104 blocks in target device/0 targeted$", "\\g<1>104 blocks in target device/6400 targeted"], ["^cleanup \\| Current usage max is 50.00%$", "cleanup | Current usage max is 90.00%"]]
+database = [["^MaxUsage\t50.00$", "MaxUsage\t90.00"]]
+
+[[case]]
+name = "Lustre dry run: a project id target"
+tree = "ldrun6"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+projids = """
+d1/mid 7
+d2/small 7
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=projid:7", "--dry-run"]
+
+[[case]]
+name = "Lustre dry run: entries checked again by FID"
+tree = "ldrun7"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+run = "echo more >> d1/mid && touch -d @1795500000 d1/mid && rm d2/small && mv d1/big d2/big"
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "Lustre dry run: a file with fewer full stripes than the OST's index"
+tree = "ldrun8"
+prepare = """
+mkdir -p d1 d2 .lustre/fid
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+echo tri > d2/tri && touch -d @1795995000 d2/tri
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+d2/tri v1 1048576 3 1 obj=1:0x601:0:0 obj=2:0x602:0:0 obj=0:0x603:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["FS_Scan {", "\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    rule pooled { target_fileclass = pooled; condition { last_access > 1h } }\n    rule default { condition { last_access > 1h } }\n}\nFileClass pooled { definition { ost_pool == \"fast\" } }\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "C counted the blocks of a file on an OST with an unsigned subtraction: for a file with fewer full stripes than the OST's index in its layout, it wrapped around (here, 12297829382473033728 blocks for a 4-byte file), and a run on that OST believed its target reached; the OST holds none of the file"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=ost:0", "--target-usage=10", "--dry-run"]
+[case.step.fix_ref]
+log = [["^(cleanup \\| done: 3 entries, total volume 2.86 MB \\(5880 blocks), 12297829382473037544 in target devices\\)$", "\\g<1>, 3816 in target devices)"], ["^(cleanup \\| target: 0 entries, total volume 0 \\(0 blocks, 6000 in target devices\\))$", "\\g<1>\ncleanup | Warning: could not reach the specified policy target: 3816 blocks in target device/6000 targeted"]]

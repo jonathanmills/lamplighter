@@ -520,15 +520,36 @@ pub fn main() {
         Vec::new()
     };
     let once = once || flags & policy::RUNFLG_ONCE != 0;
-    // not translated yet: policy runs that act (stage 6c on), and the
-    // checks of outstanding actions (a status manager's, 6d)
-    if run_policies && flags & policy::RUNFLG_CHECK_ONLY == 0 {
-        eprintln!("lamplighter (Rust, test-only): policy runs that act are not translated yet (stage 6c)");
+    // not translated yet: policy runs that act (their actions, 6d on),
+    // the runs on deleted entries (6f), the test module's scheduler, and
+    // the checks of outstanding actions (a status manager's, 6d)
+    if run_policies && flags & (policy::RUNFLG_CHECK_ONLY | policy::RUNFLG_DRY_RUN) == 0 {
+        eprintln!("lamplighter (Rust, test-only): policy runs that act are not translated yet (stage 6d on; \
+            --dry-run is)");
         std::process::exit(95);
     }
     let runcfgs = loaded.runcfg.clone().unwrap_or_default();
     for r in &runs {
         let (descr, c) = (&pols.policy_list[r.index], &runcfgs[r.index]);
+        if flags & policy::RUNFLG_CHECK_ONLY == 0 && descr.manage_deleted {
+            eprintln!("lamplighter (Rust, test-only): the runs of policies on deleted entries are not translated yet \
+                (stage 6f)");
+            std::process::exit(95);
+        }
+        // a run sorted by last_mdchange: C's run cannot read that value, so
+        // it skipped every entry (incomplete metadata) and never acted.
+        // Refused, so that such a policy does not start acting after the
+        // switch to Rust (the maintainer's decision, 2026-12-08)
+        if flags & policy::RUNFLG_CHECK_ONLY == 0 && c.lru_sort_attr == lamplighter_config::attrs::ATTR_INDEX_LAST_MDCHANGE {
+            err(&cat!(b"ERROR: policy '", descr.name, b"' is sorted by last_mdchange (lru_sort_attr): policy runs do \
+                not support this attribute (Robinhood's C engine accepted it, but its runs never acted on any \
+                entry). Use last_access, last_mod, creation or size.\n"));
+            std::process::exit(libc::EINVAL);
+        }
+        if c.schedulers.iter().any(|(_, s)| matches!(s, lamplighter_config::runcfg::SchedConfig::Sleeper { .. })) {
+            eprintln!("lamplighter (Rust, test-only): the test module's scheduler (test.sleeper) is not translated");
+            std::process::exit(95);
+        }
         if descr.status_current.is_some() && (c.check_action_status_on_startup
             || (!once && c.check_action_status_delay != 0)) {
             eprintln!("lamplighter (Rust, test-only): the checks of outstanding actions (check_actions_on_startup, \
@@ -750,7 +771,8 @@ pub fn main() {
         // the policy runs (in one-shot mode, policy after policy)
         if daemon::terminate_sig() == 0 && run_policies {
             let env: &'static RunEnv = Box::leak(Box::new(RunEnv {
-                log: log.clone(), g, lmgr_cfg, schema, fs: Mutex::new(fs.clone()),
+                log: log.clone(), g, lmgr_cfg, schema, fs: Mutex::new(fs.clone()), pols, updt,
+                sm_cfgs: loaded.smi.clone().unwrap_or_default(), cfg_path: config.clone(),
             }));
             let shared = d.cur.lock().unwrap_or_else(|e| e.into_inner()).runcfg.clone().unwrap_or_default();
             let mut started = Vec::new();

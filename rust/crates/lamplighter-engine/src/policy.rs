@@ -14,19 +14,23 @@
 //!
 //! A check never acts: with -C, C ran the policy's real actions for a
 //! targeted run (`--target`) without a usage level (C bug fixed below).
-//! Policy runs that act (6c on) are not translated yet: the daemon refuses
-//! them before starting anything.
+//! The runs themselves are in run.rs (6c: dry runs; the daemon refuses
+//! runs that act until their actions are translated).
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lamplighter_config::attrs::{ATTR_INDEX_BLOCKS, ATTR_INDEX_FLG_COUNT, ATTR_INDEX_GID, ATTR_INDEX_UID};
 use lamplighter_config::cat;
 use lamplighter_config::cvt::format_file_size;
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_MAJOR, LVL_VERB};
-use lamplighter_config::modules::{GlobalConfig, LmgrConfig};
-use lamplighter_config::policies::PolicyDescr;
-use lamplighter_config::runcfg::{RunConfig, SchedConfig, Target, Threshold, TrigType, Trigger};
+use lamplighter_config::modules::{GlobalConfig, LmgrConfig, UpdtParams};
+use lamplighter_config::policies::{Policies, PolicyDescr};
+use lamplighter_config::runcfg::{RunConfig, Target, Threshold, TrigType, Trigger};
+use lamplighter_config::smcfg::SmConfig;
+use lamplighter_listmgr::matching::TimeMod;
+
+use crate::run::{RunParam, RunState, Summary};
 use lamplighter_listmgr::filter::{Cmp, FValue, Filter, FILTER_FLAG_BEGIN, FILTER_FLAG_END, FILTER_FLAG_OR};
 use lamplighter_listmgr::fsinfo::FsInfo;
 use lamplighter_listmgr::lmgr::Lmgr;
@@ -154,6 +158,12 @@ pub struct RunEnv {
     pub lmgr_cfg: &'static LmgrConfig,
     pub schema: &'static Schema<'static>,
     pub fs: Mutex<FsInfo>,
+    pub pols: &'static Policies,
+    pub updt: &'static UpdtParams,
+    /// the status managers' configurations, as loaded
+    pub sm_cfgs: Vec<SmConfig>,
+    /// the configuration file ({cfg})
+    pub cfg_path: Vec<u8>,
 }
 
 /// policy_info_t
@@ -168,10 +178,10 @@ pub struct PolicyInfo {
     pub trigger_info: Mutex<Vec<TriggerInfo>>,
     pub aborted: AtomicBool,
     pub gcd_interval: AtomicI64,
-    /// the worker threads waiting for entries (the queue's idle threads)
-    idle_workers: AtomicU32,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     waiting: AtomicBool,
+    /// the run's state: the workers' queue, the progress, the schedulers
+    pub(crate) run: RunState,
 }
 
 fn gcd(a: i64, b: i64) -> i64 {
@@ -183,7 +193,7 @@ fn gcd(a: i64, b: i64) -> i64 {
 }
 
 /// %.2f as glibc's printf prints it (nan, inf)
-fn f2(v: f64) -> String {
+pub(crate) fn f2(v: f64) -> String {
     if v.is_nan() {
         if v.is_sign_negative() { "-nan".into() } else { "nan".into() }
     } else if v.is_infinite() {
@@ -246,7 +256,7 @@ fn strerror(e: i32) -> String {
 /// The value of a user or group in a filter (set_uid_val, set_gid_val):
 /// its name, or with uid_gid_as_numbers its number. An unknown name
 /// fails (C used an uninitialised id: doc/RUST-PLAN.md).
-fn owner_value(log: &LogState, numbers: bool, name: &[u8], group: bool) -> Result<FValue, ()> {
+pub(crate) fn owner_value(log: &LogState, numbers: bool, name: &[u8], group: bool) -> Result<FValue, ()> {
     if !numbers {
         return Ok(FValue::Str(Some(name.to_vec())));
     }
@@ -323,7 +333,7 @@ fn is_count_trigger(t: &Trigger) -> bool {
 }
 
 impl RunEnv {
-    fn display(&self, level: i32, tag: &str, msg: &[u8]) {
+    pub(crate) fn display(&self, level: i32, tag: &str, msg: &[u8]) {
         logs::display(&self.log, level, tag, msg);
     }
 
@@ -544,7 +554,7 @@ impl PolicyInfo {
         String::from_utf8_lossy(&self.descr.name).into_owned()
     }
 
-    fn display(&self, level: i32, msg: &[u8]) {
+    pub(crate) fn display(&self, level: i32, msg: &[u8]) {
         logs::display(&self.env.log, level, &self.tag(), msg);
     }
 
@@ -870,21 +880,50 @@ impl PolicyInfo {
                 rc = 0;
                 break;
             }
-            rc = match self.next_target(&t, &mut it, lmgr, &mut limit, &mut usage) {
-                Ok(_) => 0,
-                Err(e) => e,
+            let name = match self.next_target(&t, &mut it, lmgr, &mut limit, &mut usage) {
+                Ok(n) => n,
+                Err(e) => {
+                    rc = e;
+                    break;
+                }
             };
+            rc = 0;
             // (recheck: finding the next target can be long)
-            if rc != 0 || self.aborted.load(Ordering::SeqCst) {
+            if self.aborted.load(Ordering::SeqCst) {
                 break;
             }
             // the check is done and logged; a check never acts
             if self.check_only() {
                 continue;
             }
-            // policy runs that act are not translated yet (stage 6c):
-            // the daemon refuses them before starting
-            unreachable!("a policy run that acts");
+            let target = match (t.target, name) {
+                (Target::Ost, TargetName::Index(i)) => RunTarget::Ost(i),
+                (Target::Pool, TargetName::Name(n)) => RunTarget::Pool(n),
+                (Target::User, TargetName::Name(n)) if t.trigger_type == TrigType::Condition => RunTarget::User(n),
+                (Target::Group, TargetName::Name(n)) if t.trigger_type == TrigType::Condition => RunTarget::Group(n),
+                _ => RunTarget::Fs,
+            };
+            let mut param = RunParam { target, target_ctr: limit, time_mod: None,
+                                       action_params: Some(t.action_params.clone()) };
+            // the policy's and the trigger's limits
+            self.set_limits(Some(&t), &mut param.target_ctr);
+            param.time_mod = self.check_maintenance_mode(lmgr);
+            let buff = param.target.describe();
+            self.display(LVL_EVENT, &cat!(b"Checking policy rules for ", buff));
+            self.set_status(i, TrigStatus::Running);
+            // for lux-report --activity
+            let mode = if self.one_shot() { "one-shot command" } else { "daemon" };
+            self.store_start_stats(lmgr, crate::now(), &cat!(format!("trigger: {} ({mode}), target: ", t.name())
+                .as_bytes(), buff));
+            self.run.first_eligible.store(0, Ordering::SeqCst);
+            let (r, summary) = self.run_policy(&param, lmgr);
+            rc = r;
+            self.report_policy_run(&param, &summary, lmgr, Some(i), rc);
+            if !self.aborted.load(Ordering::SeqCst) && summary.action_ctr.is_set() && t.post_trigger_wait > 0 {
+                self.display(LVL_EVENT, format!("Waiting {}s before checking other trigger targets.",
+                    t.post_trigger_wait).as_bytes());
+                crate::rh_sleep(t.post_trigger_wait);
+            }
         }
         // the usage this check found (C kept the highest usage ever
         // seen for a filesystem trigger, and the last OST's or pool's:
@@ -998,15 +1037,16 @@ impl PolicyInfo {
         drop(lmgr);
     }
 
-    /// targeted_run: with --check-thresholds, a check of the target's usage
-    /// against the level given (--target-usage): never a run.
+    /// targeted_run: the policy on one target (--target), after a check
+    /// of its usage against the level given (--target-usage). With
+    /// --check-thresholds, only that check: never a run.
     ///
     /// C checked the level, but without one (or for a user, group, file or
     /// fileclass target) it went on to run the policy, and acted on the
     /// entries (C bug fixed, doc/RUST-PLAN.md): a check checks.
-    fn targeted_check(&self) -> i32 {
+    fn targeted_run(&self) -> i32 {
         let env = self.env;
-        let lmgr = match Lmgr::init_access(env.lmgr_cfg, &env.log) {
+        let mut lmgr = match Lmgr::init_access(env.lmgr_cfg, &env.log) {
             Ok(l) => l,
             Err(rc) => {
                 self.display(LVL_CRIT, format!("Could not connect to database (error {rc}). Trigger checking cannot be \
@@ -1020,6 +1060,7 @@ impl PolicyInfo {
         let opt = &self.opt;
         let mut limit = Counters { count: opt.max_action_nbr as u64, vol: opt.max_action_vol, ..Default::default() };
         let usage_target = matches!(opt.target, RunTarget::Fs | RunTarget::Ost(_) | RunTarget::Pool(_));
+        let check_only = self.check_only();
         let rc = if usage_target && opt.usage_pct != -1.0 {
             // a trigger made of the level: high = low = the target usage
             let target = match opt.target {
@@ -1050,18 +1091,194 @@ impl PolicyInfo {
                 Ok(u) => {
                     let mut usage = 0.0;
                     match env.check_statfs(&trig, &name, &u, &mut limit, &mut usage) {
-                        Ok(()) => 0,
+                        Ok(()) if check_only => 0,
+                        Ok(()) if !limit.is_set() => {
+                            self.display(LVL_CRIT, format!("{name} is already under the given threshold").as_bytes());
+                            0
+                        }
+                        Ok(()) => return self.manual_run(&mut lmgr, limit),
                         Err(rc) => rc,
                     }
                 }
             }
-        } else {
+        } else if check_only {
             self.display(LVL_MAJOR, &cat!(b"No usage level to check for ", opt.target.describe(),
                 b" (--check-thresholds never runs actions): nothing to do."));
             0
+        } else {
+            return self.manual_run(&mut lmgr, limit);
         };
         drop(lmgr);
         rc
+    }
+
+    /// targeted_run's run: the target with these limits
+    fn manual_run(&self, lmgr: &mut Lmgr, limit: Counters) -> i32 {
+        if self.aborted.load(Ordering::SeqCst) {
+            return 0;
+        }
+        let mut param = RunParam { target: self.opt.target.clone(), target_ctr: limit, time_mod: None,
+                                   action_params: None };
+        self.set_limits(None, &mut param.target_ctr);
+        param.time_mod = self.check_maintenance_mode(lmgr);
+        let buff = param.target.describe();
+        self.display(LVL_EVENT, &cat!(b"Checking policy rules for ", buff));
+        self.store_start_stats(lmgr, crate::now(), &cat!(b"manual run, target: ", buff));
+        self.run.first_eligible.store(0, Ordering::SeqCst);
+        let (rc, summary) = self.run_policy(&param, lmgr);
+        self.report_policy_run(&param, &summary, lmgr, None, rc);
+        rc
+    }
+
+    /// set_limits: the trigger's and the policy's limits, where lower
+    fn set_limits(&self, t: Option<&Trigger>, limit: &mut Counters) {
+        let c = lock(&self.config);
+        let min = |cur: u64, v: u64| if cur == 0 { v } else { cur.min(v) };
+        if let Some(t) = t.filter(|t| t.max_action_nbr != 0) {
+            limit.count = min(limit.count, t.max_action_nbr as u64);
+        }
+        if c.max_action_nbr != 0 {
+            limit.count = min(limit.count, c.max_action_nbr as u64);
+        }
+        if let Some(t) = t.filter(|t| t.max_action_vol != 0) {
+            limit.vol = min(limit.vol, t.max_action_vol);
+        }
+        if c.max_action_vol != 0 {
+            limit.vol = min(limit.vol, c.max_action_vol);
+        }
+    }
+
+    /// check_maintenance_mode: the time modifier before a maintenance
+    fn check_maintenance_mode(&self, lmgr: &mut Lmgr) -> Option<TimeMod> {
+        let (window, min_delay) = {
+            let c = lock(&self.config);
+            (c.pre_maintenance_window, c.maint_min_apply_delay)
+        };
+        if window == 0 {
+            return None;
+        }
+        let v = lmgr.get_var("NextMaintenance").ok().filter(|v| !v.is_empty())?;
+        let next = lamplighter_config::cvt::scan_int(&v).1 as i64;
+        if next <= 0 {
+            return None;
+        }
+        let date = strftime(next);
+        let now = crate::now();
+        if next < now {
+            logs::display(&self.env.log, LVL_DEBUG, TAG, &cat!(b"Maintenance time is in the past (", date,
+                b"): no time modifier"));
+            None
+        } else if now < next - window {
+            logs::display(&self.env.log, LVL_VERB, TAG, &cat!(b"Maintenance time is set (", date,
+                b"): maintenance window will start in ", lamplighter_config::cvt::format_duration(next - window - now)));
+            None
+        } else {
+            let m = TimeMod { time_factor: (next - now) as f64 / window as f64, time_min: min_delay };
+            logs::display(&self.env.log, LVL_MAJOR, TAG, &cat!(b"Currently in maintenance mode (maintenance is in ",
+                lamplighter_config::cvt::format_duration(next - now), format!("): time modifier = {}%",
+                f2(100.0 * m.time_factor)).as_bytes()));
+            Some(m)
+        }
+    }
+
+    /// store_policy_start_stats
+    fn store_start_stats(&self, lmgr: &mut Lmgr, start: i64, trigger: &[u8]) {
+        let tag = self.tag();
+        let _ = lmgr.set_var(&format!("{tag}_start_current"), (start as u64).to_string().as_bytes());
+        let _ = lmgr.set_var(&format!("{tag}_trigger_current"), trigger);
+    }
+
+    /// store_policy_run_stats
+    fn store_run_stats(&self, lmgr: &mut Lmgr, start: i64, end: i64, trigger: &[u8], status: &[u8]) {
+        let tag = self.tag();
+        let _ = lmgr.del_var(&format!("{tag}_start_current"));
+        let _ = lmgr.del_var(&format!("{tag}_trigger_current"));
+        let _ = lmgr.set_var(&format!("{tag}_start"), (start as u64).to_string().as_bytes());
+        let _ = lmgr.set_var(&format!("{tag}_end"), (end as u64).to_string().as_bytes());
+        let _ = lmgr.set_var(&format!("{tag}_trigger"), trigger);
+        let _ = lmgr.set_var(&format!("{tag}_status"), status);
+    }
+
+    /// report_policy_run (`trigger`: None for a manual run)
+    fn report_policy_run(&self, param: &RunParam, summary: &Summary, lmgr: &mut Lmgr, trigger: Option<usize>, rc: i32) {
+        let end = crate::now();
+        let tgt = match &param.target {
+            RunTarget::Ost(_) => Target::Ost,
+            RunTarget::Pool(_) => Target::Pool,
+            _ => Target::Fs,
+        };
+        self.display(LVL_DEBUG, print_ctr("target", &param.target_ctr, tgt).as_bytes());
+        self.display(LVL_DEBUG, print_ctr("done", &summary.action_ctr, tgt).as_bytes());
+        let tstr = param.target.describe();
+        let trig = trigger.map(|i| lock(&self.config).triggers[i].clone());
+        let trigger_buff = match (&trig, trigger) {
+            (Some(t), Some(i)) => {
+                {
+                    let mut ti = lock(&self.trigger_info);
+                    ti[i].last_ctr = summary.action_ctr;
+                    let tc = &mut ti[i].total_ctr;
+                    tc.count += summary.action_ctr.count;
+                    tc.vol += summary.action_ctr.vol;
+                    tc.blocks += summary.action_ctr.blocks;
+                    tc.targeted += summary.action_ctr.targeted;
+                }
+                cat!(format!("trigger: {} ({}), target: ", t.name(),
+                    if self.one_shot() { "one-shot command" } else { "daemon" }).as_bytes(), tstr)
+            }
+            _ => cat!(b"manual run, target: ", tstr),
+        };
+        let spent = ((end - summary.policy_start) as u32).max(1);
+        let time_buff = lamplighter_config::cvt::format_duration(spent as i64);
+        let vol = fsize(summary.action_ctr.vol);
+        let bw = fsize(summary.action_ctr.vol / spent as u64);
+        let rate = f2((summary.action_ctr.count as f32 / spent as f32) as f64);
+        let set = |s: TrigStatus| if let Some(i) = trigger { self.set_status(i, s) };
+        let status_buff: Vec<u8>;
+        if rc == 0 {
+            self.display(LVL_MAJOR, &cat!(b"Policy run summary: time=", time_buff, b"; target=", tstr,
+                format!("; {} successful actions ({rate}/sec); volume: {vol} ({bw}/sec); {} entries skipped; {} errors.",
+                summary.action_ctr.count, summary.skipped, summary.errors).as_bytes()));
+            status_buff = format!("{} successful actions, volume: {vol}; {} entries skipped; {} errors",
+                summary.action_ctr.count, summary.skipped, summary.errors).into_bytes();
+            if crate::run::not_reached(&summary.action_ctr, &param.target_ctr) {
+                let buff = done_vs_target(&summary.action_ctr, &param.target_ctr);
+                match (&trig, trigger) {
+                    (Some(t), Some(i)) => {
+                        self.display(LVL_CRIT, format!("Warning: could not reach the specified policy target for trigger #{i} ({}): {buff}", t.name()).as_bytes());
+                        if t.alert_lw {
+                            let title = cat!(format!("{} on ", self.tag()).as_bytes(), self.env.g.fs_path,
+                                b": could not reach policy target");
+                            let body = format!("Could not reach the specified target for policy '{}', trigger #{i} \
+                                ({})\n{buff}\nTargeted: {}\nDone: {}", self.tag(), t.name(),
+                                sprint_ctr(&param.target_ctr, tgt), sprint_ctr(&summary.action_ctr, tgt));
+                            logs::alert(&self.env.log, &title, body.as_bytes());
+                        }
+                    }
+                    _ => self.display(LVL_CRIT, format!("Warning: could not reach the specified policy target: {buff}")
+                        .as_bytes()),
+                }
+                set(TrigStatus::NotEnough);
+            } else {
+                set(TrigStatus::Ok);
+            }
+        } else if rc == libc::ENOENT {
+            set(TrigStatus::NoList);
+            self.display(LVL_EVENT, &cat!(b"Could not run policy on ", tstr, b": no list is available."));
+            status_buff = b"Could not run policy: no list is available".to_vec();
+        } else if rc == libc::ECANCELED {
+            set(TrigStatus::Aborted);
+            self.display(LVL_CRIT, &cat!(b"Policy run aborted after ", time_buff, b"; target=", tstr,
+                format!("; {} successful actions ({rate}/sec); volume: {vol} ({bw}/sec); {} entries skipped; {} errors.",
+                summary.action_ctr.count, summary.skipped, summary.errors).as_bytes()));
+            status_buff = format!("Policy run aborted after {} successful actions, volume: {vol}; {} entries skipped; {} errors", summary.action_ctr.count, summary.skipped, summary.errors).into_bytes();
+        } else {
+            set(TrigStatus::CheckError);
+            self.display(LVL_CRIT, &cat!(b"Error running policy on ", tstr, format!(". {} successful actions; volume: {vol}; {} entries skipped; {} errors.", summary.action_ctr.count, summary.skipped,
+                summary.errors).as_bytes()));
+            status_buff = format!("Fatal error running policy after {} successful actions, volume: {vol}; {} entries skipped; {} errors", summary.action_ctr.count, summary.skipped, summary.errors).into_bytes();
+        }
+        self.store_run_stats(lmgr, summary.policy_start, end, &trigger_buff, &status_buff);
+        logs::flush_all();
     }
 
     /// policy_module_stop
@@ -1113,13 +1330,36 @@ impl PolicyInfo {
                 s(print_ctr("    total   ", &info.total_ctr, t.target));
             }
         }
+        use crate::run::*;
+        let q = self.run.queue.stats();
+        let now = crate::now();
         s(format!("======= {tag} policy: action stats ======"));
-        s(format!("idle threads       = {}", self.idle_workers.load(Ordering::SeqCst)));
-        s("queued entries     = 0".to_string());
+        s(format!("idle threads       = {}", q.nb_thr_waiting));
+        s(format!("queued entries     = {}", q.nb_items));
         s("action status:".to_string());
         // (AS_OK always, the others when they occurred)
-        s(format!("    {:<30} = 0", "action successful"));
-        s(format!("0 actions successful/0, {} (0 blocks)", fsize(0)));
+        for (i, n) in q.status.iter().enumerate() {
+            if *n > 0 || i == AS_OK {
+                s(format!("    {:<30} = {n}", ACTION_STATUS_DESCR[i]));
+            }
+        }
+        let fb = &q.feedback;
+        if fb[AF_TARGETED_OK] > 0 {
+            s(format!("{} actions successful/{}, {} ({} blocks, {} in target devices)", fb[AF_NBR_OK],
+                fb[AF_NBR_OK] + fb[AF_NBR_NOK], fsize(fb[AF_VOL_OK]), fb[AF_BLOCKS_OK], fb[AF_TARGETED_OK]));
+        } else {
+            s(format!("{} actions successful/{}, {} ({} blocks)", fb[AF_NBR_OK], fb[AF_NBR_OK] + fb[AF_NBR_NOK],
+                fsize(fb[AF_VOL_OK]), fb[AF_BLOCKS_OK]));
+        }
+        if q.last_submitted != 0 {
+            s(format!("last action queued    {:2} s ago", (now - q.last_submitted) as i32));
+        }
+        if q.last_unqueued != 0 {
+            s(format!("last action started   {:2} s ago", (now - q.last_unqueued) as i32));
+        }
+        if q.last_ack != 0 {
+            s(format!("last action completed {:2} s ago", (now - q.last_ack) as i32));
+        }
     }
 }
 
@@ -1136,8 +1376,34 @@ fn print_ctr(header: &str, c: &Counters, target: Target) -> String {
     }
 }
 
+/// sprint_ctr: a counter's description ("none" when not set)
+fn sprint_ctr(c: &Counters, target: Target) -> String {
+    let s = print_ctr("", c, target);
+    s[2..].to_string()
+}
+
+/// print_done_vs_target: what was not reached. (For the blocks on the
+/// target devices, C printed the blocks done and targeted instead:
+/// fixed, doc/RUST-PLAN.md.)
+fn done_vs_target(done: &Counters, target: &Counters) -> String {
+    let mut parts = Vec::new();
+    if target.count != 0 && done.count < target.count {
+        parts.push(format!("{} entries/{} targeted", done.count, target.count));
+    }
+    if target.vol != 0 && done.vol < target.vol {
+        parts.push(format!("{} bytes/{} targeted", done.vol, target.vol));
+    }
+    if target.blocks != 0 && done.blocks < target.blocks {
+        parts.push(format!("{} blocks/{} targeted", done.blocks, target.blocks));
+    }
+    if target.targeted != 0 && done.targeted < target.targeted {
+        parts.push(format!("{} blocks in target device/{} targeted", done.targeted, target.targeted));
+    }
+    parts.join(", ")
+}
+
 /// strftime("%Y/%m/%d %T", localtime_r(t))
-fn strftime(t: i64) -> Vec<u8> {
+pub(crate) fn strftime(t: i64) -> Vec<u8> {
     let t = t as libc::time_t;
     // SAFETY: localtime_r and strftime with valid buffers
     unsafe {
@@ -1168,10 +1434,17 @@ pub fn module_start(env: &'static RunEnv, descr: &'static PolicyDescr, config: A
     let tag = String::from_utf8_lossy(&descr.name).into_owned();
     let display = |level: i32, msg: &[u8]| logs::display(&env.log, level, &tag, msg);
     let c = lock(&config).clone();
-    // the schedulers (their state is the run's: 6c)
+    // the schedulers
+    let mut sched = Vec::new();
     for (name, cfg) in &c.schedulers {
         display(LVL_DEBUG, format!("Initializing scheduler '{}'", sched_name(name)).as_bytes());
-        let _: &SchedConfig = cfg;
+        match crate::run::SchedRes::new(cfg) {
+            Some(r) => sched.push(r),
+            None => {
+                display(LVL_CRIT, format!("Failed to initialize scheduler '{}'", sched_name(name)).as_bytes());
+                return Err(libc::ENOTSUP);
+            }
+        }
     }
     // at least one trigger, and rules
     if opt.target == RunTarget::None && c.triggers.is_empty() {
@@ -1195,19 +1468,23 @@ pub fn module_start(env: &'static RunEnv, descr: &'static PolicyDescr, config: A
         } else {
             0
         }]),
-        aborted: AtomicBool::new(false), gcd_interval: AtomicI64::new(1), idle_workers: AtomicU32::new(0),
-        thread: Mutex::new(None), waiting: AtomicBool::new(false),
+        aborted: AtomicBool::new(false), gcd_interval: AtomicI64::new(1), thread: Mutex::new(None),
+        waiting: AtomicBool::new(false), run: RunState::new(c.queue_size, sched),
     });
+    // each scheduler's thread (its delayed entries)
+    for i in 0..pol.run.sched.len() {
+        let p = pol.clone();
+        std::thread::spawn(move || p.sched_enqueue_thr(i));
+    }
     // the intervals only matter in daemon mode
     if opt.flags & RUNFLG_ONCE == 0 {
         update_check_interval(&pol);
     }
-    // the worker threads (each with its database connection; they wait
-    // for entries, which only a run that acts gives them: 6c)
+    // the worker threads, each with its database connection
     for _ in 0..c.nb_threads {
         let p = pol.clone();
         std::thread::spawn(move || {
-            let _lmgr = match Lmgr::init_access(p.env.lmgr_cfg, &p.env.log) {
+            let lmgr = match Lmgr::init_access(p.env.lmgr_cfg, &p.env.log) {
                 Ok(l) => l,
                 Err(rc) => {
                     p.display(LVL_CRIT, format!("Could not connect to database (error {rc}). Exiting.").as_bytes());
@@ -1215,10 +1492,7 @@ pub fn module_start(env: &'static RunEnv, descr: &'static PolicyDescr, config: A
                     std::process::exit(rc);
                 }
             };
-            p.idle_workers.fetch_add(1, Ordering::SeqCst);
-            loop {
-                std::thread::park();
-            }
+            p.worker(lmgr)
         });
     }
     // the trigger thread, or the targeted run's
@@ -1227,7 +1501,7 @@ pub fn module_start(env: &'static RunEnv, descr: &'static PolicyDescr, config: A
         std::thread::spawn(move || p.trigger_check_thr())
     } else {
         std::thread::spawn(move || {
-            let rc = p.targeted_check();
+            let rc = p.targeted_run();
             p.display(LVL_DEBUG, format!("Policy run terminated with status {rc}").as_bytes());
         })
     };

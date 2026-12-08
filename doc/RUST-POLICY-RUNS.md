@@ -1,6 +1,6 @@
 # The last stage: policy runs in Rust (design, for review)
 
-Status: **6a and 6b done (2026-12-08)**; design agreed (2026-12-08): questions 1, 2, 3 and 6 decided
+Status: **6a, 6b and 6c done (2026-12-08)**; design agreed (2026-12-08): questions 1, 2, 3 and 6 decided
 by the maintainer (below); 4 and 5 are needed only at the end of the
 stage. Nothing that deletes data is written before its tests are
 reviewed. Branch: `rust/6-policies`. The rules of `doc/RUST-PLAN.md`
@@ -110,6 +110,53 @@ next starts. The first three cannot change a file.
    modifying call (unlink, rmdir, rename, chmod, setxattr, open for
    writing, llapi_hsm_request) abort the process during these tests, on
    both sides.
+   **Done (2026-12-08):** `lamplighter-engine/src/run.rs` (run_policy:
+   the candidates as SQL, from the scope, the target, the `ignore`
+   statements and the rules, sorted or split on the primary key in
+   requests of `db_result_size_max`; the workers' queue; each entry
+   checked again as `pre_sched_match`/`post_sched_match` say, by path or
+   FID, with the status managers' get_status; rule matching; the action
+   parameters, in C's GLib table order; the `max_per_run` and
+   `rate_limit` schedulers; limits, error suspension, the maintenance
+   window's time modifier, `pre_run_command`/`post_run_command`, single
+   file runs), the trigger and targeted runs and their reports in
+   `policy.rs` (summaries, `VARS` for `lux-report --activity`, the "could
+   not reach the target" warning and alert), the policy-level matching
+   in the list manager (policy_case, is_whitelisted, policy_match_all;
+   the time modifier in conditions and SQL), and the iterator's
+   primary-key cursor. A dry run stops in one place (`policy_action`),
+   before any action. Compared with C (v1.2.0): 38 POSIX cases, 87 steps
+   (`scan-cases/stage6c-dryrun.toml`: periodic, usage and user triggers;
+   targets all, user, group, fileclass, file, with names and numbers;
+   max-count, max-vol, `--target-usage`, `--no-limit`, `-I`, `-F`,
+   `--force-all`, a database never scanned; small requests sorted and
+   unsorted, every sort order; both schedulers; pre and post commands, one
+   that fails; the four match modes; files changed, removed, moved after
+   the scan; ignore rules and classes, rules SQL cannot express;
+   parameters from the policy, rules and fileclasses; error suspension;
+   maintenance windows; the alert policy; two policies; the refusal of a
+   policy sorted by `last_mdchange`) and 8 Lustre
+   cases, 20 steps (`scan-cases-lustre/stage6c-dryrun.toml`: OSTs, pools
+   by name and wildcard, project ids, OST and pool usage levels and
+   triggers, entries checked again by FID after changes, a file with fewer
+   full stripes than the OST's index), the logs, the
+   report file, the database after the run and the exit codes; the
+   tripwire on throughout. Harness: scantest.py's `run_clock` (C's
+   rh_sleep waits for time() to move: the clock starts at the step's
+   second and runs; timing-dependent lines and times normalized) and
+   `sql`; c/sqllog.c's `$LL_TRIPWIRE`. Two C bugs fixed
+   (`doc/RUST-PLAN.md`), one of them in what a run on an OST selects; a
+   third, the `last_mdchange` sort, is refused (below).
+   Runs that act are still refused (exit 95), as are the runs of
+   policies on deleted entries (their SOFT_RM listing comes with 6f) and
+   the test module's `test.sleeper` scheduler.
+   **Decided (the maintainer, 2026-12-08):** a policy sorted by
+   `last_mdchange` (which the configuration accepts) never acts in C: the
+   run cannot read that attribute's value, so it skips every entry as
+   having incomplete metadata. The Rust daemon refuses such a run with a
+   clear message (EINVAL) instead of fixing it, so that the policy does
+   not start acting after the switch to Rust; `--check-thresholds` and
+   the configuration check still accept it.
 4. **6d, actions that change no data.** `common.log`, external commands
    (harmless commands that write a log), `checker` checksums (read
    files, write status), `modeguard` (chmod: metadata only, reversible),

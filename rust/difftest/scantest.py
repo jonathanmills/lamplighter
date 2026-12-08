@@ -129,6 +129,22 @@ reading is slow, a scan thread that hangs; LL_FAKE_STATFS: a filesystem's
 usage; c/fakelustre.c's LL_FAKE_OSTS and LL_FAKE_POOLS); "{logs}" in a
 value is each side's own directory.
 
+A policy run (stage 6c) waits on time(): C's rh_sleep() waits until the
+clock has moved, so a frozen clock never ends it. A step with `run_clock
+= true` starts both sides' clock at the step's second and lets it run
+($LL_FAKE_TIME="<second>+"); what then depends on the machine's timing
+is normalized: the run's duration and rates, the lines its waits and
+limit checks log (whether they come depends on how fast the workers
+were), and any number within two minutes after the step's second (times
+written then: the run's start and end, the entries' update times). Such
+a step also sets the tripwire ($LL_TRIPWIRE: the tree; `tripwire =
+false` to leave it off): c/sqllog.c aborts the process on any call that
+would change something in the tree (removing, renaming, linking,
+creating, changing modes, owners, times or xattrs, opening for writing),
+so a dry run that reaches an action fails the step. A step's `sql` (a
+list of statements) is run on both sides' databases before it (a
+maintenance date in VARS, for instance).
+
 A case's `log_replace` (a list of [regex, replacement]) is applied to
 both sides' logs: for what differs between the runs without being the
 engines' behaviour (the stand-in's limits, a path each side has its
@@ -186,6 +202,37 @@ CL_VARS = re.compile(r"^(CL_Last\w+\t\d+:\d+\.\d+):\d+\.\d+$", re.M)
 # it, so the process may exit first
 FLUSH_WAIT = re.compile(r"^EntryProc \| (Waiting for (entry processor pipeline flush|current operations to end): "
                         r"|Pipeline worker thread #\d+ terminated$)")
+# a policy run on the running clock (`run_clock`): the lines its waits and
+# limit checks log, and the rate limiter's (timing)
+RUN_TIMING = re.compile(r"^(\w+ \| (Waiting for the end of current pass: |End of current pass$|Limit potentially "
+                        r"reached |queue is empty$|requests: OK \+ in flight = |Policy is running \(started )"
+                        r"|adaptive_check_delay_us \||(enqueue_thr|sched_push|rate_limit) \|)")
+RUN_TIME = re.compile(r"(time=|aborted after )[^;]*;")
+RUN_RATE = re.compile(r"\([^()]*/sec\)")
+NUMBER = re.compile(r"\b\d{10}\b")
+CHILD = re.compile(r"Child \d+ terminated")
+# the seconds the case's steps on the running clock started at
+RUN_STARTS: list[int] = []
+
+
+def run_times(line: str) -> str:
+    """times written by a step on the running clock (this one's or an
+    earlier one's, still in the database)"""
+    return NUMBER.sub(lambda m: "<now>" if any(t <= int(m.group(0)) <= t + 120 for t in RUN_STARTS)
+                      else m.group(0), line)
+
+
+def run_clock_norm(lines: list[str], keep_order: bool = False) -> list[str]:
+    """what depends on timing in a step on the running clock"""
+    out = []
+    for line in lines:
+        if RUN_TIMING.match(line):
+            continue
+        line = RUN_RATE.sub("(<rate>/sec)", RUN_TIME.sub(r"\1<t>;", line))
+        out.append(run_times(CHILD.sub("Child <pid> terminated", line)))
+    return out if keep_order else sorted(out)
+
+
 # a log line is cut at 2048 bytes with its prefix, whose length varies
 # (process and thread ids): the cut is compared at a fixed length
 TRUNCATED = re.compile(r"^(.{1900}).*(\.\.\. <Line truncated\. Original size=\d+>)$")
@@ -384,7 +431,7 @@ def freeze_atimes(tree: Path) -> None:
 
 
 def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: str,
-        actions: list[dict] | None = None) -> tuple[int, str, str]:
+        actions: list[dict] | None = None, running: bool = False, tripwire: Path | None = None) -> tuple[int, str, str]:
     """Run an engine. With `actions` (signals, `open_db`, `clock`, `shell`,
     each after its delay and its `when`), on the real clock: each is done
     after its delay, counted from the previous one (the daemons poll for
@@ -404,8 +451,11 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     env.pop("LL_SQL_LOG", None)
     env.pop("LL_TIME_OFFSET_FILE", None)
     args = [x.replace("{logs}", str(logs_dir(side))) for x in args]
+    env.pop("LL_TRIPWIRE", None)
+    if tripwire is not None:
+        env["LL_TRIPWIRE"] = str(tripwire)
     if not actions:
-        env["LL_FAKE_TIME"] = str(now)
+        env["LL_FAKE_TIME"] = f"{now}+" if running else str(now)
         p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
                            timeout=600, cwd="/tmp")
         return p.returncode, p.stdout, p.stderr
@@ -509,6 +559,7 @@ def main() -> int:
             if a.only and a.only not in case["name"]:
                 continue
             CASE_ENV.clear()
+            RUN_STARTS.clear()
             CASE_ENV.update({k: str(v) for k, v in case.get("env", {}).items()})
             tree = None
             if "tree" in case:
@@ -557,6 +608,9 @@ def main() -> int:
                 if step.get("run"):
                     subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
                     freeze_atimes(tree)
+                for q in step.get("sql", []):
+                    for side in DBS:
+                        mysql("-e", q, db=DBS[side])
                 if a.lustre:
                     for side in DBS:
                         for k2 in ("LL_FAKE_CHANGELOG", "LL_FAKE_CLEARLOG"):
@@ -592,13 +646,19 @@ def main() -> int:
                 # C is right (the correct result)
                 if step.get("fix_args") and not (step.get("fixed") or case.get("fixed")):
                     raise SystemExit(f"{name}: `fix_args` needs `fixed` (the C bug it corrects)")
-                r = run(ref_cmd, cf["ref"], step.get("fix_args", step["args"]), a.ref, now, "ref", sig)
+                running = bool(step.get("run_clock"))
+                if running:
+                    RUN_STARTS.append(now)
+                if running and sig is not None:
+                    raise SystemExit(f"{name}: `run_clock` is for steps without signals (those run on the real clock)")
+                trip = tree if running and step.get("tripwire", True) else None
+                r = run(ref_cmd, cf["ref"], step.get("fix_args", step["args"]), a.ref, now, "ref", sig, running, trip)
                 if a.lustre and any("changelog_text" in x for x in sends):
                     # (the candidate starts from the step's records alone)
                     (ENV / "changelog").write_text(base)
                 rfiles = {n: (logs_dir("ref") / n).read_text(errors="replace") if (logs_dir("ref") / n).exists()
                           else None for n in step.get("logfiles", [])}
-                c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, "cand", sig)
+                c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, "cand", sig, running, trip)
                 cfiles = {n: (logs_dir("cand") / n).read_text(errors="replace") if (logs_dir("cand") / n).exists()
                           else None for n in step.get("logfiles", [])}
                 if sig is None:
@@ -608,6 +668,12 @@ def main() -> int:
                              ("clears", clears("ref"), clears("cand")),
                              ("log files", files_text(rfiles, normalize_log), files_text(cfiles, normalize_log)),
                              ("database", dump("ref"), dump("cand"))]
+                    if running:
+                        parts = [(what, run_clock_norm(x, what in ("log files", "database")),
+                                  run_clock_norm(y, what in ("log files", "database"))) for what, x, y in parts]
+                    elif RUN_STARTS:
+                        parts = [(what, [run_times(l) for l in x], [run_times(l) for l in y]) if what == "database"
+                                 else (what, x, y) for what, x, y in parts]
                 else:
                     # on the real clock, and stopped where the signal finds
                     # them: the exit codes, the log lines `keep` selects,

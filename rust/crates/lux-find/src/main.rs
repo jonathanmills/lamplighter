@@ -219,7 +219,7 @@ impl State<'_> {
             None => true,
             Some(e) => {
                 let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: self.filter_smi,
-                    no_warning: false, fs_path: &self.g.fs_path, reg: None };
+                    no_warning: false, fs_path: &self.g.fs_path, reg: None, time_mod: None };
                 entry_matches(&ctx, id, a, e) == Match::Match
             }
         }
@@ -326,7 +326,7 @@ impl State<'_> {
                     self.display(LVL_FULL, &cat!(b"Expression matching: ", &s[..s.len().min(4095)]));
                 }
             }
-            let ctx = filter::Ctx { schema, log: &log, fs_path: &self.g.fs_path, smi: self.filter_smi };
+            let ctx = filter::Ctx { schema, log: &log, fs_path: &self.g.fs_path, smi: self.filter_smi, time_mod: None };
             let _ = filter::convert_boolexpr(&ctx, e, &mut self.entry_filter, 0, BoolOp::And, numbers);
         }
     }
@@ -396,7 +396,7 @@ impl State<'_> {
         if let Some(cmd) = &self.o.exec_cmd {
             let addl: [(&[u8], Option<&[u8]>); 1] = [(b"", fullname)];
             let ctx = SubstCtx { log: &self.log, reg: self.reg, id: Some(id), attrs: Some(a), addl: &addl, fsname: &self.fs.fsname,
-                                 fs_path: &self.g.fs_path, cfg_path: &self.config };
+                                 fs_path: &self.g.fs_path, cfg_path: &self.config, user: None, smi: None };
             if let Ok(c) = subst_shell_params(&ctx, cmd, "exec option") {
                 execute_shell_command(&self.log, &c, out);
             }

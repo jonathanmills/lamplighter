@@ -11,7 +11,10 @@
  * With $LL_FAKE_TIME set, time() returns that number of seconds (it also
  * stands for the clock in queries and in-memory time conditions, so both
  * sides of a comparison see the same second: lux-find's -mtime and the
- * like, stage 3).
+ * like, stage 3). "<seconds>+" starts the clock at that second and lets
+ * it run with the real one from the process's first time() call: C's
+ * rh_sleep() waits until time() has moved, so a frozen clock never ends
+ * a policy run's wait for its queue (stage 6c).
  *
  * With $LL_SLOW_DIR set (a directory's path), the first reading of that
  * directory (syscall(SYS_getdents64), as both scanners read) waits
@@ -104,7 +107,19 @@ time_t time(time_t *t)
     time_t now;
 
     if (fake != NULL) {
-        now = (time_t)strtoll(fake, NULL, 10);
+        char *end;
+
+        now = (time_t)strtoll(fake, &end, 10);
+        if (*end == '+') {
+            static long long start;
+            struct timespec ts;
+            long long zero = 0;
+
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            __atomic_compare_exchange_n(&start, &zero, (long long)ts.tv_sec + 1, 0,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+            now += (long long)ts.tv_sec + 1 - __atomic_load_n(&start, __ATOMIC_SEQ_CST);
+        }
         if (t != NULL)
             *t = now;
         return now;
@@ -301,3 +316,191 @@ int statfs64(const char *path, struct statfs64 *buf)
         real = (int (*)(const char *, struct statfs64 *))dlsym(RTLD_NEXT, "statfs64");
     return real(path, buf);
 }
+
+/*
+ * With $LL_TRIPWIRE set to a directory (the test tree), any call that
+ * would change something below it (remove, rename, link, create, change a
+ * mode, owner, times or extended attribute, truncate, open for writing)
+ * prints "TRIPWIRE: <call> <path>" on stderr and aborts the process: a dry
+ * run must change nothing in the filesystem (stage 6c). Paths relative to
+ * a directory descriptor are resolved through /proc/self/fd.
+ */
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/time.h>
+
+static int below_tripwire(const char *path)
+{
+    const char *t = getenv("LL_TRIPWIRE");
+    size_t n;
+
+    if (t == NULL || path == NULL)
+        return 0;
+    n = strlen(t);
+    while (n > 1 && t[n - 1] == '/')
+        n--;
+    return strncmp(path, t, n) == 0 && (path[n] == '\0' || path[n] == '/');
+}
+
+static void at_path(int dirfd, const char *name, char *out, size_t len)
+{
+    char link[64];
+    ssize_t r;
+
+    if (name != NULL && name[0] == '/') {
+        snprintf(out, len, "%s", name);
+        return;
+    }
+    if (dirfd == AT_FDCWD)
+        snprintf(link, sizeof(link), "/proc/self/cwd");
+    else
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", dirfd);
+    r = syscall(SYS_readlinkat, AT_FDCWD, link, out, len - 1);
+    if (r < 0)
+        r = 0;
+    out[r] = '\0';
+    if (name != NULL && name[0] != '\0')
+        snprintf(out + r, len - r, "/%s", name);
+}
+
+static void trip_at(const char *call, int dirfd, const char *name)
+{
+    char p[4096];
+
+    if (getenv("LL_TRIPWIRE") == NULL)
+        return;
+    at_path(dirfd, name, p, sizeof(p));
+    if (below_tripwire(p)) {
+        fprintf(stderr, "TRIPWIRE: %s %s\n", call, p);
+        fflush(stderr);
+        abort();
+    }
+}
+
+#define trip(call, path)    trip_at(call, AT_FDCWD, path)
+#define trip_fd(call, fd)   trip_at(call, fd, "")
+#define REAL(ret, name, ...) \
+    static ret (*real_##name)(__VA_ARGS__); \
+    if (real_##name == NULL) \
+        real_##name = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, #name)
+
+int unlink(const char *p) { trip("unlink", p); REAL(int, unlink, const char *); return real_unlink(p); }
+int unlinkat(int d, const char *p, int f) { trip_at("unlinkat", d, p); REAL(int, unlinkat, int, const char *, int);
+    return real_unlinkat(d, p, f); }
+int rmdir(const char *p) { trip("rmdir", p); REAL(int, rmdir, const char *); return real_rmdir(p); }
+int rename(const char *a, const char *b) { trip("rename", a); trip("rename", b);
+    REAL(int, rename, const char *, const char *); return real_rename(a, b); }
+int renameat(int da, const char *a, int db, const char *b) { trip_at("renameat", da, a); trip_at("renameat", db, b);
+    REAL(int, renameat, int, const char *, int, const char *); return real_renameat(da, a, db, b); }
+int renameat2(int da, const char *a, int db, const char *b, unsigned int f) { trip_at("renameat2", da, a);
+    trip_at("renameat2", db, b); REAL(int, renameat2, int, const char *, int, const char *, unsigned int);
+    return real_renameat2(da, a, db, b, f); }
+int link(const char *a, const char *b) { trip("link", b); REAL(int, link, const char *, const char *);
+    return real_link(a, b); }
+int linkat(int da, const char *a, int db, const char *b, int f) { trip_at("linkat", db, b);
+    REAL(int, linkat, int, const char *, int, const char *, int); return real_linkat(da, a, db, b, f); }
+int symlink(const char *a, const char *b) { trip("symlink", b); REAL(int, symlink, const char *, const char *);
+    return real_symlink(a, b); }
+int symlinkat(const char *a, int d, const char *b) { trip_at("symlinkat", d, b);
+    REAL(int, symlinkat, const char *, int, const char *); return real_symlinkat(a, d, b); }
+int mkdir(const char *p, mode_t m) { trip("mkdir", p); REAL(int, mkdir, const char *, mode_t); return real_mkdir(p, m); }
+int mkdirat(int d, const char *p, mode_t m) { trip_at("mkdirat", d, p); REAL(int, mkdirat, int, const char *, mode_t);
+    return real_mkdirat(d, p, m); }
+int mknod(const char *p, mode_t m, dev_t v) { trip("mknod", p); REAL(int, mknod, const char *, mode_t, dev_t);
+    return real_mknod(p, m, v); }
+int chmod(const char *p, mode_t m) { trip("chmod", p); REAL(int, chmod, const char *, mode_t); return real_chmod(p, m); }
+int fchmod(int fd, mode_t m) { trip_fd("fchmod", fd); REAL(int, fchmod, int, mode_t); return real_fchmod(fd, m); }
+int fchmodat(int d, const char *p, mode_t m, int f) { trip_at("fchmodat", d, p);
+    REAL(int, fchmodat, int, const char *, mode_t, int); return real_fchmodat(d, p, m, f); }
+int chown(const char *p, uid_t u, gid_t g) { trip("chown", p); REAL(int, chown, const char *, uid_t, gid_t);
+    return real_chown(p, u, g); }
+int lchown(const char *p, uid_t u, gid_t g) { trip("lchown", p); REAL(int, lchown, const char *, uid_t, gid_t);
+    return real_lchown(p, u, g); }
+int fchown(int fd, uid_t u, gid_t g) { trip_fd("fchown", fd); REAL(int, fchown, int, uid_t, gid_t);
+    return real_fchown(fd, u, g); }
+int fchownat(int d, const char *p, uid_t u, gid_t g, int f) { trip_at("fchownat", d, p);
+    REAL(int, fchownat, int, const char *, uid_t, gid_t, int); return real_fchownat(d, p, u, g, f); }
+int truncate(const char *p, off_t l) { trip("truncate", p); REAL(int, truncate, const char *, off_t);
+    return real_truncate(p, l); }
+int ftruncate(int fd, off_t l) { trip_fd("ftruncate", fd); REAL(int, ftruncate, int, off_t);
+    return real_ftruncate(fd, l); }
+int utimensat(int d, const char *p, const struct timespec t[2], int f) { trip_at("utimensat", d, p);
+    REAL(int, utimensat, int, const char *, const struct timespec *, int); return real_utimensat(d, p, t, f); }
+int futimens(int fd, const struct timespec t[2]) { trip_fd("futimens", fd);
+    REAL(int, futimens, int, const struct timespec *); return real_futimens(fd, t); }
+int utimes(const char *p, const struct timeval t[2]) { trip("utimes", p);
+    REAL(int, utimes, const char *, const struct timeval *); return real_utimes(p, t); }
+int lutimes(const char *p, const struct timeval t[2]) { trip("lutimes", p);
+    REAL(int, lutimes, const char *, const struct timeval *); return real_lutimes(p, t); }
+int setxattr(const char *p, const char *n, const void *v, size_t s, int f) { trip("setxattr", p);
+    REAL(int, setxattr, const char *, const char *, const void *, size_t, int); return real_setxattr(p, n, v, s, f); }
+int lsetxattr(const char *p, const char *n, const void *v, size_t s, int f) { trip("lsetxattr", p);
+    REAL(int, lsetxattr, const char *, const char *, const void *, size_t, int); return real_lsetxattr(p, n, v, s, f); }
+int fsetxattr(int fd, const char *n, const void *v, size_t s, int f) { trip_fd("fsetxattr", fd);
+    REAL(int, fsetxattr, int, const char *, const void *, size_t, int); return real_fsetxattr(fd, n, v, s, f); }
+int removexattr(const char *p, const char *n) { trip("removexattr", p);
+    REAL(int, removexattr, const char *, const char *); return real_removexattr(p, n); }
+int lremovexattr(const char *p, const char *n) { trip("lremovexattr", p);
+    REAL(int, lremovexattr, const char *, const char *); return real_lremovexattr(p, n); }
+int fremovexattr(int fd, const char *n) { trip_fd("fremovexattr", fd);
+    REAL(int, fremovexattr, int, const char *); return real_fremovexattr(fd, n); }
+
+#define WRITING(f) (((f) & O_ACCMODE) != O_RDONLY || ((f) & (O_CREAT | O_TRUNC)))
+
+int open(const char *p, int f, ...)
+{
+    va_list ap;
+    mode_t m;
+
+    va_start(ap, f);
+    m = va_arg(ap, mode_t);
+    va_end(ap);
+    if (WRITING(f))
+        trip("open", p);
+    REAL(int, open, const char *, int, ...);
+    return real_open(p, f, m);
+}
+
+int open64(const char *p, int f, ...)
+{
+    va_list ap;
+    mode_t m;
+
+    va_start(ap, f);
+    m = va_arg(ap, mode_t);
+    va_end(ap);
+    if (WRITING(f))
+        trip("open64", p);
+    REAL(int, open64, const char *, int, ...);
+    return real_open64(p, f, m);
+}
+
+int openat(int d, const char *p, int f, ...)
+{
+    va_list ap;
+    mode_t m;
+
+    va_start(ap, f);
+    m = va_arg(ap, mode_t);
+    va_end(ap);
+    if (WRITING(f))
+        trip_at("openat", d, p);
+    REAL(int, openat, int, const char *, int, ...);
+    return real_openat(d, p, f, m);
+}
+
+int openat64(int d, const char *p, int f, ...)
+{
+    va_list ap;
+    mode_t m;
+
+    va_start(ap, f);
+    m = va_arg(ap, mode_t);
+    va_end(ap);
+    if (WRITING(f))
+        trip_at("openat64", d, p);
+    REAL(int, openat64, int, const char *, int, ...);
+    return real_openat64(d, p, f, m);
+}
+
+int creat(const char *p, mode_t m) { trip("creat", p); REAL(int, creat, const char *, mode_t); return real_creat(p, m); }

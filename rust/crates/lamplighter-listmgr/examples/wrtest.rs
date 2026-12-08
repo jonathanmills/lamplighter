@@ -421,7 +421,7 @@ fn main() {
                     let Some(i) = col2index(reg, col) else { bad() };
                     mask.set_index(i);
                 }
-                let opt = IterOpt { list_count_max: num(f[3]).unwrap_or(0) as u32, allow_no_attr: false };
+                let opt = IterOpt { list_count_max: num(f[3]).unwrap_or(0) as u32, allow_no_attr: false, cursor: None };
                 let name = String::from_utf8_lossy(f[1]).into_owned();
                 match tags::list_untagged(l, &name, Some(opt), mask) {
                     Err(_) => {
