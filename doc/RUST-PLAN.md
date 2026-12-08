@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | design proposed (2026-12-08), awaiting the maintainer's decisions |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, done (2026-12-08) |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -722,6 +722,22 @@ of 2026-12-07); each has a case that checks the correct result.
   read only when the type was unknown, and the entry missed the
   fileclasses that use it. The Rust code reads it for files and
   directories, as C's comment says.
+- **A scheduler list with spaces lost schedulers** (stage 6a). C split a
+  policy's `schedulers` list with strtok_r and skipped only the spaces
+  before each name: `"common.max_per_run , common.rate_limit"` named a
+  scheduler `common.max_per_run ` that could not be loaded (an error
+  with an empty message), and a name of spaces alone
+  (`"common.max_per_run, ,common.rate_limit"`) ended the list there,
+  silently dropping the schedulers after it. The Rust code trims each
+  name and skips empty ones; the correct result is C's on the list
+  written without those spaces (`cases/stage6a.toml`, and the fuzzer).
+- **A scheduler that could not be loaded gave a stale error** (stage
+  6a). C logs "Failed to load scheduler '...'" and returns EINVAL
+  without a message of its own, so the error printed whatever an
+  earlier scheduler left in the buffer: after `common.max_per_run`
+  without its (optional) `max_per_run` block, "Missing configuration
+  block 'max_per_run'", which is not the error. The Rust error has the
+  empty message C intends (`cases/stage6a.toml`, and the fuzzer).
 
 ## Stage 5b: undefined behaviour in the C code
 

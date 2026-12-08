@@ -7,7 +7,7 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-## Where things stand (updated 2026-12-07)
+## Where things stand (updated 2026-12-08)
 
 Start here to pick the work up again.
 
@@ -33,12 +33,13 @@ release.
 
 **Next, in order:**
 1. **The Rust stages (resumed 2026-12-07, `doc/RUST-PLAN.md`).**
-   `rust/5-scan` is current with `master` and green against the new
-   engine reference (v1.2.0). Next: 5b.6 step 3, the log output layer
-   (it also fixes `lux-report` logging to stderr instead of the
-   configured `log_file`, a 1.3.x candidate); then step 4; then 5c (the
-   changelog reader) and the FID parts, on the Lustre stand-in first,
-   then on the test node.
+   Stage 5 (the scan, the changelog readers and the daemon mode) is
+   done and proven on the test node's Lustre; test programs only, the C
+   daemon still runs. Stage 6, the policy runs (design and decisions:
+   `doc/RUST-POLICY-RUNS.md`), is under way on `rust/6-policies`: 6a,
+   the run configuration, is done (2026-12-08); next is 6b, the triggers
+   (`--check-thresholds`). Deleting actions (6f) wait for the
+   maintainer's review of 6c to 6e.
 2. **The maintainer's real-node test of the Policy Editor**
    (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for
    the Rust work. Phase D step 6 is archive on Lustre HSM, Phase F the

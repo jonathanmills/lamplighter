@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6a (doc/RUST-POLICY-RUNS.md): the "policy run" module, each
+# policy's <policy>_parameters block (run parameters, schedulers and
+# their sub-blocks, action and action parameters) and <policy>_trigger
+# blocks. The C cfgload (c/cfgload.c, the reference modules) and the Rust
+# one must print the same settings, error, warnings and exit code.
+
+[[case]]
+name = "policy runs: edge cases"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+stderr = true
+files = ["{here}/config-cases/runcfg/*.conf"]
+
+[[case]]
+name = "policy runs: templates and the web UI's configuration"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+stderr = true
+files = ["{src}/doc/templates/**/*.conf", "{src}/webui/devenv/engine/lamplighter.conf", "{here}/difftest.conf"]
+
+# the test suite's configurations, with the values its tests set (the
+# triggers', schedulers' and run parameters' variables), and without them
+[[case]]
+name = "policy runs: test suite"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+stderr = true
+files = ["{src}/tests/test_suite/cfg/*.conf"]
+env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-tmpfs.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "no" }
+
+[[case]]
+name = "policy runs: test suite, with its tests' values"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+stderr = true
+files = ["{src}/tests/test_suite/cfg/*.conf"]
+env = { RBH_TEST_POLICIES = "/build/difftest-env/policies-tmpfs.inc", RH_ROOT = "/tmp/mnt.rbh", FS_TYPE = "ext4", RH_DB = "robinhood_test", RBH_TEST_LAST_ACCESS_ONLY_ATIME = "no", RBH_NUM_UIDGID = "no", trig_vol = "1GB", trig_cnt = "100", sched = "common.max_per_run", pre_sched = "cache_only", post_sched = "auto_update", param_vol = "2GB", param_cnt = "50", low_cnt = "10", high_cnt = "20", ost_low_vol = "1MB", ost_high_vol = "2MB", low_pct = "80%", high_pct = "90%", trig_type = "global_usage", sched_max_vol = "5MB", sched_max_cnt = "7", ratelim_size = "1MB", ratelim_refill = "500", ratelim_capacity = "3", pre_command = "/bin/true", post_command = "/bin/echo" }
+
+# C split the scheduler list with strtok_r and skipped only the spaces
+# before a name: "a , b" named a scheduler "a " that could not be loaded
+# (an error with no message), and a name of spaces alone ("a, ,b") ended
+# the list, silently dropping "b". The correct result is C's on the same
+# list without those spaces ("a,b"). And a scheduler that cannot be
+# loaded after one whose (optional) sub-block is missing: C's error kept
+# the "Missing configuration block" message left in its buffer; the
+# correct result is C's error with the empty message it sets.
+[[case]]
+name = "policy runs: scheduler lists with spaces or empty names"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+stderr = true
+files = ["{here}/config-cases/runcfg-fixed/*.conf"]
+fixed = """parse_schedulers kept the spaces after a scheduler's name and stopped \
+at a name of spaces alone; its error for a scheduler that cannot be loaded \
+kept a stale message"""
+[case.fix_ref."sched_stale.conf"]
+stdout = [["(reading policy run configuration:\\\\x0a)Missing configuration block 'max_per_run'", "\\1"]]
+[case.expect."sched_empty.conf"]
+stdout = [
+    "OK",
+    "global fs_path=\"/fs\" fs_type=\"ext4\" fs_key=1 stay_in_fs=1 check_mounted=1 last_access_only_atime=0 uid_gid_as_numbers=0",
+    "log debug_level=5 log_file=\"/var/log/lamplighter.log\" report_file=\"/var/log/lamplighter_actions.log\" alert_mail=\"\" alert_file=\"/var/log/lamplighter_alerts.log\" syslog_facility=136 syslog_priority=6 batch_alert_max=1 stats_interval=900 alert_show_attrs=0 log_process=0 log_host=0",
+    "updt md=1,0,0 fileclass=1,0,0",
+    "lmgr server=\"h\" db=\"d\" user=\"robinhood\" password=\"p\" port=0 socket=\"\" engine=\"InnoDB\" tokudb_compression=\"tokudb_uncompressed\" commit_behavior=1 connect_retry_min=1 connect_retry_max=30 acct=1",
+    "policies",
+    "defs count=2 manage_deleted=0",
+    "smi 0 name=\"cleanup\" db_field=\"cleanup_status\" user_name=\"cleanup.status\" sm=\"basic\" info_offset=0 fresh=0/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "policy \"purge\" action=2:\"common.unlink\" run_mask=0/0/0 smi=- implements=- manage_deleted=0 lru_attr=d lru_order=1 scope_mask=10000/0/0 status_current=-",
+    "  scope COND{crit=4 op=5 flags=0 type=3}",
+    "  scope_str \"type == \\x22file\\x22\"",
+    "policy \"cleanup\" action=2:\"common.log\" run_mask=0/0/0 smi=0 implements=- manage_deleted=0 lru_attr=e lru_order=1 scope_mask=10000/0/0 status_current=-",
+    "  scope COND{crit=4 op=5 flags=0 type=3}",
+    "  scope_str \"type == \\x22file\\x22\"",
+    "filesets count=0 mask=0/0/0",
+    "smi count=1",
+    "smicfg 0 \"basic\"",
+    "runcfg \"purge\" nb_threads=4 queue_size=4096 db_result_size_max=100000 max_action_count=0 max_action_volume=0 check_actions_interval=0 action_timeout=7200 report_interval=600 pre_maintenance_window=0 maint_min_apply_delay=1800 suspend_error_pct=0.000000 suspend_error_min=0 lru_sort_attr=13 lru_sort_order=1 action=2:\"common.unlink\" params={} run_attr_mask=400/0/0 check_actions_on_startup=0 recheck_ignored_entries=0 report_actions=1 reschedule_delay_ms=100 pre_sched_match=1 post_sched_match=2 pre_run_command=- post_run_command=- schedulers=2 \"max_per_run\":max_count=0,max_vol=0 \"rate_limit\":max_count=4,max_size=0,period_ms=1000,max_waits=0 triggers=0",
+    "runcfg \"cleanup\" nb_threads=4 queue_size=4096 db_result_size_max=100000 max_action_count=0 max_action_volume=0 check_actions_interval=0 action_timeout=7200 report_interval=600 pre_maintenance_window=0 maint_min_apply_delay=1800 suspend_error_pct=0.000000 suspend_error_min=0 lru_sort_attr=14 lru_sort_order=1 action=2:\"common.log\" params={} run_attr_mask=0/0/0 check_actions_on_startup=0 recheck_ignored_entries=0 report_actions=1 reschedule_delay_ms=100 pre_sched_match=1 post_sched_match=2 pre_run_command=- post_run_command=- schedulers=0 triggers=0",
+]
+stderr = []
+[case.expect."sched_spaces.conf"]
+exit = [
+    "0",
+]
+stdout = [
+    "OK",
+    "global fs_path=\"/fs\" fs_type=\"ext4\" fs_key=1 stay_in_fs=1 check_mounted=1 last_access_only_atime=0 uid_gid_as_numbers=0",
+    "log debug_level=5 log_file=\"/var/log/lamplighter.log\" report_file=\"/var/log/lamplighter_actions.log\" alert_mail=\"\" alert_file=\"/var/log/lamplighter_alerts.log\" syslog_facility=136 syslog_priority=6 batch_alert_max=1 stats_interval=900 alert_show_attrs=0 log_process=0 log_host=0",
+    "updt md=1,0,0 fileclass=1,0,0",
+    "lmgr server=\"h\" db=\"d\" user=\"robinhood\" password=\"p\" port=0 socket=\"\" engine=\"InnoDB\" tokudb_compression=\"tokudb_uncompressed\" commit_behavior=1 connect_retry_min=1 connect_retry_max=30 acct=1",
+    "policies",
+    "defs count=2 manage_deleted=0",
+    "smi 0 name=\"cleanup\" db_field=\"cleanup_status\" user_name=\"cleanup.status\" sm=\"basic\" info_offset=0 fresh=0/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "policy \"purge\" action=2:\"common.unlink\" run_mask=0/0/0 smi=- implements=- manage_deleted=0 lru_attr=d lru_order=1 scope_mask=10000/0/0 status_current=-",
+    "  scope COND{crit=4 op=5 flags=0 type=3}",
+    "  scope_str \"type == \\x22file\\x22\"",
+    "policy \"cleanup\" action=2:\"common.log\" run_mask=0/0/0 smi=0 implements=- manage_deleted=0 lru_attr=e lru_order=1 scope_mask=10000/0/0 status_current=-",
+    "  scope COND{crit=4 op=5 flags=0 type=3}",
+    "  scope_str \"type == \\x22file\\x22\"",
+    "filesets count=0 mask=0/0/0",
+    "smi count=1",
+    "smicfg 0 \"basic\"",
+    "runcfg \"purge\" nb_threads=4 queue_size=4096 db_result_size_max=100000 max_action_count=0 max_action_volume=0 check_actions_interval=0 action_timeout=7200 report_interval=600 pre_maintenance_window=0 maint_min_apply_delay=1800 suspend_error_pct=0.000000 suspend_error_min=0 lru_sort_attr=13 lru_sort_order=1 action=2:\"common.unlink\" params={} run_attr_mask=400/0/0 check_actions_on_startup=0 recheck_ignored_entries=0 report_actions=1 reschedule_delay_ms=100 pre_sched_match=1 post_sched_match=2 pre_run_command=- post_run_command=- schedulers=2 \"max_per_run\":max_count=3,max_vol=0 \"rate_limit\":max_count=100,max_size=0,period_ms=1000,max_waits=0 triggers=0",
+    "runcfg \"cleanup\" nb_threads=4 queue_size=4096 db_result_size_max=100000 max_action_count=0 max_action_volume=0 check_actions_interval=0 action_timeout=7200 report_interval=600 pre_maintenance_window=0 maint_min_apply_delay=1800 suspend_error_pct=0.000000 suspend_error_min=0 lru_sort_attr=14 lru_sort_order=1 action=2:\"common.log\" params={} run_attr_mask=0/0/0 check_actions_on_startup=0 recheck_ignored_entries=0 report_actions=1 reschedule_delay_ms=100 pre_sched_match=1 post_sched_match=2 pre_run_command=- post_run_command=- schedulers=0 triggers=0",
+]
+stderr = []

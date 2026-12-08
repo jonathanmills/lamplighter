@@ -50,6 +50,22 @@ next starts. The first three cannot change a file.
    `<policy>_trigger` blocks and their reload, compared with C's dump of
    the parsed structures (as stage 2a: `c/cfgdump.c`) on every template
    and test configuration, then fuzzed.
+   **Done (2026-12-08):** `lamplighter-config/src/runcfg.rs`, the
+   "policy run" module after the status managers, as in C. The run
+   parameters, the schedulers and their sub-blocks
+   (`common.max_per_run`, `common.rate_limit`), the action and its
+   parameters, and every trigger type (`ost_usage` and `pool_usage` in
+   Lustre builds), with C's defaults, messages and order of checks. The
+   cfgload dumps are identical on 43 edge cases (each error and
+   warning), the templates, the web UI's configuration and the test
+   suite's configurations (with and without the values its tests set),
+   on the POSIX and Lustre builds (`cases/stage6a.toml`,
+   `cases-lustre/stage6a-lustre.toml`), and on 10,000 fuzzed mutants
+   per run of the suite. Two C bugs fixed: a scheduler list with spaces
+   lost schedulers, and a scheduler that could not be loaded gave a
+   stale error message (`doc/RUST-PLAN.md`). The reload (polrun_reload, update_triggers) is
+   written to C's rules and messages; C reloads the run parameters only
+   in a daemon that runs policies, so it is compared in 6g.
 2. **6b, triggers.** `--check-thresholds` (`-C`): every trigger type,
    on the stand-in (usage from statfs and the fake OSTs, quotas from
    `ACCT_STAT`). Compared: logs, trigger status variables, exit codes.

@@ -520,7 +520,7 @@ fn is_action_hints(s: &[u8]) -> bool {
     ends_nocase(s, b"_hints") || eq_nocase(s, b"hints")
 }
 
-fn line_of(item: &Item) -> String {
+pub(crate) fn line_of(item: &Item) -> String {
     access::line(item).to_string()
 }
 
@@ -531,7 +531,7 @@ fn not_a_var() -> CfgError {
 }
 
 /// read_action_params
-fn read_action_params(log: &LogState, block: &Item, params: &mut Params, mask: &mut AttrMask) -> Result<(), CfgError> {
+pub(crate) fn read_action_params(log: &LogState, block: &Item, params: &mut Params, mask: &mut AttrMask) -> Result<(), CfgError> {
     let bname = access::name(block).unwrap_or(b"");
     for item in access::content(block) {
         let Some((name, value, extra)) = access::key_value(item) else { return Err(not_a_var()) };
@@ -912,7 +912,7 @@ pub fn read_policies(cfg: &Config, reg: &mut Registry, env: &Env) -> Result<Poli
 
 // --- the harness's dump (dump_defs in rust/difftest/c/cfgload.c) -------------------
 
-fn dump_action(o: &mut Vec<u8>, a: &Action) {
+pub(crate) fn dump_action(o: &mut Vec<u8>, a: &Action) {
     o.extend_from_slice(format!(" action={}", a.type_value()).as_bytes());
     match a {
         Action::Function(f) => {
@@ -929,7 +929,7 @@ fn dump_action(o: &mut Vec<u8>, a: &Action) {
     }
 }
 
-fn dump_params(o: &mut Vec<u8>, p: &Params) {
+pub(crate) fn dump_params(o: &mut Vec<u8>, p: &Params) {
     o.push(b'{');
     for (i, (k, v)) in p.iter().enumerate() {
         if i > 0 {

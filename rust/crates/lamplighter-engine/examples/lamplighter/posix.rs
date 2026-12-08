@@ -213,7 +213,7 @@ pub fn main() {
             global: g.clone(), log: logcfg.clone(), updt: updt.clone(), lmgr: lmgr_cfg.clone(),
             entryproc: Some(ep.clone()), fsscan: fsscan.cloned(), policies: pols.clone(),
             smi: loaded.smi.clone().unwrap_or_default(), registry: loaded.registry.clone(),
-            forced_level: false, forced_log_file, chglog: None, chglog_file: None,
+            forced_level: false, forced_log_file, chglog: None, chglog_file: None, runcfg: None,
         }),
         wanted,
         #[cfg(feature = "changelogs")]

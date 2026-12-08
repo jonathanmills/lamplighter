@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6a (doc/RUST-POLICY-RUNS.md), Lustre builds: the "policy run"
+# module with the triggers only Lustre builds have (ost_usage,
+# pool_usage) and their target values.
+
+[[case]]
+name = "policy runs (Lustre): OST and pool triggers"
+reference = ["{cload}", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi,runcfg", "{file}"]
+stderr = true
+files = ["{here}/config-cases/runcfg-lustre/*.conf"]

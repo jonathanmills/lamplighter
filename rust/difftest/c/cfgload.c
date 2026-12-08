@@ -8,7 +8,7 @@
  * print the settings they produced, for the side-by-side tests of stage
  * 2a (doc/RUST-PLAN.md). The Rust example `cfgload` prints the same.
  *
- * Usage: cfgload MODULES FILE    (MODULES: e.g. global,log,updt,lmgr,entryproc,fsscan,policies,smi;
+ * Usage: cfgload MODULES FILE    (MODULES: e.g. global,log,updt,lmgr,entryproc,fsscan,policies,smi,runcfg;
  *                                  defs: policies up to their definitions;
  *                                  chglog: ChangeLog, builds with changelogs)
  * Output: "OK" and one line per module, or the error rbh_cfg_load would
@@ -34,6 +34,7 @@
  * policy_loader.o's symbols, so the archive's copy is not linked. */
 #include POLICY_LOADER_C
 #include "status_manager.h"
+#include "policy_run.h"
 #include "fs_scan_main.h"
 #include "entry_proc_tools.h"
 #ifdef HAVE_CHANGELOGS
@@ -412,6 +413,8 @@ static void dump_smi(void)
     }
 }
 
+static void dump_runcfg(void);
+
 static void dump_module(const char *m)
 {
     printf("%s", m);
@@ -543,8 +546,114 @@ static void dump_module(const char *m)
     } else if (!strcmp(m, "smi")) {
         dump_smi();
         return;
+    } else if (!strcmp(m, "runcfg")) {
+        dump_runcfg();
+        return;
     }
     putchar('\n');
+}
+
+/* --- the policy run module (stage 6a) -------------------------------------- */
+
+/* the schedulers' configurations (private to their modules) */
+typedef struct { unsigned long long max_count, max_vol; } mpr_cfg_t;
+typedef struct { int count_capacity; int64_t size_capacity; int refill_period; int max_wait_counts; } tbf_cfg_t;
+typedef struct { unsigned int sleep_time; } sleep_cfg_t;
+
+static void dump_cmd(const char *name, char **cmd)
+{
+    int i;
+
+    printf(" %s=", name);
+    if (cmd == NULL) {
+        putchar('-');
+        return;
+    }
+    for (i = 0; cmd[i]; i++) {
+        if (i)
+            putchar(',');
+        esc(cmd[i]);
+    }
+}
+
+static void dump_threshold(const char *name, trigger_value_type_t t, const threshold_u *u)
+{
+    if (t == PCT_THRESHOLD || t == CNTPCT_THRESHOLD)
+        printf(" %s=%d:%.6f", name, t, u->percent);
+    else
+        printf(" %s=%d:%llu", name, t, u->volume);
+}
+
+static void dump_runcfg(void)
+{
+    unsigned int i, j;
+
+    if (run_cfgs.count == 0)
+        putchar('\n');
+    for (i = 0; i < run_cfgs.count; i++) {
+        const policy_run_config_t *c = &run_cfgs.configs[i];
+
+        if (i)
+            printf("runcfg");
+        putchar(' ');
+        esc(policies.policy_list[i].name);
+        printf(" nb_threads=%u queue_size=%u db_result_size_max=%u max_action_count=%u max_action_volume=%llu"
+               " check_actions_interval=%lld action_timeout=%lld report_interval=%lld pre_maintenance_window=%lld"
+               " maint_min_apply_delay=%lld suspend_error_pct=%.6f suspend_error_min=%u lru_sort_attr=%u"
+               " lru_sort_order=%d", c->nb_threads, c->queue_size, c->db_request_limit, c->max_action_nbr,
+               c->max_action_vol, (long long)c->check_action_status_delay, (long long)c->action_timeout,
+               (long long)c->report_interval, (long long)c->pre_maintenance_window,
+               (long long)c->maint_min_apply_delay, c->suspend_error_pct, c->suspend_error_min, c->lru_sort_attr,
+               c->lru_sort_order);
+        dump_action(&c->action);
+        printf(" params=");
+        dump_params(&c->action_params);
+        dump_mask("run_attr_mask", c->run_attr_mask);
+        printf(" check_actions_on_startup=%d recheck_ignored_entries=%d report_actions=%d reschedule_delay_ms=%u"
+               " pre_sched_match=%d post_sched_match=%d", c->check_action_status_on_startup,
+               c->recheck_ignored_entries, c->report_actions, c->reschedule_delay_ms, c->pre_sched_match,
+               c->post_sched_match);
+        dump_cmd("pre_run_command", c->pre_run_command);
+        dump_cmd("post_run_command", c->post_run_command);
+        printf(" schedulers=%d", c->sched_count);
+        for (j = 0; j < c->sched_count; j++) {
+            const char *n = c->schedulers[j]->sched_name;
+
+            putchar(' ');
+            esc(n);
+            if (!strcmp(n, "max_per_run")) {
+                const mpr_cfg_t *m = c->sched_cfg[j];
+                printf(":max_count=%llu,max_vol=%llu", m->max_count, m->max_vol);
+            } else if (!strcmp(n, "rate_limit")) {
+                const tbf_cfg_t *t = c->sched_cfg[j];
+                printf(":max_count=%d,max_size=%lld,period_ms=%d,max_waits=%d", t->count_capacity,
+                       (long long)t->size_capacity, t->refill_period, t->max_wait_counts);
+            } else {
+                const sleep_cfg_t *t = c->sched_cfg[j];
+                printf(":sleep_time=%u", t->sleep_time);
+            }
+        }
+        printf(" triggers=%u\n", c->trigger_count);
+        for (j = 0; j < c->trigger_count; j++) {
+            const trigger_item_t *t = &c->trigger_list[j];
+            unsigned int k;
+
+            printf("trigger type=%d target=%d list=%u", t->trigger_type, t->target_type, t->list_size);
+            for (k = 0; k < t->list_size; k++) {
+                putchar(',');
+                esc(t->list[k]);
+            }
+            printf(" check_interval=%lld max_action_count=%u max_action_volume=%llu", (long long)t->check_interval,
+                   t->max_action_nbr, t->max_action_vol);
+            dump_threshold("hw", t->hw_type, &t->hw_u);
+            dump_threshold("lw", t->lw_type, &t->lw_u);
+            printf(" post_trigger_wait=%lld alert_high=%d alert_low=%d params=", (long long)t->post_trigger_wait,
+                   t->alert_hw, t->alert_lw);
+            dump_params(&t->action_params);
+            dump_mask("params_mask", t->params_mask);
+            putchar('\n');
+        }
+    }
 }
 
 /* the policies module up to its policy definitions (2a.3) */
@@ -590,6 +699,8 @@ static mod_cfg_funcs_t *handler(const char *m)
         return &entry_proc_cfg_hdlr;
     if (!strcmp(m, "fsscan"))
         return &fs_scan_cfg_hdlr;
+    if (!strcmp(m, "runcfg"))
+        return &policy_run_cfg_hdlr;
 #ifdef HAVE_CHANGELOGS
     if (!strcmp(m, "chglog"))
         return &cl_reader_cfg_hdlr;

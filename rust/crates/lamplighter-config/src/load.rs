@@ -34,6 +34,8 @@ pub struct Loaded {
     pub policies: Option<Policies>,
     /// the status managers' configurations (stage 2a.4)
     pub smi: Option<Vec<crate::smcfg::SmConfig>>,
+    /// the policies' run configurations (stage 6a)
+    pub runcfg: Option<Vec<crate::runcfg::RunConfig>>,
     /// loaded modules and status manager instances (process-wide in C)
     pub registry: Registry,
     /// log_config as the C code would hold it (initial value, then Log's)
@@ -42,7 +44,8 @@ pub struct Loaded {
 
 /// The modules, in rbh_cfg.c's order, with the C module names.
 pub const MODULES: &[(&str, &str)] = &[("global", "global"), ("log", "logs"), ("updt", "updt params"), ("lmgr", "list manager"),
-                                       ("entryproc", "entry processor"), ("fsscan", "FS scan"), ("chglog", "changelog reader"), ("defs", "policies"), ("policies", "policies"), ("smi", "status managers")];
+                                       ("entryproc", "entry processor"), ("fsscan", "FS scan"), ("chglog", "changelog reader"), ("defs", "policies"), ("policies", "policies"), ("smi", "status managers"),
+                                       ("runcfg", "policy run")];
 
 /// Why loading failed: rbh_cfg_load's message.
 pub struct LoadError(pub Vec<u8>);
@@ -129,6 +132,11 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
                 policies::read_policies(&cfg, &mut out.registry, &env).map(|p| out.policies = Some(p))
             }
             "smi" => crate::smcfg::read_all(&cfg, &mut out.registry, &state).map(|c| out.smi = Some(c)),
+            "runcfg" => {
+                // (C sizes the module by the policies read before it)
+                let pols = out.policies.clone().or_else(|| out.defs.clone()).unwrap_or_default();
+                crate::runcfg::read_run_configs(&cfg, &pols, &mut out.registry, &state).map(|c| out.runcfg = Some(c))
+            }
             _ => unreachable!(),
         };
         if let Err(e) = r {

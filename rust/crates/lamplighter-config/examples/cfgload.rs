@@ -65,6 +65,10 @@ fn main() {
                         lamplighter_config::policies::dump_full(p, &l.registry, numbers)
                     }),
                     "smi" => l.smi.as_ref().map(|c| lamplighter_config::smcfg::dump(c, &l.registry)),
+                    "runcfg" => l.runcfg.as_ref().map(|c| {
+                        let pols = l.policies.clone().or_else(|| l.defs.clone()).unwrap_or_default();
+                        lamplighter_config::runcfg::dump(c, &pols)
+                    }),
                     _ => None,
                 };
                 if let Some(line) = line {
