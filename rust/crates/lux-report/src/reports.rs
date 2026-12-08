@@ -4,7 +4,7 @@
 // src/common/rbh_misc.c (set_uid_val, set_gid_val, str2date)
 // (Copyright (C) CEA/DAM, CeCILL-C).
 
-//! The reports of lamplighter-report.
+//! The reports of lux-report.
 
 use lamplighter_config::attrs::*;
 use lamplighter_config::cat;

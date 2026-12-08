@@ -1,5 +1,23 @@
 # Lamplighter release notes
 
+## 1.3.0 (unreleased)
+
+### `lamplighter-report` is now `lux-report`
+
+The three read-only query tools now share one prefix: `lux-find`,
+`lux-du` and **`lux-report`**, all in `/usr/bin` (man section 1). Nothing
+else changes: the same options, output and exit codes.
+
+- **The old name keeps working.** `/usr/sbin/lamplighter-report` is a
+  link to `lux-report`, and `man lamplighter-report` shows its page.
+  `rbh-report` (in `lamplighter-compat`) also points to `lux-report`.
+- **Scripts and cron jobs** need no change, but should move to
+  `lux-report`: the old name will be dropped from the main package in a
+  later release, and stay only in `lamplighter-compat`.
+- **Who can run it:** like `lux-find` and `lux-du`, anyone who can read
+  the configuration file and its database password. Installing it in
+  `/usr/bin` gives no one new access.
+
 ## 1.2.0 (2026-12-06)
 
 Lamplighter 1.2 brings the **Policy Editor**: policies created, previewed

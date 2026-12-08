@@ -495,229 +495,229 @@ sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 files = ["/build/difftest-env/lustre/schema-*.conf"]
 
-# lamplighter-report (stage 4)
+# lux-report (stage 4)
 
 [[case]]
-name = "lamplighter-report (Lustre) -a"
+name = "lux-report (Lustre) -a"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-a"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-a"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-a"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -a -c"
+name = "lux-report (Lustre) -a -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-a", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-a", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-a", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -R"
+name = "lux-report (Lustre) -R"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-R"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-R"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-R"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -R -c -P /data/home"
+name = "lux-report (Lustre) -R -c -P /data/home"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-R", "-c", "-P", "/data/home"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-R", "-c", "-P", "/data/home"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-R", "-c", "-P", "/data/home"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -s 5"
+name = "lux-report (Lustre) -s 5"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "5"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "5"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "5"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -s 5 -c"
+name = "lux-report (Lustre) -s 5 -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "5", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "5", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-s", "5", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -o 3"
+name = "lux-report (Lustre) -o 3"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-o", "3"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-o", "3"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-o", "3"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -O 3"
+name = "lux-report (Lustre) -O 3"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-O", "3"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-O", "3"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-O", "3"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) --dump-ost 3 -P /data/home/alice"
+name = "lux-report (Lustre) --dump-ost 3 -P /data/home/alice"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "3", "-P", "/data/home/alice"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "3", "-P", "/data/home/alice"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "3", "-P", "/data/home/alice"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) --dump-ost 3,5-7 -c -P /data/home/bob"
+name = "lux-report (Lustre) --dump-ost 3,5-7 -c -P /data/home/bob"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "3,5-7", "-c", "-P", "/data/home/bob"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "3,5-7", "-c", "-P", "/data/home/bob"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "3,5-7", "-c", "-P", "/data/home/bob"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) --dump-ost x"
+name = "lux-report (Lustre) --dump-ost x"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "x"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "x"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--dump-ost", "x"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -e /data/home/alice/set001/part00009.dat"
+name = "lux-report (Lustre) -e /data/home/alice/set001/part00009.dat"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-e", "/data/home/alice/set001/part00009.dat"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-e", "/data/home/alice/set001/part00009.dat"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-e", "/data/home/alice/set001/part00009.dat"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -e 0x200000400:0x5e07:0x0 -c"
+name = "lux-report (Lustre) -e 0x200000400:0x5e07:0x0 -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-e", "0x200000400:0x5e07:0x0", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-e", "0x200000400:0x5e07:0x0", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-e", "0x200000400:0x5e07:0x0", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -i"
+name = "lux-report (Lustre) -i"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-i"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-i"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-i"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -u alice -J"
+name = "lux-report (Lustre) -u alice -J"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-u", "alice", "-J"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-u", "alice", "-J"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-u", "alice", "-J"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) --project-info"
+name = "lux-report (Lustre) --project-info"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--project-info"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--project-info"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--project-info"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -p 2000 -i"
+name = "lux-report (Lustre) -p 2000 -i"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-p", "2000", "-i"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-p", "2000", "-i"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-p", "2000", "-i"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -D -P /data/home/alice -q"
+name = "lux-report (Lustre) -D -P /data/home/alice -q"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-D", "-P", "/data/home/alice", "-q"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-D", "-P", "/data/home/alice", "-q"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-D", "-P", "/data/home/alice", "-q"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -h"
+name = "lux-report (Lustre) -h"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-h"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-h"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-h"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -V"
+name = "lux-report (Lustre) -V"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-V"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-V"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-V"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -d 5 --by-avgsize"
+name = "lux-report (Lustre) -d 5 --by-avgsize"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "5", "--by-avgsize"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "5", "--by-avgsize"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-d", "5", "--by-avgsize"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -U 3"
+name = "lux-report (Lustre) -U 3"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-U", "3"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-U", "3"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-U", "3"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) --status-info alert -c"
+name = "lux-report (Lustre) --status-info alert -c"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--status-info", "alert", "-c"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--status-info", "alert", "-c"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "--status-info", "alert", "-c"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre) -i --szprof -F"
+name = "lux-report (Lustre) -i --szprof -F"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-i", "--szprof", "-F"]
-candidate = ["{rust}/lamplighter-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-i", "--szprof", "-F"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "/build/difftest-env/lustre/difftest-lustre.conf", "-i", "--szprof", "-F"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }
 
 [[case]]
-name = "lamplighter-report (Lustre): stripe table schema cases"
+name = "lux-report (Lustre): stripe table schema cases"
 reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{file}", "-i", "-s", "3", "-R"]
-candidate = ["{rust}/lamplighter-report", "-f", "{file}", "-i", "-s", "3", "-R"]
-argv0 = "lamplighter-report"
+candidate = ["{rust}/lux-report", "-f", "{file}", "-i", "-s", "3", "-R"]
+argv0 = "lux-report"
 stderr = true
 sql = true
 env = { LD_PRELOAD = "/build/difftest-c-lustre/fakelustre.so", LL_FAKE_LUSTRE = "/data:ldt", LL_FAKE_TIME = "1796000000" }

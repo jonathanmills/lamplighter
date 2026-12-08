@@ -270,9 +270,11 @@ install -m 644 scripts/lamplighter.logrotate $RPM_BUILD_ROOT/%{_sysconfdir}/logr
 
 # lamplighter-compat: Robinhood's command names as links
 ln -s lamplighter $RPM_BUILD_ROOT/%{_sbindir}/robinhood
-for c in report diff undelete rebind; do
+for c in diff undelete rebind; do
 	ln -s lamplighter-$c $RPM_BUILD_ROOT/%{_sbindir}/rbh-$c
 done
+# rbh-report stays in sbin, where Robinhood had it; lux-report is in bin
+ln -s ../bin/lux-report $RPM_BUILD_ROOT/%{_sbindir}/rbh-report
 for c in find du; do
 	ln -s lux-$c $RPM_BUILD_ROOT/%{_bindir}/rbh-$c
 done
@@ -356,6 +358,7 @@ rm -rf $RPM_BUILD_ROOT
 %endif
 
 %{_sbindir}/lamplighter
+# lamplighter-report: lux-report's name until 1.3.0, a link to it
 %{_sbindir}/lamplighter-report
 %{_sbindir}/lamplighter-diff
 %{_sbindir}/lamplighter-undelete
@@ -363,6 +366,7 @@ rm -rf $RPM_BUILD_ROOT
 %{_sbindir}/lamplighter-cksum.sh
 %{_bindir}/lux-du
 %{_bindir}/lux-find
+%{_bindir}/lux-report
 
 %if %{with shook}
 %exclude %{_libdir}/lamplighter/librbh_mod_shook*.so*

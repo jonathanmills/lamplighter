@@ -27,20 +27,20 @@ gen() {
 }
 
 gen lamplighter 8 "policy engine and statistics tool for large file systems" \
-    "lamplighter-report(8), lamplighter-diff(8), lux-find(1), lux-du(1)" \
+    "lux-report(1), lamplighter-diff(8), lux-find(1), lux-du(1)" \
     -I dir -I mdt_idx -I attrset -I ost_index -I cfg_file -I output_file -I logfile -I loglevel \
     -I pidfile -I user_name -I grp_name -I filepath -I policy1 -I policy2 -I args -I pct -I tgt -I size -I nbr
-gen lamplighter-report 8 "querying command for the Lamplighter policy engine" \
+gen lux-report 1 "querying command for the Lamplighter policy engine" \
     "lamplighter(8), lamplighter-diff(8), lux-find(1), lux-du(1)" \
     -I path -I id -I username -I groupname -I ost_index -I ost_set -I class_expr -I cnt -I range \
     -I cfg_file -I loglevel -I status_name -I status_value
 gen lamplighter-diff 8 "list differences between the Lamplighter database and the filesystem" \
-    "lamplighter(8), lamplighter-report(8), lux-find(1), lux-du(1)" \
+    "lamplighter(8), lux-report(1), lux-find(1), lux-du(1)" \
     -I loglevel -I configfile -I fs -I db
 gen lux-find 1 "find clone that queries the Lamplighter database" \
-    "lamplighter(8), lamplighter-report(8), lux-du(1), lamplighter-diff(8)" \
+    "lamplighter(8), lux-report(1), lux-du(1), lamplighter-diff(8)" \
     -I user -I group -I type -I filename -I size_crit -I time_crit -I minute_crit -I second_crit \
     -I status -I ost_index -I log_level -I config_file
 gen lux-du 1 "du clone that queries the Lamplighter database" \
-    "lamplighter(8), lamplighter-report(8), lux-find(1), lamplighter-diff(8)" \
+    "lamplighter(8), lux-report(1), lux-find(1), lamplighter-diff(8)" \
     -I user -I group -I type -I status -I log_level -I config_file

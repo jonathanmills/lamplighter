@@ -937,7 +937,7 @@ function ImpactPanel({ impact, doc, mayEdit, noun, ptypeScope = null }: { impact
               <p className="muted pe-small">Not evaluated by the sample: {sample.unevaluated.filter((u) => u !== ptypeScope).join(", ")}.</p>}
             {err && <p className="error-line pe-small">{err}</p>}
           </div>)}
-        <p className="muted pe-small">Estimates. The engine's own count (<code>lamplighter-report --status-info</code>, or a log-only run) is the reference.</p>
+        <p className="muted pe-small">Estimates. The engine's own count (<code>lux-report --status-info</code>, or a log-only run) is the reference.</p>
       </div>
     </section>
   );

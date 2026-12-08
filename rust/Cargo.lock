@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lamplighter-report"
+name = "lux-report"
 version = "1.2.0"
 dependencies = [
  "lamplighter-common",
