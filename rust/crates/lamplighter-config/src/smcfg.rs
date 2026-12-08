@@ -53,14 +53,16 @@ fn optional_block<'a>(cfg: &'a Config, name: &[u8]) -> Result<Option<&'a crate::
 
 const MODEGUARD_BLOCK: &[u8] = b"modeguard_config";
 
-/// parse_param_octal: the value is stored even when it is invalid.
+/// parse_param_octal: the value, stored only when it is valid; an invalid
+/// one leaves the default, as the "not set" message says. (C stored the
+/// digits read before the error: "77x" set the mask to 077. Fixed.)
 fn parse_octal(log: &LogState, s: &[u8], name: &str, out: &mut u32) -> bool {
     let (v, errno, end) = crate::cvt::strtol(s, 8);
-    *out = v as u32;
     if end == 0 || end != s.len() || errno == libc::ERANGE {
         logs::display(log, LVL_MAJOR, "modeguard_config", format!("Error: invalid value for '{name}'").as_bytes());
         return false;
     }
+    *out = v as u32;
     true
 }
 

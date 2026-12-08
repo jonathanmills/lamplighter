@@ -118,9 +118,10 @@ def deep(rng: random.Random) -> bytes:
 LOG_PREFIX = re.compile(rb"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] ", re.M)
 
 
-def run(cmd: list[str]) -> tuple[int, bytes, bytes]:
+def run(cmd: list[str], env: dict | None = None) -> tuple[int, bytes, bytes]:
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=20)
+        p = subprocess.run(cmd, capture_output=True, timeout=20,
+                           env={**os.environ, **env} if env else None)
         return p.returncode, p.stdout, LOG_PREFIX.sub(b"<log> ", p.stderr)
     except subprocess.TimeoutExpired:
         return -999, b"TIMEOUT", b""
@@ -134,6 +135,54 @@ def known_divergence(c: tuple[int, bytes, bytes], r: tuple[int, bytes, bytes]) -
     return c[0] == 0 and r[0] == 1 and any(m in r[2] for m in msgs) and not any(m in c[2] for m in msgs)
 
 
+# the end of the file, in a syntax error: one line earlier without the
+# final newline the comment fix is tested with
+EOF_LINE = re.compile(rb"(unexpected \$end[^\n]*? at '' line )(\d+)")
+
+
+def fixed_divergence(data: bytes, path: str, cmd: list[str], c, r) -> str | None:
+    """A difference that is a C bug the Rust code fixes (doc/RUST-PLAN.md,
+    "C bugs fixed in the Rust code"), shown by an input on which C is
+    right, or by that fix's exact outcome. The name of the fix, or None."""
+    rest = cmd[:-1]
+    # a comment on a last line without a newline: C is right once the
+    # newline is there
+    if not data.endswith(b"\n"):
+        Path(path).write_bytes(data + b"\n")
+        try:
+            fixed = run([*rest, path])
+            fixed = (fixed[0], EOF_LINE.sub(lambda m: m.group(1) + str(int(m.group(2)) - 1).encode(), fixed[1]),
+                     fixed[2])
+            if fixed == r:
+                return "comment at the end of the file"
+        finally:
+            Path(path).write_bytes(data)
+    # a value longer than 1023 bytes, which C cut: Rust with C's cut of the
+    # parsed values (LL_CUT_VALUES, test drivers only) is C
+    if run([CAND[0], *rest[1:], path], {"LL_CUT_VALUES": "1023"}) == c:
+        return "values longer than 1023 bytes"
+    if c[0] == 0 and r[0] == 1 and b"' refers to itself" in r[1]:
+        return "fileclass naming itself"
+    if c[0] == 1 and b"Could not load status manager" in c[1] and b"Could not load status manager" not in r[1]:
+        return "second status manager without attributes"
+    if r[0] == 1 and b"is already a target of policy rule" in r[1] \
+            and b"is already a target of policy rule" not in c[1]:
+        return "duplicate target within a rule"
+    if c[0] == r[0] == 0 and b"invalid value for '" in c[2]:
+        cl = [x for x in c[1].split(b"\n") if not x.startswith(b"smicfg")]
+        rl = [x for x in r[1].split(b"\n") if not x.startswith(b"smicfg")]
+        if cl == rl and c[2] == r[2]:
+            return "invalid modeguard mask"
+    if re.search(rb"[A-Za-z0-9_.-]{128,}", data) and (
+            b"Duplicate fileclass declaration" in r[1] or b"unknown fileclass" in c[1]
+            or b"is undefined" in c[1] or b"already used by another rule" in r[1]):
+        return "names longer than 127 bytes"
+    return None
+
+
+CAND: list[str] = []
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cdump", required=True)
@@ -145,11 +194,13 @@ def main() -> int:
     ap.add_argument("--max-failures", type=int, default=10)
     ap.add_argument("corpus", nargs="+")
     a = ap.parse_args()
+    CAND[:] = [a.rdump]
     files = sorted({f for pat in a.corpus for f in glob.glob(pat, recursive=True) if os.path.isfile(f)})
     corpus = [Path(f).read_bytes() for f in files]
     rng = random.Random(a.seed)
     failures = 0
     known = 0
+    fixed: dict[str, int] = {}
     outcomes = {"ok": 0, "error": 0, "other": 0}
     others: dict = {}
     # mutants live next to the corpus' include files, so relative %include
@@ -166,7 +217,10 @@ def main() -> int:
             if kind == "other":
                 others.setdefault((c[0], c[2][:60]), 0)
                 others[(c[0], c[2][:60])] += 1
-            if c != r and known_divergence(c, r):
+            fix = fixed_divergence(data, path, [a.cdump, *pre, path], c, r) if c != r else None
+            if fix:
+                fixed[fix] = fixed.get(fix, 0) + 1
+            elif c != r and known_divergence(c, r):
                 known += 1
             elif c != r:
                 failures += 1
@@ -180,6 +234,8 @@ def main() -> int:
                     break
     print(f"fuzz: {a.iterations if failures < a.max_failures else i + 1} mutants, {failures} different "
           f"(C outcomes: {outcomes['ok']} parsed, {outcomes['error']} errors, {outcomes['other']} other)")
+    for fix, n in sorted(fixed.items()):
+        print(f"      C bug fixed: {fix} x{n}")
     if known:
         print(f"      known divergence x{known}: unknown user or group with uid_gid_as_numbers (doc/RUST-PLAN.md)")
     for (rc, err), n in sorted(others.items(), key=lambda kv: -kv[1]):

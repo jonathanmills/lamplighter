@@ -184,8 +184,22 @@ def main() -> int:
             if a.only and a.only not in name:
                 continue
             total += 1
-            ref, cand = expand(case["reference"], file), expand(case["candidate"], file)
-            ref += expand(case.get("args", []), file)
+            rfile = file
+            # a C bug the Rust code fixes, shown by an input on which C is
+            # right: the reference reads a copy of the file with these bytes
+            # appended (fix_input = { "name.conf" = "\n" }: a comment on a
+            # last line without a newline), in a directory of the same name
+            fix_in = case.get("fix_input", {}).get(Path(file).name) if file else None
+            if fix_in is not None:
+                if not case.get("fixed"):
+                    raise SystemExit(f"{name}: `fix_input` needs `fixed` (the C bug it corrects)")
+                import os
+                copy = "/tmp/difftest-fix-input" + os.path.abspath(file)
+                os.makedirs(os.path.dirname(copy), exist_ok=True)
+                Path(copy).write_bytes(Path(file).read_bytes() + fix_in.encode())
+                rfile = copy
+            ref, cand = expand(case["reference"], rfile), expand(case["candidate"], file)
+            ref += expand(case.get("args", []), rfile)
             cand += expand(case.get("args", []), file)
             env = {k: v.format(**subst, logs="{logs}", lconf="{lconf}", file=file or "")
                    for k, v in case.get("env", {}).items()}
@@ -198,7 +212,7 @@ def main() -> int:
                     d = prepare_logs(side, a.conf, case.get("replace", []))
                     fill = lambda x: x.replace("{logs}", d).replace("{lconf}", d + "/difftest.conf")
                     return [fill(x) for x in cmd], {k: fill(v) for k, v in env.items()}, d
-                rcmd, renv, rdir = side_cmd(expand_keep(case["reference"], file) + expand_keep(case.get("args", []), file), "ref")
+                rcmd, renv, rdir = side_cmd(expand_keep(case["reference"], rfile) + expand_keep(case.get("args", []), rfile), "ref")
                 r = run(rcmd, libs(rcmd), renv, sql, argv0)
                 rlogs = read_logfiles(rdir, logfiles)
                 ccmd, cenv, cdir = side_cmd(expand_keep(case["candidate"], file) + expand_keep(case.get("args", []), file), "cand")
@@ -207,6 +221,14 @@ def main() -> int:
             else:
                 r, c = run(ref, libs(ref), env, sql, argv0), run(cand, libs(cand), env, sql, argv0)
                 rlogs = clogs = []
+            if rfile != file:
+                # the copy's path, where the reference names its file
+                def back(v):
+                    if isinstance(v, (bytes, str)):
+                        a, b = (rfile, file) if isinstance(v, str) else (rfile.encode(), file.encode())
+                        return v.replace(a, b)
+                    return v
+                r = tuple(back(v) for v in r)
             sort, with_err = case.get("sort", False), case.get("stderr", False)
             parts = [("exit code", [str(r[0])], [str(c[0])]),
                      ("stdout", normalize(r[1], sort), normalize(c[1], sort))]

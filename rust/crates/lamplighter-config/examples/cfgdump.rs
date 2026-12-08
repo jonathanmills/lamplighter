@@ -23,13 +23,22 @@ fn esc(s: &[u8]) -> Vec<u8> {
     out
 }
 
+fn cut_from_env() -> Option<usize> {
+    std::env::var("LL_CUT_VALUES").ok().and_then(|v| v.parse().ok())
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() != 2 {
         eprintln!("usage: cfgdump FILE");
         std::process::exit(2);
     }
-    let parsed = lamplighter_config::parse_file(args[1].as_bytes());
+    let mut parsed = lamplighter_config::parse_file(args[1].as_bytes());
+    // LL_CUT_VALUES=1023: values cut as C's parser cut them (the fuzzer's
+    // check of the values C cut, doc/RUST-PLAN.md)
+    if let (Ok(items), Some(max)) = (&mut parsed.result, cut_from_env()) {
+        lamplighter_config::tree::cut_values(items, max);
+    }
     let mut err = std::io::stderr();
     for w in &parsed.warnings {
         let _ = err.write_all(w);

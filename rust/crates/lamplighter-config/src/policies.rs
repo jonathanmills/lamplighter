@@ -494,6 +494,16 @@ const FILESET_BLOCK: &[u8] = b"FileClass";
 const FILESETS_SECTION: &[u8] = b"Filesets";
 const FILESET_ID_LEN: usize = 128;
 const RULE_ID_LEN: usize = 128;
+
+/// A stored fileclass or rule name (cut to 127 bytes, as C stores it) and
+/// a name from the configuration: the same if equal once cut, ignoring
+/// case. (C compared the stored name with the whole one: two names longer
+/// than 127 bytes that differ only after that were not seen as
+/// duplicates, and such a fileclass could not be referred to by its
+/// name. Fixed.)
+fn same_name(stored: &[u8], name: &[u8]) -> bool {
+    eq_nocase(stored, &crate::lexer::strncpy(name, FILESET_ID_LEN))
+}
 const CHK_TAG: &str = "PolicyCheck";
 
 fn ends_nocase(s: &[u8], suffix: &[u8]) -> bool {
@@ -554,7 +564,7 @@ fn read_fileclass_block(blk: &Item, pols: &mut Policies, reg: &Registry, env: &E
         return Err(CfgError::inval(cat!(b"Fileclass name expected for block FileClass, line ", line_of(blk),
             b". e.g. FileClass myclass { ...")));
     }
-    if pols.filesets.iter().any(|f| eq_nocase(&f.id, name)) {
+    if pols.filesets.iter().any(|f| same_name(&f.id, name)) {
         return Err(CfgError::inval(cat!(b"Duplicate fileclass declaration: '", name, b"', line ", line_of(blk), b".")));
     }
     let mut cur = Fileset {
@@ -581,12 +591,18 @@ fn read_fileclass_block(blk: &Item, pols: &mut Policies, reg: &Registry, env: &E
                             boolexpr::get_bool_expr(&ctx, sub, b"definition")?
                         }
                         Some(Kind::Set) => {
-                            // every slot allocated so far, the current one included
-                            // (still empty: a constant false, no attributes)
+                            // the fileclasses defined before this one. (C also
+                            // found this one, still empty: a class naming
+                            // itself was accepted and matched nothing. Fixed:
+                            // an error.)
                             let (done, me) = (&pols.filesets, &cur);
-                            let lookup = |n: &[u8]| -> Option<(Node, AttrMask)> {
-                                done.iter().chain(std::iter::once(me)).find(|f| eq_nocase(&f.id, n))
+                            let lookup = |n: &[u8]| -> Result<(Node, AttrMask), CfgError> {
+                                if same_name(&me.id, n) {
+                                    return Err(CfgError::inval(cat!(b"FileClass '", n, b"' refers to itself")));
+                                }
+                                done.iter().find(|f| same_name(&f.id, n))
                                     .map(|f| (f.definition.clone(), f.attr_mask))
+                                    .ok_or_else(|| CfgError::new(ENOENT, cat!(b"FileClass '", n, b"' is undefined")))
                             };
                             boolexpr::get_set_expr(sub, b"definition", &lookup)?
                         }
@@ -695,7 +711,7 @@ fn parse_rule_block(item: &Item, block_name: &[u8], policy: &PolicyDescr, filese
                     reg: &mut Registry, env: &Env) -> Result<Rule, CfgError> {
     let log = env.log;
     let rule_name = crate::lexer::cstr(access::block_id(item).unwrap_or(b""));
-    if policy.rules.iter().any(|r| eq_nocase(rule_name, &r.id)) {
+    if policy.rules.iter().any(|r| same_name(&r.id, rule_name)) {
         return Err(CfgError::inval(cat!(b"Rule name '", rule_name, b"' (line ", line_of(item),
             b") is already used by another rule in the policy.")));
     }
@@ -750,14 +766,19 @@ fn parse_rule_block(item: &Item, block_name: &[u8], policy: &PolicyDescr, filese
                 return Err(CfgError::inval(cat!(b"Unexpected arguments for ", vname, b" parameter, line ",
                     line_of(sub), b".")));
             }
-            let Some(fs) = filesets.iter().position(|f| eq_nocase(&f.id, value)) else {
+            let Some(fs) = filesets.iter().position(|f| same_name(&f.id, value)) else {
                 return Err(CfgError::inval(cat!(b"Policy rule references unknown fileclass '", value, b"', line ",
                     line_of(sub), b".")));
             };
             filesets[fs].used_in_policy = true;
-            if let Some(r) = policy.rules.iter().find(|r| r.targets.contains(&fs)) {
+            // a target of another rule, or of this one already (C checked
+            // the other rules only: a class named twice in one rule was
+            // accepted. Fixed.)
+            let owner = policy.rules.iter().find(|r| r.targets.contains(&fs)).map(|r| &r.id)
+                .or_else(|| rule.targets.contains(&fs).then_some(&rule.id));
+            if let Some(id) = owner {
                 return Err(CfgError::inval(cat!(b"Fileclass '", value, b"' is already a target of policy rule '",
-                    r.id, b"'")));
+                    id, b"'")));
             }
             if policy.ignore_list.contains(&fs) {
                 return Err(CfgError::inval(cat!(b"Fileclass '", value,
@@ -861,7 +882,7 @@ fn read_policy(cfg: &Config, pols: &mut Policies, index: usize, reg: &mut Regist
                 return Err(CfgError::inval(cat!(b"Unexpected arguments for ", vname, b" parameter, line ",
                     line_of(item), b".")));
             }
-            let Some(fs) = filesets.iter().position(|f| eq_nocase(&f.id, value)) else {
+            let Some(fs) = filesets.iter().position(|f| same_name(&f.id, value)) else {
                 return Err(CfgError::inval(cat!(b"Policy definition references unknown fileclass '", value, b"', line ",
                     line_of(item), b".")));
             };

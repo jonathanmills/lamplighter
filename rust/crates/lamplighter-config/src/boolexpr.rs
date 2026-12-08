@@ -597,16 +597,17 @@ pub fn get_bool_expr(ctx: &Ctx, block: &Item, block_name: &[u8]) -> Result<(Node
 
 /// build_set_expr: `lookup` gives a fileclass's definition and mask
 /// (C searches every fileclass slot allocated so far, case-insensitively).
-fn build_set(e: &tree::SetExpr, mask: &mut AttrMask, lookup: &dyn Fn(&[u8]) -> Option<(Node, AttrMask)>)
-    -> Result<Node, CfgError> {
+/// A fileclass's definition and attributes, by name, or why it cannot be
+/// used (undefined, or the class being defined)
+pub type SetLookup<'a> = &'a dyn Fn(&[u8]) -> Result<(Node, AttrMask), CfgError>;
+
+fn build_set(e: &tree::SetExpr, mask: &mut AttrMask, lookup: SetLookup) -> Result<Node, CfgError> {
     Ok(match e {
-        tree::SetExpr::Singleton(name) => match lookup(name) {
-            Some((n, m)) => {
-                *mask = mask.or(&m);
-                n
-            }
-            None => return Err(CfgError::new(ENOENT, cat!(b"FileClass '", name, b"' is undefined"))),
-        },
+        tree::SetExpr::Singleton(name) => {
+            let (n, m) = lookup(name)?;
+            *mask = mask.or(&m);
+            n
+        }
         tree::SetExpr::Not(a) => Node::Unary(BoolOp::Not, Box::new(build_set(a, mask, lookup)?)),
         tree::SetExpr::Union(a, b) => {
             let a = build_set(a, mask, lookup)?;
@@ -620,8 +621,7 @@ fn build_set(e: &tree::SetExpr, mask: &mut AttrMask, lookup: &dyn Fn(&[u8]) -> O
 }
 
 /// GetSetExpr: a union/intersection/negation of fileclasses.
-pub fn get_set_expr(block: &Item, block_name: &[u8], lookup: &dyn Fn(&[u8]) -> Option<(Node, AttrMask)>)
-    -> Result<(Node, AttrMask), CfgError> {
+pub fn get_set_expr(block: &Item, block_name: &[u8], lookup: SetLookup) -> Result<(Node, AttrMask), CfgError> {
     if access::kind(block) != Kind::Block {
         return Err(CfgError::inval(cat!(b"'", block_name, b"' is expected to be a block")));
     }

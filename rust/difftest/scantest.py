@@ -43,6 +43,10 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     queries = ["SELECT fileclass, COUNT(*) FROM ENTRIES GROUP BY fileclass"]
                            # optional, on the real clock: queries whose
                            # results are compared (timestamps vary there)
+    fix_replace = [["old", "new"]]
+                           # with `fixed`: edits of the reference's
+                           # configuration only, giving C an input on which
+                           # it is right (the correct result)
     fixed = "..."          # a C bug the Rust code fixes (doc/RUST-PLAN.md):
     expect = { rc = 0, log = ["..."], queries = ["..."] }
                            # then the candidate's parts named here (rc,
@@ -376,10 +380,18 @@ def main() -> int:
             for side in DBS:
                 shutil.rmtree(logs_dir(side), ignore_errors=True)
                 logs_dir(side).mkdir(parents=True)
-            confs = {side: conf_for(side, tree, case.get("replace", [])) for side in DBS}
+            # a C bug the Rust code fixes, shown by a configuration on which C
+            # is right: `fix_replace` edits the reference's only
+            if case.get("fix_replace") and not case.get("fixed"):
+                raise SystemExit(f"{case['name']}: `fix_replace` needs `fixed` (the C bug it corrects)")
+
+            def edits(side):
+                return case.get("replace", []) + (case.get("fix_replace", []) if side == "ref" else [])
+
+            confs = {side: conf_for(side, tree, edits(side)) for side in DBS}
             for side in DBS:
                 fresh_db(a.ref, side, confs[side])
-            gated = {side: conf_for(side, tree, case.get("replace", []), gate=True) for side in DBS}
+            gated = {side: conf_for(side, tree, edits(side), gate=True) for side in DBS}
             for k, step in enumerate(case["step"]):
                 total += 1
                 name = f"{case['name']} [step {k + 1}]"
@@ -426,7 +438,7 @@ def main() -> int:
                 # a C bug the Rust code fixes (`fixed`): the parts `expect`
                 # names are compared with the correct result instead of C's
                 expect, fix_ref = step.get("expect", {}), step.get("fix_ref", {})
-                if (expect or fix_ref) and not step.get("fixed"):
+                if (expect or fix_ref) and not (step.get("fixed") or case.get("fixed")):
                     raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
                 names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles",
                          "stdout": "stdout", "variables": "vars"}
@@ -439,9 +451,14 @@ def main() -> int:
                     if key in fix_ref:
                         out = []
                         for line in x:
+                            orig = line
                             for pat, repl in fix_ref[key]:
                                 line = re.sub(pat, repl, line)
-                            out.append(line)
+                            # (a substitution may add lines: "\n" splits
+                            # them; a line it empties is dropped)
+                            if line == "" and orig != "":
+                                continue
+                            out.extend(line.split("\n"))
                         # the reference's parts are sorted (but the log files'
                         # sections, which keep their headers in place)
                         return out if key == "logfiles" else sorted(out)

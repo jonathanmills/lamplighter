@@ -347,10 +347,15 @@ That matters, because the C parser has behaviour a rewrite would miss:
   `a and b or c` means `a and (b or c)`.
 - **The scanner is case-insensitive** (`flex -i`): `NOT` and `%INCLUDE`
   are keywords too.
-- **A comment on the last line of a file without a final newline is a
-  syntax error.**
-- **`$VAR/x` stays literal**, while `$VAR` alone is expanded.
-- **Values are cut at 1023 bytes and at NUL bytes.**
+- **`$VAR/x` stays literal**, while `$VAR` alone is expanded. Kept as
+  compatibility: a command such as `"echo $HOME/x"` may mean the shell's
+  variable, and expanding it at load time would change what existing
+  configurations do.
+- **Values stop at a NUL byte.**
+
+Two C behaviours were bugs, fixed since (2026-12-08, "C bugs fixed in the
+Rust code"): a comment on the last line of a file without a final newline
+was a syntax error, and values were cut at 1023 bytes.
 
 The design:
 - **The scanner** emulates flex's rule selection: longest match, ties to
@@ -380,21 +385,8 @@ by the Rust tools.
 
 ## Stage 2a: C behaviour kept on purpose
 
-Behaviour that looks wrong but is defined, so the Rust code keeps it:
-- **A fileclass that names itself** (`FileClass a { definition { a } }`)
-  is accepted and matches nothing: C copies its own still-empty definition
-  (a constant false).
-- **`modeguard_config` masks**: an invalid octal value (`set_mask = "77x"`)
-  is reported, but the digits read before the error are kept (077).
-- **Within one rule**, a fileclass can be named twice as a target; only
-  other rules are checked.
-- **Two status managers without attributes** (two `basic` or `modeguard`
-  policies, with no instance holding attributes before them): the second
-  one fails with `Could not load status manager '...'`. C grows its
-  attribute array with `realloc(ptr, 0)`, which glibc defines as freeing
-  it and returning NULL. Found by the fuzzer.
-- **Names longer than 127 bytes** (fileclasses, rules) are cut to 127 for
-  storage but compared in full, so such duplicates are not detected.
+None left: the five entries this section had were bugs, fixed since
+(2026-12-08, "C bugs fixed in the Rust code").
 
 ## Stage 2b: C behaviour kept on purpose
 
@@ -406,9 +398,10 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **The report-only schema checks change nothing.** ListMgr_Init in
   report-only mode only warns about what `lamplighter --alter-db` would
   change; the Rust list manager has no code that alters the schema.
-- **An `ENUM` column's values are not compared.** The C type check
-  truncates both types to `enu` (`drop_parenthesis_for` skips 3
-  characters for any pattern), so a status column with other values passes.
+- **An `ENUM` column's values are not compared.** Not a bug: the type
+  check strips the parenthesized part of `INT(...)` and `ENUM(...)` on
+  purpose. Its offset of 3 is right for `INT(` only, so both ENUM types
+  become `enu` instead of `ENUM`: the same answer.
 - **Lustre builds** also check the `STRIPE_INFO` and `STRIPE_ITEMS` tables
   (stage 3L).
 
@@ -543,6 +536,28 @@ of 2026-12-07); each has a case that checks the correct result.
 - **A variable was limited to 511 bytes when stored, 1023 when read** (a
   1024-byte buffer), so a filesystem path longer than 511 bytes could not
   be recorded; `VARS.value` is `TEXT`: up to 65,535 bytes.
+- **A comment on the last line of a file without a final newline was a
+  syntax error** (flex's `#.*$` needs the newline); it runs to the end of
+  the file. The cases run C on a copy of the file with the newline added
+  (`fix_input`), and so does the fuzzer.
+- **Configuration values were cut at 1023 bytes, silently** (1024-byte
+  buffers in the scanner and the parser, and for `$VAR` values); they keep
+  their length. The fuzzer checks that Rust on the input with those values
+  cut is C.
+- **A fileclass that names itself** (`FileClass a { definition { a } }`)
+  was accepted and matched nothing (C copied its own still-empty
+  definition); it is an error, "FileClass 'a' refers to itself".
+- **An invalid `modeguard_config` mask** (`set_mask = "77x"`) was
+  reported, then the digits read before the error applied (077); the
+  default stays, as C's "not set" message says.
+- **A fileclass named twice as a target of one rule** was accepted (only
+  the other rules were checked); it is an error, as for two rules.
+- **A second status manager without attributes** (two `basic` policies,
+  say) could not be loaded: C grew its attribute array with
+  `realloc(ptr, 0)`, which frees it and returns NULL. Found by the fuzzer.
+- **Fileclass and rule names longer than 127 bytes** were stored cut to
+  127 but compared in full: duplicates went undetected, and such a class
+  could not be named as a target. Names compare as stored.
 - **`--class-info` and `--project-info` ignored `-F`** (C passed no
   options to that report). They take it now; it changes no output, since
   these groupings never read the accounting table.

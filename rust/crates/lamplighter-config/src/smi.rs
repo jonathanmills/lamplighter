@@ -430,12 +430,11 @@ impl Registry {
             logs::display(log, LVL_CRIT, "smi_create", b"Too many policy-specific attributes: max 64 supported");
             return None;
         }
-        // C grows its attribute array with realloc(ptr, total * size): when
-        // the total is still 0 after the first instance, glibc frees the
-        // array and returns NULL, and the instance cannot be created
-        if count > 0 && self.attrs.len() + sm.info.len() == 0 {
-            return None;
-        }
+        // (C grew its attribute array with realloc(ptr, total * size): with
+        // a total still 0 after the first instance, glibc freed the array
+        // and returned NULL, so a second status manager without attributes,
+        // such as a second `basic` policy, could not be created: "Could not
+        // load status manager". Fixed.)
         let offset = if count == 0 { 0 } else { self.attrs.len() as u32 };
         for def in sm.info {
             self.attrs.push(SmAttrInfo {

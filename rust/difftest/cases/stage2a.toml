@@ -28,6 +28,8 @@ files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{src}/w
 
 # Stage 2a.3: the policy definitions (define_policy blocks), with the
 # status managers they load and their scopes' boolean expressions.
+fixed = "C makes a comment on a last line without a newline a syntax error (flex's `$` needs the newline)"
+fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }
 
 [[case]]
 name = "defs: edge cases"
@@ -47,6 +49,8 @@ files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{here}/
 # Stage 2a.4: the whole policies module (fileclasses, rules, ignore
 # conditions, action parameters) and the status managers' own
 # configuration blocks, with the masks set_policies() translates.
+fixed = "C makes a comment on a last line without a newline a syntax error (flex's `$` needs the newline)"
+fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }
 
 [[case]]
 name = "policies: edge cases"
@@ -54,6 +58,138 @@ reference = ["{cload}", "global,log,updt,lmgr,policies,smi", "{file}"]
 candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{file}"]
 stderr = true
 files = ["{here}/config-cases/policies/*.conf", "{here}/config-cases/defs/*.conf"]
+fixed = "C accepts a fileclass naming itself (matching nothing), keeps the digits of an invalid modeguard mask, cannot load a second status manager without attributes, accepts a duplicate target in one rule, and compares names longer than 127 bytes in full with stored ones cut to 127"
+[case.expect."p_fc_long_dup.conf"]
+exit = [
+    "1",
+]
+stdout = [
+    "ERROR \"Error 22 reading policies configuration:\\x0aDuplicate fileclass declaration: 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnb', line 7.\"",
+]
+[case.expect."p_fc_long_ref.conf"]
+exit = [
+    "0",
+]
+stdout = [
+    "OK",
+    "global fs_path=\"/fs\" fs_type=\"ext4\" fs_key=1 stay_in_fs=1 check_mounted=1 last_access_only_atime=0 uid_gid_as_numbers=0",
+    "log debug_level=5 log_file=\"/var/log/lamplighter.log\" report_file=\"/var/log/lamplighter_actions.log\" alert_mail=\"\" alert_file=\"/var/log/lamplighter_alerts.log\" syslog_facility=136 syslog_priority=6 batch_alert_max=1 stats_interval=900 alert_show_attrs=0 log_process=0 log_host=0",
+    "updt md=1,0,0 fileclass=1,0,0",
+    "lmgr server=\"h\" db=\"d\" user=\"robinhood\" password=\"p\" port=0 socket=\"\" engine=\"InnoDB\" tokudb_compression=\"tokudb_uncompressed\" commit_behavior=1 connect_retry_min=1 connect_retry_max=30 acct=1",
+    "policies",
+    "defs count=1 manage_deleted=0",
+    "policy \"purge\" action=2:\"common.unlink\" run_mask=400/0/0 smi=- implements=- manage_deleted=0 lru_attr=d lru_order=1 scope_mask=10000/0/0 status_current=-",
+    "  scope COND{crit=4 op=5 flags=0 type=3}",
+    "  scope_str \"type == \\x22file\\x22\"",
+    "  rule \"a\" targets=0 action=0 mask=400/0/0 params={}",
+    "    condition COND{crit=7 op=1 flags=0 size=1}",
+    "    condition_str \"size > 1\"",
+    "filesets count=1 mask=400/0/0",
+    "fileclass 0 \"ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\" matchable=1 used_in_policy=1 mask=400/0/0",
+    "  definition COND{crit=7 op=1 flags=0 size=1}",
+    "  definition_str \"size > 1\"",
+    "smi count=0",
+]
+[case.expect."p_filesets_self.conf"]
+exit = [
+    "1",
+]
+stdout = [
+    "ERROR \"Error 22 reading policies configuration:\\x0aFileClass 'a' refers to itself, line 5\"",
+]
+[case.expect."p_filesets_self2.conf"]
+exit = [
+    "1",
+]
+stdout = [
+    "ERROR \"Error 22 reading policies configuration:\\x0aFileClass 'a' refers to itself, line 5\"",
+]
+[case.expect."p_modeguard_bad.conf"]
+stdout = [
+    "OK",
+    "global fs_path=\"/fs\" fs_type=\"ext4\" fs_key=1 stay_in_fs=1 check_mounted=1 last_access_only_atime=0 uid_gid_as_numbers=0",
+    "log debug_level=5 log_file=\"/var/log/lamplighter.log\" report_file=\"/var/log/lamplighter_actions.log\" alert_mail=\"\" alert_file=\"/var/log/lamplighter_alerts.log\" syslog_facility=136 syslog_priority=6 batch_alert_max=1 stats_interval=900 alert_show_attrs=0 log_process=0 log_host=0",
+    "updt md=1,0,0 fileclass=1,0,0",
+    "lmgr server=\"h\" db=\"d\" user=\"robinhood\" password=\"p\" port=0 socket=\"\" engine=\"InnoDB\" tokudb_compression=\"tokudb_uncompressed\" commit_behavior=1 connect_retry_min=1 connect_retry_max=30 acct=1",
+    "policies",
+    "defs count=3 manage_deleted=0",
+    "smi 0 name=\"chk\" db_field=\"chk_status\" user_name=\"chk.status\" sm=\"checker\" info_offset=0 fresh=0/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "smi 1 name=\"mg\" db_field=\"mg_status\" user_name=\"mg.status\" sm=\"modeguard\" info_offset=3 fresh=20000/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "sm_attr 0 db=\"chk_lstchk\" user=\"chk.last_check\" smi=0",
+    "sm_attr 1 db=\"chk_lstsuc\" user=\"chk.last_success\" smi=0",
+    "sm_attr 2 db=\"chk_out\" user=\"chk.output\" smi=0",
+    "policy \"purge\" action=2:\"common.unlink\" run_mask=0/0/0 smi=- implements=- manage_deleted=0 lru_attr=d lru_order=1 scope_mask=10000/0/0 status_current=-",
+    "  scope COND{crit=4 op=5 flags=0 type=3}",
+    "  scope_str \"type == \\x22file\\x22\"",
+    "policy \"chk\" action=3:\"/bin/true\",\"{path}\" run_mask=8/0/0 smi=0 implements=- manage_deleted=0 lru_attr=2000000 lru_order=1 scope_mask=0/0/0 status_current=-",
+    "  scope CONST(1)",
+    "  scope_str \"yes\"",
+    "policy \"mg\" action=1 run_mask=0/0/0 smi=1 implements=- manage_deleted=0 lru_attr=8000000 lru_order=1 scope_mask=0/0/0 status_current=-",
+    "  scope CONST(1)",
+    "  scope_str \"yes\"",
+    "filesets count=0 mask=0/0/0",
+    "smi count=2",
+    "smicfg 0 \"checker\"",
+    "smicfg 1 \"modeguard\" set_mask=2000 clear_mask=0",
+]
+[case.expect."p_rule_dup_target.conf"]
+exit = [
+    "1",
+]
+stdout = [
+    "ERROR \"Error 22 reading policies configuration:\\x0aFileclass 'f' is already a target of policy rule 'a'\"",
+]
+[case.expect."p_two_basic.conf"]
+exit = [
+    "0",
+]
+stdout = [
+    "OK",
+    "global fs_path=\"/fs\" fs_type=\"ext4\" fs_key=1 stay_in_fs=1 check_mounted=1 last_access_only_atime=0 uid_gid_as_numbers=0",
+    "log debug_level=5 log_file=\"/var/log/lamplighter.log\" report_file=\"/var/log/lamplighter_actions.log\" alert_mail=\"\" alert_file=\"/var/log/lamplighter_alerts.log\" syslog_facility=136 syslog_priority=6 batch_alert_max=1 stats_interval=900 alert_show_attrs=0 log_process=0 log_host=0",
+    "updt md=1,0,0 fileclass=1,0,0",
+    "lmgr server=\"h\" db=\"d\" user=\"robinhood\" password=\"p\" port=0 socket=\"\" engine=\"InnoDB\" tokudb_compression=\"tokudb_uncompressed\" commit_behavior=1 connect_retry_min=1 connect_retry_max=30 acct=1",
+    "policies",
+    "defs count=2 manage_deleted=0",
+    "smi 0 name=\"a\" db_field=\"a_status\" user_name=\"a.status\" sm=\"basic\" info_offset=0 fresh=0/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "smi 1 name=\"b\" db_field=\"b_status\" user_name=\"b.status\" sm=\"basic\" info_offset=0 fresh=0/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "policy \"a\" action=1 run_mask=0/0/0 smi=0 implements=- manage_deleted=0 lru_attr=8000000 lru_order=1 scope_mask=0/0/0 status_current=-",
+    "  scope CONST(1)",
+    "  scope_str \"yes\"",
+    "policy \"b\" action=1 run_mask=0/0/0 smi=1 implements=- manage_deleted=0 lru_attr=8000000 lru_order=1 scope_mask=0/0/0 status_current=-",
+    "  scope CONST(1)",
+    "  scope_str \"yes\"",
+    "filesets count=0 mask=0/0/0",
+    "smi count=2",
+    "smicfg 0 \"basic\"",
+    "smicfg 1 \"basic\"",
+]
+[case.expect."p_two_infoless.conf"]
+exit = [
+    "0",
+]
+stdout = [
+    "OK",
+    "global fs_path=\"/fs\" fs_type=\"ext4\" fs_key=1 stay_in_fs=1 check_mounted=1 last_access_only_atime=0 uid_gid_as_numbers=0",
+    "log debug_level=5 log_file=\"/var/log/lamplighter.log\" report_file=\"/var/log/lamplighter_actions.log\" alert_mail=\"\" alert_file=\"/var/log/lamplighter_alerts.log\" syslog_facility=136 syslog_priority=6 batch_alert_max=1 stats_interval=900 alert_show_attrs=0 log_process=0 log_host=0",
+    "updt md=1,0,0 fileclass=1,0,0",
+    "lmgr server=\"h\" db=\"d\" user=\"robinhood\" password=\"p\" port=0 socket=\"\" engine=\"InnoDB\" tokudb_compression=\"tokudb_uncompressed\" commit_behavior=1 connect_retry_min=1 connect_retry_max=30 acct=1",
+    "policies",
+    "defs count=2 manage_deleted=0",
+    "smi 0 name=\"a\" db_field=\"a_status\" user_name=\"a.status\" sm=\"basic\" info_offset=0 fresh=0/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "smi 1 name=\"b\" db_field=\"b_status\" user_name=\"b.status\" sm=\"modeguard\" info_offset=0 fresh=20000/0/0 cached=0/0/0 softrm_filter=0/0/0 softrm_table=0/0/0",
+    "policy \"a\" action=1 run_mask=0/0/0 smi=0 implements=- manage_deleted=0 lru_attr=8000000 lru_order=1 scope_mask=0/0/0 status_current=-",
+    "  scope CONST(1)",
+    "  scope_str \"yes\"",
+    "policy \"b\" action=1 run_mask=0/0/0 smi=1 implements=- manage_deleted=0 lru_attr=8000000 lru_order=1 scope_mask=0/0/0 status_current=-",
+    "  scope CONST(1)",
+    "  scope_str \"yes\"",
+    "filesets count=0 mask=0/0/0",
+    "smi count=2",
+    "smicfg 0 \"basic\"",
+    "smicfg 1 \"modeguard\" set_mask=2000 clear_mask=0",
+]
+
 
 [[case]]
 name = "policies: templates, parser and module cases"
@@ -62,6 +198,8 @@ candidate = ["{rust}/examples/cfgload", "global,log,updt,lmgr,policies,smi", "{f
 stderr = true
 files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{here}/config-cases/modules/*.conf",
          "{src}/webui/devenv/engine/lamplighter.conf", "{here}/difftest.conf"]
+fixed = "C makes a comment on a last line without a newline a syntax error (flex's `$` needs the newline)"
+fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }
 
 [[case]]
 name = "policies: test suite, tmpfs policies, numeric uid/gid no"

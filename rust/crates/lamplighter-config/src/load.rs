@@ -61,6 +61,10 @@ pub struct LoadOptions {
     /// read-only tools (decided 2026-11-30, doc/RUST-PLAN.md): an unknown
     /// user or group in a condition is reported, not fatal
     pub lenient: bool,
+    /// for the side-by-side tests only: cut every parsed value to this
+    /// many bytes, as C's parser did (1023), to compare with C an input
+    /// with longer values. The tools never set it.
+    pub c_value_cut: Option<usize>,
 }
 
 /// Load the named modules, as a tool with these options does.
@@ -71,7 +75,7 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
         use std::io::Write;
         let _ = std::io::stderr().write_all(w);
     }
-    let items = match parsed.result {
+    let mut items = match parsed.result {
         Ok(items) => items,
         Err(crate::ParseError::Syntax(m)) => return Err(LoadError(m)),
         Err(crate::ParseError::Fatal(m)) => {
@@ -79,6 +83,9 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
             std::process::exit(2);
         }
     };
+    if let Some(max) = opts.c_value_cut {
+        crate::tree::cut_values(&mut items, max);
+    }
     let cfg = Config::new(items);
     let mut out = Loaded::default();
     if let Some(l) = opts.forced_level {

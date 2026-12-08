@@ -31,7 +31,13 @@ fn main() {
     let wanted: Vec<String> = args[1].to_string_lossy().split(',').map(str::to_string).collect();
     let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
     let mut out = std::io::stdout();
-    match lamplighter_config::load::load(args[2].as_bytes(), &wanted) {
+    // LL_CUT_VALUES=1023: values cut as C's parser cut them (the fuzzer's
+    // check of the values C cut, doc/RUST-PLAN.md)
+    let opts = lamplighter_config::load::LoadOptions {
+        c_value_cut: std::env::var("LL_CUT_VALUES").ok().and_then(|v| v.parse().ok()),
+        ..Default::default()
+    };
+    match lamplighter_config::load::load_with(args[2].as_bytes(), &wanted, &opts) {
         Err(e) => {
             let _ = out.write_all(b"ERROR ");
             let _ = out.write_all(&esc(&e.0));
