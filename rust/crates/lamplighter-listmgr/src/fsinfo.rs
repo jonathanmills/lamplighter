@@ -287,6 +287,67 @@ impl FsInfo {
         Ok(fs)
     }
 
+    /// ResetFS: after a change of the filesystem's device id (a remount),
+    /// check that it is the same filesystem (by its fs_key kind) and update
+    /// the mount point's name, id and device. 0, or non-zero when it changed
+    /// or cannot be checked.
+    pub fn reset(&mut self, log: &LogState, g: &GlobalConfig) -> i32 {
+        const TAG: &str = "FSInfo";
+        let changed = |what: &str, old: String, new: String| {
+            logs::display(log, LVL_CRIT, TAG, format!("{what} change detected: {old}->{new}").as_bytes());
+            logs::alert(log, b"Filesystem changed", &cat!(format!("{what} of '").as_bytes(), g.fs_path,
+                format!("' has changed !!! {old}->{new} => EXITING").as_bytes()));
+            -1
+        };
+        match g.fs_key {
+            FSKEY_FSNAME => {
+                let name = match check_mount(log, &g.fs_path, &g.fs_type, g.check_mounted) {
+                    Ok((name, _, _)) => name,
+                    Err(rc) => return rc,
+                };
+                if name != self.fsname {
+                    return changed("fsname", String::from_utf8_lossy(&self.fsname).into_owned(),
+                        String::from_utf8_lossy(&name).into_owned());
+                }
+            }
+            FSKEY_FSID => {
+                let p = cs(&g.fs_path);
+                // SAFETY: valid path and buffer.
+                let fsid = unsafe {
+                    let mut stf: libc::statfs = std::mem::zeroed();
+                    if libc::statfs(p.as_ptr(), &mut stf) != 0 {
+                        let e = errno();
+                        logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR calling statfs(", g.fs_path, b"): ",
+                            strerror(e)));
+                        return -e;
+                    }
+                    stf.f_fsid
+                };
+                if fsidto64(log, fsid) != self.fs_key {
+                    return changed("fsid", format!("{:X}", self.fs_key), format!("{:X}", fsidto64(log, fsid)));
+                }
+            }
+            FSKEY_DEVID => {
+                let dev = match check_mount(log, &g.fs_path, &g.fs_type, g.check_mounted) {
+                    Ok((_, _, dev)) => dev,
+                    Err(rc) => return rc,
+                };
+                if dev != self.dev_id {
+                    return changed("devid", self.dev_id.to_string(), dev.to_string());
+                }
+            }
+            other => {
+                logs::display(log, LVL_MAJOR, TAG, format!("Invalid fs_key type {other:#x}").as_bytes());
+                return -1;
+            }
+        }
+        // update the other ids
+        match self.check_fs_info(log, g) {
+            Ok(()) => 0,
+            Err(rc) => rc,
+        }
+    }
+
     /// check_fs_info(fs_path, fs_type, ..., check_mounted, save_fs=true)
     fn check_fs_info(&mut self, log: &LogState, g: &GlobalConfig) -> Result<(), i32> {
         const TAG: &str = "CheckFS";

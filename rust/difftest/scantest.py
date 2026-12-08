@@ -50,6 +50,9 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # with `fixed`: edits of the reference's
                            # configuration only, giving C an input on which
                            # it is right (the correct result)
+    fix_args = ["--check-thresholds", "--once"]
+                           # with `fixed`: the reference's arguments for the
+                           # step instead (an input on which C is right)
     fixed = "..."          # a C bug the Rust code fixes (doc/RUST-PLAN.md):
     expect = { rc = 0, log = ["..."], queries = ["..."] }
                            # then the candidate's parts named here (rc,
@@ -122,7 +125,9 @@ records a `changelog` action adds come while it runs).
 
 A case's `env` (a table) adds environment variables to both sides' runs
 (c/sqllog.c's LL_SLOW_DIR and LL_SLOW_SECS: a directory whose first
-reading is slow, a scan thread that hangs).
+reading is slow, a scan thread that hangs; LL_FAKE_STATFS: a filesystem's
+usage; c/fakelustre.c's LL_FAKE_OSTS and LL_FAKE_POOLS); "{logs}" in a
+value is each side's own directory.
 
 A case's `log_replace` (a list of [regex, replacement]) is applied to
 both sides' logs: for what differs between the runs without being the
@@ -391,7 +396,9 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     in a file of {logs} (or for the engine to end, or 10 seconds). `clock`
     moves this side's time() forward (c/sqllog.c reads the offset from
     $LL_TIME_OFFSET_FILE)."""
-    env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs", **CASE_ENV)
+    # (a case's `env` may name this side's {logs} directory)
+    env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs",
+               **{k: v.replace("{logs}", str(logs_dir(side))) for k, v in CASE_ENV.items()})
     if LUSTRE_ENV:
         env.update(LUSTRE_ENV[side], LD_PRELOAD=f"{SQL_SHIM} {FAKE_LUSTRE}")
     env.pop("LL_SQL_LOG", None)
@@ -581,7 +588,11 @@ def main() -> int:
                 sends += step.get("then", [])
                 sig = sends or None
                 cf = gated if any(x.get("open_db") for x in sends) else confs
-                r = run(ref_cmd, cf["ref"], step["args"], a.ref, now, "ref", sig)
+                # `fix_args`, with `fixed`: the reference's arguments, on which
+                # C is right (the correct result)
+                if step.get("fix_args") and not (step.get("fixed") or case.get("fixed")):
+                    raise SystemExit(f"{name}: `fix_args` needs `fixed` (the C bug it corrects)")
+                r = run(ref_cmd, cf["ref"], step.get("fix_args", step["args"]), a.ref, now, "ref", sig)
                 if a.lustre and any("changelog_text" in x for x in sends):
                     # (the candidate starts from the step's records alone)
                     (ENV / "changelog").write_text(base)

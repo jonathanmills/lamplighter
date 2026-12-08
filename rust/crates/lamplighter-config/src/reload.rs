@@ -66,8 +66,9 @@ pub struct Current {
     /// records show them), and the file's values as last read
     pub chglog: Option<Arc<std::sync::Mutex<ChglogConfig>>>,
     pub chglog_file: Option<ChglogConfig>,
-    /// run_cfgs: the policies' run configurations (stage 6a)
-    pub runcfg: Option<Vec<crate::runcfg::RunConfig>>,
+    /// run_cfgs: the policies' run configurations (stage 6a), shared with
+    /// the running policies (a reload updates them in place)
+    pub runcfg: Option<Vec<std::sync::Arc<std::sync::Mutex<crate::runcfg::RunConfig>>>>,
 }
 
 fn bool2str(b: bool) -> &'static str {
@@ -125,8 +126,10 @@ pub fn reload(path: &[u8], wanted: &[&str], cur: &mut Current, log: &LogState) -
             "smi" => crate::smcfg::read_all(&cfg, &mut reg, log).map(|c| smi_reload(c, cur)),
             "chglog" => crate::chglogcfg::read_chglog(&cfg, log).map(|c| chglog_reload(c, cur, log)),
             "runcfg" => crate::runcfg::read_run_configs(&cfg, &cur.policies, &mut reg, log).map(|new| {
-                if let Some(r) = cur.runcfg.as_mut() {
-                    crate::runcfg::reload(r, &new, &cur.policies, log);
+                if let Some(r) = cur.runcfg.as_ref() {
+                    let mut guards: Vec<_> = r.iter().map(|c| c.lock().unwrap_or_else(|e| e.into_inner())).collect();
+                    let mut refs: Vec<&mut crate::runcfg::RunConfig> = guards.iter_mut().map(|g| &mut **g).collect();
+                    crate::runcfg::reload(&mut refs, &new, &cur.policies, log);
                 }
             }),
             _ => unreachable!(),

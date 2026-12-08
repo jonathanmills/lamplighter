@@ -718,7 +718,7 @@ fn update_triggers(tgt: &mut [Trigger], new: &[Trigger], log: &LogState) {
 }
 
 /// polrun_reload, for each policy (policy_run_cfg_reload)
-pub fn reload(cur: &mut [RunConfig], new: &[RunConfig], pols: &Policies, log: &LogState) {
+pub fn reload(cur: &mut [&mut RunConfig], new: &[RunConfig], pols: &Policies, log: &LogState) {
     if new.len() != cur.len() {
         logs::display(log, LVL_MAJOR, TAG, format!("New policy count doesn't match previous policy count ({} vs {}): \
             skipping config update.", new.len(), cur.len()).as_bytes());

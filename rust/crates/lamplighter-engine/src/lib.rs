@@ -20,6 +20,7 @@ pub mod chglog;
 mod clpipe;
 pub mod entryproc;
 pub mod pipeline;
+pub mod policy;
 pub mod scan;
 pub mod status;
 

@@ -8,7 +8,7 @@
 //! the C code makes them: its messages routed to the tools' logs, FIDs
 //! from paths and paths from FIDs.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::sync::Mutex;
 
@@ -42,6 +42,10 @@ extern "C" {
     #[cfg(feature = "fid")]
     fn llapi_fd2fid(fd: c_int, fid: *mut EntryId) -> c_int;
     fn llapi_file_get_stripe(path: *const c_char, lum: *mut c_void) -> c_int;
+    fn llapi_obd_statfs(path: *mut c_char, typ: u32, index: u32, stat_buf: *mut c_void, uuid_buf: *mut c_void)
+        -> c_int;
+    fn llapi_get_poolmembers(poolname: *const c_char, members: *mut *mut c_char, list_size: c_int,
+                             buffer: *mut c_char, buffer_size: c_int) -> c_int;
     #[cfg(feature = "fid")]
     fn llapi_fid2path(device: *const c_char, fidstr: *const c_char, path: *mut c_char, pathlen: c_int,
                       recno: *mut i64, linkno: *mut c_int) -> c_int;
@@ -481,4 +485,108 @@ pub fn master_fid(log: &LogState, mount_point: &[u8], fid: &EntryId) -> Result<E
     }
     c.insert(*fid, master);
     Ok(master)
+}
+
+// --- OST and pool usage (the usage triggers, stage 6b) ---------------------------
+
+/// A filesystem's, an OST's or a pool's usage (the fields of struct
+/// statfs the usage triggers read)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub bsize: u64,
+    pub blocks: u64,
+    pub bfree: u64,
+    pub bavail: u64,
+    pub files: u64,
+    pub ffree: u64,
+}
+
+/// LL_STATFS_LOV
+const LL_STATFS_LOV: u32 = 2;
+
+const TAG_OSTDF: &str = "OST_df";
+const TAG_POOLDF: &str = "pool_df";
+
+/// Get_OST_usage ('ost df'): Err(ENODEV) past the last OST index
+pub fn ost_usage(log: &LogState, fs_path: &[u8], ost_index: u32) -> Result<Usage, i32> {
+    let p = CString::new(lamplighter_config::cstr(fs_path)).map_err(|_| libc::EINVAL)?;
+    // struct obd_statfs (152 bytes) and struct obd_uuid (40 bytes), with room
+    let mut st = [0u64; 32];
+    let mut uuid = [0u8; 64];
+    // SAFETY: llapi_obd_statfs does not modify the path (checked in its
+    // code); the buffers are larger than the structures.
+    let rc = unsafe {
+        llapi_obd_statfs(p.as_ptr() as *mut c_char, LL_STATFS_LOV, ost_index, st.as_mut_ptr() as *mut c_void,
+                         uuid.as_mut_ptr() as *mut c_void)
+    };
+    if rc == -libc::ENODEV {
+        // end of list
+        return Err(-rc);
+    } else if rc == -libc::EAGAIN {
+        // gap in OST indexes?
+        logs::display(log, LVL_EVENT, TAG_OSTDF, &cat!(format!("OST #{ost_index} does not exist in filesystem ")
+            .as_bytes(), fs_path));
+        return Err(-rc);
+    } else if rc != 0 {
+        logs::display(log, LVL_CRIT, TAG_OSTDF, format!("Error {} in llapi_obd_statfs(). Cannot retrieve info about \
+            OST #{ost_index}", -rc).as_bytes());
+        return Err(-rc);
+    }
+    // os_type, os_blocks, os_bfree, os_bavail, os_files, os_ffree, then
+    // os_fsid[40], then the __u32 os_bsize (at byte 88)
+    let bsize = (st[11] & 0xffff_ffff) as u32;
+    let bsize = if cfg!(target_endian = "little") { bsize } else { (st[11] >> 32) as u32 };
+    Ok(Usage { bsize: bsize as u64, blocks: st[1], bfree: st[2], bavail: st[3], files: st[4], ffree: st[5] })
+}
+
+/// Get_pool_usage: the sum of the usage of a pool's OSTs
+pub fn pool_usage(log: &LogState, fsname: &[u8], mount_point: &[u8], poolname: &[u8]) -> Result<Usage, i32> {
+    let pool = CString::new(cat!(fsname, b".", lamplighter_config::cstr(poolname))).map_err(|_| libc::EINVAL)?;
+    let mut count: usize = 256;
+    let members = loop {
+        // obd_uuid entries (40 bytes) and the pointers to them
+        let mut buffer = vec![0 as c_char; 40 * count];
+        let mut list: Vec<*mut c_char> = vec![std::ptr::null_mut(); count];
+        // SAFETY: valid buffers of the sizes given.
+        let rc = unsafe {
+            llapi_get_poolmembers(pool.as_ptr(), list.as_mut_ptr(), count as c_int, buffer.as_mut_ptr(),
+                                  buffer.len() as c_int)
+        };
+        if rc == -libc::EOVERFLOW {
+            // buffer too small: twice as large
+            count *= 2;
+            continue;
+        }
+        if rc < 0 {
+            return Err(-rc);
+        }
+        // SAFETY: the first rc pointers point to NUL-terminated names in buffer.
+        break list[..rc as usize].iter().map(|&m| unsafe { CStr::from_ptr(m) }.to_bytes().to_vec())
+            .collect::<Vec<_>>();
+    };
+    let mut sum = Usage::default();
+    for m in members {
+        // the OST index in <fsname>-OST<index>_UUID
+        let Some(dash) = m.iter().rposition(|&c| c == b'-') else {
+            logs::display(log, LVL_CRIT, TAG_POOLDF, &cat!(b"Invalid OST format: '", m, b"'"));
+            return Err(libc::EINVAL);
+        };
+        let ost = &m[dash + 1..];
+        let index = ost.strip_prefix(b"OST").and_then(|h| {
+            let n = h.iter().take_while(|c| c.is_ascii_hexdigit()).count();
+            (n > 0).then(|| u32::from_str_radix(std::str::from_utf8(&h[..n]).unwrap_or("0"), 16).ok()).flatten()
+        });
+        let Some(index) = index else {
+            logs::display(log, LVL_CRIT, TAG_POOLDF, &cat!(b"Could not find OST index in string '", ost, b"'"));
+            return Err(libc::EINVAL);
+        };
+        let u = ost_usage(log, mount_point, index)?;
+        sum.blocks += u.blocks;
+        sum.bfree += u.bfree;
+        sum.bavail += u.bavail;
+        sum.bsize = u.bsize;
+        sum.ffree += u.ffree;
+        sum.files += u.files;
+    }
+    Ok(sum)
 }

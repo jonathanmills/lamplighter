@@ -17,6 +17,13 @@
  * directory (syscall(SYS_getdents64), as both scanners read) waits
  * $LL_SLOW_SECS seconds first: a scan thread that hangs, for the scan's
  * hang checks (stage 5d).
+ *
+ * With $LL_FAKE_STATFS set to "<path>=<bsize>,<blocks>,<bfree>,<bavail>,
+ * <files>,<ffree>", statfs() and statfs64() on that path or below it
+ * report those numbers: a filesystem's usage, the same for both sides, for
+ * the usage triggers (stage 6b). "@<file>|<spec>" reads that text from the
+ * file at each call, and is <spec> while the file does not exist (a usage
+ * that changes while a daemon runs).
  */
 
 #define _GNU_SOURCE
@@ -30,6 +37,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 
 typedef struct st_mysql MYSQL;
 
@@ -218,4 +226,78 @@ long syscall(long number, ...)
         }
     }
     return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+/* $LL_FAKE_STATFS: fixed usage numbers for a path and what is below it */
+static int fake_statfs(const char *path, struct statfs *buf)
+{
+    const char *v = getenv("LL_FAKE_STATFS");
+    char spec[4096];
+    const char *eq;
+    size_t n;
+    unsigned long long bsize, blocks, bfree, bavail, files, ffree;
+
+    if (v != NULL && v[0] == '@') {
+        const char *bar = strchr(v, '|');
+        char file[4096];
+        FILE *f;
+        size_t n;
+
+        snprintf(file, sizeof(file), "%.*s", (int)(bar ? bar - v - 1 : (long)strlen(v) - 1), v + 1);
+        f = fopen(file, "r");
+        if (f == NULL) {
+            if (bar == NULL)
+                return 0;
+            v = bar + 1;
+        } else {
+            n = fread(spec, 1, sizeof(spec) - 1, f);
+            fclose(f);
+            spec[n] = '\0';
+            /* (a final newline is not part of the numbers) */
+            if (n > 0 && spec[n - 1] == '\n')
+                spec[n - 1] = '\0';
+            v = spec;
+        }
+    }
+    if (v == NULL || (eq = strchr(v, '=')) == NULL)
+        return 0;
+    n = eq - v;
+    if (strncmp(path, v, n) != 0 || (path[n] != '\0' && path[n] != '/'))
+        return 0;
+    if (sscanf(eq + 1, "%llu,%llu,%llu,%llu,%llu,%llu", &bsize, &blocks, &bfree, &bavail, &files, &ffree) != 6)
+        return 0;
+    memset(buf, 0, sizeof(*buf));
+    buf->f_type = 0xEF53;
+    buf->f_bsize = bsize;
+    buf->f_frsize = bsize;
+    buf->f_blocks = blocks;
+    buf->f_bfree = bfree;
+    buf->f_bavail = bavail;
+    buf->f_files = files;
+    buf->f_ffree = ffree;
+    buf->f_namelen = 255;
+    return 1;
+}
+
+int statfs(const char *path, struct statfs *buf)
+{
+    static int (*real)(const char *, struct statfs *);
+
+    if (fake_statfs(path, buf))
+        return 0;
+    if (real == NULL)
+        real = (int (*)(const char *, struct statfs *))dlsym(RTLD_NEXT, "statfs");
+    return real(path, buf);
+}
+
+/* (the same layout as struct statfs on 64-bit Linux) */
+int statfs64(const char *path, struct statfs64 *buf)
+{
+    static int (*real)(const char *, struct statfs64 *);
+
+    if (fake_statfs(path, (struct statfs *)buf))
+        return 0;
+    if (real == NULL)
+        real = (int (*)(const char *, struct statfs64 *))dlsym(RTLD_NEXT, "statfs64");
+    return real(path, buf);
 }

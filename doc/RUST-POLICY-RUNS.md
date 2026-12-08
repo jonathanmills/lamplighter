@@ -1,6 +1,6 @@
 # The last stage: policy runs in Rust (design, for review)
 
-Status: **design agreed (2026-12-08)**: questions 1, 2, 3 and 6 decided
+Status: **6a and 6b done (2026-12-08)**; design agreed (2026-12-08): questions 1, 2, 3 and 6 decided
 by the maintainer (below); 4 and 5 are needed only at the end of the
 stage. Nothing that deletes data is written before its tests are
 reviewed. Branch: `rust/6-policies`. The rules of `doc/RUST-PLAN.md`
@@ -69,6 +69,37 @@ next starts. The first three cannot change a file.
 2. **6b, triggers.** `--check-thresholds` (`-C`): every trigger type,
    on the stand-in (usage from statfs and the fake OSTs, quotas from
    `ACCT_STAT`). Compared: logs, trigger status variables, exit codes.
+   **Done (2026-12-08):** `lamplighter-engine/src/policy.rs` (the policy
+   module: start-up with its worker threads and trigger thread, every
+   trigger type, targeted checks, the statistics dump, stop and wait),
+   the daemon's `--run`/`--check-thresholds`/`--target`/
+   `--target-usage`/`-l` options and their errors, and OST and pool usage
+   in the Lustre bindings. Compared with C (v1.2.0): 29 POSIX cases
+   (`scan-cases/stage6b-triggers.toml`: percentages, volumes, counts and
+   entry percentages of the filesystem, of users and groups, listed or
+   not, by name or number; periodic triggers; inconsistent statfs; two
+   policies, disabled ones; named runs and their arguments; targeted
+   checks; 30 command lines; the daemon with a usage that drops, SIGUSR1
+   and SIGTERM) and 15 Lustre cases (OSTs and pools by every threshold
+   kind, gaps, failures, invalid pool members, targeted checks), with the
+   alert file, the logs, `VARS` and exit codes; usage from c/sqllog.c's
+   statfs stand-in and c/fakelustre.c's OSTs and pools. Five C bugs
+   fixed (`doc/RUST-PLAN.md`), one of them serious: C ran a policy's
+   actions under `--check-thresholds` with a `--target`.
+   Policy runs that act (`--run` without `-C`) and the checks of
+   outstanding actions (`check_actions_on_startup`, and
+   `check_actions_interval` in daemon mode, for a policy with a
+   `status_current`) are refused (exit 95) until 6c and 6d.
+   **For the maintainer's review:** usage triggers with `alert_high`
+   raised C's `RaiseAlert` (alert file, and mail with `alert_mail`). As
+   decided for `alerter.alert` (question 2), the Rust check writes the
+   alert file's lines and sends no mail.
+   **Found on the way, needed before shipping (6g/6i):** the Rust daemon
+   starts its database connection as the read-only tools do (checks that
+   warn); C's daemon also checks the schema's triggers and column
+   defaults and creates or alters the schema (`--alter-db`). The scan
+   tests run at most at DEBUG level, where that does not show; the
+   daemon's database start-up must be C's before it replaces C.
 3. **6c, candidate selection, dry-run.** `--run=<policy> --dry-run
    --once` and every run option (`target=`, `max-count`, `max-vol`,
    `target-usage`, `--force-all`, `--ignore-conditions`, `--no-limit`):

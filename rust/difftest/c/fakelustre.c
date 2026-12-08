@@ -67,6 +67,18 @@
  *   err=<errno>", the LL_IOC_HSM_STATE_GET ioctl (llapi_hsm_state_get())
  *   gives an entry its line's state, and no state (HS_NONE, archive 0,
  *   HUA_NONE) to one not listed.
+ *
+ * For the usage triggers (stage 6b), the OSTs' and pools' usage:
+ * - $LL_FAKE_OSTS, "<index>=<bsize>,<blocks>,<bfree>,<bavail>,<files>,
+ *   <ffree>" items separated by ';': llapi_obd_statfs(LL_STATFS_LOV) on the
+ *   mount point gives an OST its item's numbers, -EAGAIN for an index
+ *   below the largest one that is not listed (a gap), -ENODEV past it,
+ *   and "err=<errno>" in place of the numbers fails with -errno;
+ * - $LL_FAKE_POOLS, "<pool>=<index>,<index>..." items separated by ';':
+ *   llapi_get_poolmembers("<fsname>.<pool>") lists those OSTs, as
+ *   "<fsname>-OST<index, 4 hex digits>_UUID" (-EINVAL for a pool not
+ *   listed; "<pool>=<name>,..." with a name that is not a number gives
+ *   that name as is, an invalid member).
  */
 
 #define _GNU_SOURCE
@@ -1022,4 +1034,109 @@ int llapi_changelog_clear(const char *mdtname, const char *idstr, long long endr
     }
     pthread_mutex_unlock(&lock);
     return rc;
+}
+
+/* --- the OSTs' and pools' usage (stage 6b) ------------------------------- */
+
+/* the item of $LL_FAKE_OSTS for an OST index: 0 found (numbers in *st),
+ * -ENODEV past the last index, -EAGAIN for a gap, -errno for "err=" */
+static int fake_ost(unsigned int index, struct obd_statfs *st)
+{
+    const char *v = getenv("LL_FAKE_OSTS");
+    unsigned int max = 0;
+    int any = 0;
+    char buf[4096], *save = NULL, *item;
+
+    snprintf(buf, sizeof(buf), "%s", v ? v : "");
+    for (item = strtok_r(buf, ";", &save); item; item = strtok_r(NULL, ";", &save)) {
+        unsigned int i;
+        char rest[4000];
+        unsigned long long bsize, blocks, bfree, bavail, files, ffree;
+        int e;
+
+        if (sscanf(item, "%u=%3999s", &i, rest) != 2)
+            continue;
+        if (!any || i > max)
+            max = i;
+        any = 1;
+        if (i != index)
+            continue;
+        if (sscanf(rest, "err=%d", &e) == 1)
+            return -e;
+        if (sscanf(rest, "%llu,%llu,%llu,%llu,%llu,%llu", &bsize, &blocks, &bfree, &bavail, &files, &ffree) != 6)
+            return -EINVAL;
+        memset(st, 0, sizeof(*st));
+        st->os_bsize = bsize;
+        st->os_blocks = blocks;
+        st->os_bfree = bfree;
+        st->os_bavail = bavail;
+        st->os_files = files;
+        st->os_ffree = ffree;
+        return 0;
+    }
+    return (any && index < max) ? -EAGAIN : -ENODEV;
+}
+
+int llapi_obd_statfs(char *path, __u32 type, __u32 index, struct obd_statfs *stat_buf,
+                     struct obd_uuid *uuid_buf)
+{
+    static int (*real)(char *, __u32, __u32, struct obd_statfs *, struct obd_uuid *);
+
+    if (fake_on() && getenv("LL_FAKE_OSTS") && type == LL_STATFS_LOV) {
+        int rc = fake_ost(index, stat_buf);
+
+        if (rc == 0 && uuid_buf)
+            snprintf(uuid_buf->uuid, sizeof(uuid_buf->uuid), "%.24s-OST%04x_UUID", fsname, index);
+        return rc;
+    }
+    if (real == NULL)
+        real = dlsym(RTLD_NEXT, "llapi_obd_statfs");
+    return real(path, type, index, stat_buf, uuid_buf);
+}
+
+int llapi_get_poolmembers(const char *poolname, char **members, int list_size, char *buffer, int buffer_size)
+{
+    static int (*real)(const char *, char **, int, char *, int);
+    const char *v = getenv("LL_FAKE_POOLS");
+
+    if (fake_on() && v) {
+        char buf[4096], *save = NULL, *item;
+        size_t fl = strlen(fsname);
+
+        snprintf(buf, sizeof(buf), "%s", v);
+        if (strncmp(poolname, fsname, fl) || poolname[fl] != '.')
+            return -EINVAL;
+        for (item = strtok_r(buf, ";", &save); item; item = strtok_r(NULL, ";", &save)) {
+            char *eq = strchr(item, '=');
+            char *save2 = NULL, *m;
+            int n = 0, used = 0;
+
+            if (eq == NULL)
+                continue;
+            *eq = '\0';
+            if (strcmp(item, poolname + fl + 1))
+                continue;
+            for (m = strtok_r(eq + 1, ",", &save2); m; m = strtok_r(NULL, ",", &save2)) {
+                char *end;
+                unsigned long idx = strtoul(m, &end, 10);
+                int len;
+
+                if (n >= list_size)
+                    return -EOVERFLOW;
+                if (*end == '\0' && end != m)
+                    len = snprintf(buffer + used, buffer_size - used, "%s-OST%04lx_UUID", fsname, idx);
+                else
+                    len = snprintf(buffer + used, buffer_size - used, "%s", m);
+                if (len < 0 || used + len + 1 > buffer_size)
+                    return -EOVERFLOW;
+                members[n++] = buffer + used;
+                used += len + 1;
+            }
+            return n;
+        }
+        return -EINVAL;
+    }
+    if (real == NULL)
+        real = dlsym(RTLD_NEXT, "llapi_get_poolmembers");
+    return real(poolname, members, list_size, buffer, buffer_size);
 }

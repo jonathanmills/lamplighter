@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, done (2026-12-08) |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, and 6b, the triggers, done (2026-12-08) |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -738,6 +738,39 @@ of 2026-12-07); each has a case that checks the correct result.
   without its (optional) `max_per_run` block, "Missing configuration
   block 'max_per_run'", which is not the error. The Rust error has the
   empty message C intends (`cases/stage6a.toml`, and the fuzzer).
+- **`--check-thresholds` with a `--target` ran the policy's actions**
+  (stage 6b; the most serious found so far). C's targeted run honours the
+  check-only flag only for a usage level (`--target-usage`) on the
+  filesystem, an OST or a pool: for any other target (`all` without a
+  level, a user, group, file or fileclass) it fell through to the real
+  run, and the run loop never looks at the flag. Shown in the devenv:
+  `lamplighter --check-thresholds=cleanup --target=all --once` executed
+  `common.log` on every matching file ("2 successful actions"); with a
+  purge policy it would have deleted them. In Rust a check never reaches
+  an action: without a level, it says there is nothing to check
+  (`scan-cases/stage6b-triggers.toml`, against C given a level, on which
+  it is right).
+- **"Current usage max" and `MaxUsage` were wrong** (stage 6b). For a
+  filesystem trigger C kept the highest usage ever seen (`if (tmp_usage >
+  last_usage)`, never reset), so after a purge brought the usage down a
+  daemon went on reporting the old peak until restarted; for an OST or
+  pool trigger it kept the usage of the last one checked, an OST under
+  the threshold after those over it. The Rust check records the highest
+  usage of the targets it checked this time (daemon case with a usage
+  that drops; Lustre OST and pool cases).
+- **User and group triggers on an entry percentage never fired** (stage
+  6b). C read `*_threshold_cntpct` through the threshold union's count
+  (the double's bits: about 4.6e18 entries), in the report's filter and
+  its messages. It is a percentage of the filesystem's entries (statfs),
+  as for the filesystem's trigger; the correct result is C's with the
+  equivalent counts (`fix_replace`).
+- **A low threshold over a user's or group's usage wrapped a counter**
+  (stage 6b). With `low_threshold_*` above the usage (allowed by the
+  configuration), C subtracted anyway: "18446744073709551613 files to be
+  processed". Nothing is to be processed.
+- **A warning lacked its newline** (stage 6b): "Duplicate arguments for
+  --run and --check-thresholds ... Assuming --check-thresholds=..." had
+  no final newline, and the next log line was glued to it.
 
 ## Stage 5b: undefined behaviour in the C code
 

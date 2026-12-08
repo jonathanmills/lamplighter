@@ -581,6 +581,23 @@ pub fn report(state: &LogState, msg: &[u8]) {
     g.s[Which::Report as usize].flush();
 }
 
+/// RaiseAlert(title, body): the title, then the body, as "ALERT" lines of
+/// the alert file (when one is set), flushed at once so no alert is lost.
+///
+/// C also mailed the alert to `alert_mail` when set. Lamplighter raises no
+/// system alerts (the maintainer's decision, 2026-12-08,
+/// doc/RUST-POLICY-RUNS.md, question 2): the alert file keeps its line,
+/// and `alert_mail` is not used.
+pub fn alert(state: &LogState, title: &[u8], body: &[u8]) {
+    let mut g = streams();
+    if g.names[Which::Alert as usize].is_empty() {
+        return;
+    }
+    display_line(&mut g, state, Which::Alert, Some(b"ALERT"), title);
+    display_line(&mut g, state, Which::Alert, Some(b"ALERT"), body);
+    g.s[Which::Alert as usize].flush();
+}
+
 /// Whether a changelogs_file is set
 pub fn has_changelogs_file() -> bool {
     !streams().names[Which::Changelogs as usize].is_empty()

@@ -37,9 +37,11 @@ release.
    done and proven on the test node's Lustre; test programs only, the C
    daemon still runs. Stage 6, the policy runs (design and decisions:
    `doc/RUST-POLICY-RUNS.md`), is under way on `rust/6-policies`: 6a,
-   the run configuration, is done (2026-12-08); next is 6b, the triggers
-   (`--check-thresholds`). Deleting actions (6f) wait for the
-   maintainer's review of 6c to 6e.
+   the run configuration, and 6b, the triggers (`--check-thresholds`),
+   are done (2026-12-08; 6b fixed a C bug that ran a policy's actions
+   under `--check-thresholds --target`); next is 6c, the dry-run
+   selection. Deleting actions (6f) wait for the maintainer's review of
+   6c to 6e.
 2. **The maintainer's real-node test of the Policy Editor**
    (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for
    the Rust work. Phase D step 6 is archive on Lustre HSM, Phase F the
