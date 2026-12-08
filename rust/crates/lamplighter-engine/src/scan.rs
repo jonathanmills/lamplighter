@@ -70,11 +70,15 @@ impl Drop for Task {
 }
 
 /// A scan thread's information (thread_scan_info_t)
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct ThreadInfo {
     last_action: i64,
     /// current_task != NULL
     busy: bool,
+    /// current_task (for the hang watchdog), and whether its hang was
+    /// reported
+    task: Option<std::sync::Weak<Task>>,
+    hang_reported: bool,
     entries_handled: u32,
     entries_errors: u32,
     time_consumed: Duration,
@@ -103,6 +107,8 @@ struct ScanState {
     last_scan_time: i64,
     last_duration: i64,
     last_scan_complete: bool,
+    /// nb_hang_total: scan operations that timed out
+    nb_hang: u32,
 }
 
 /// The scan
@@ -201,7 +207,7 @@ impl<'a> Scanner<'a> {
         let st = ScanState {
             is_first_scan: false, scan_start_time: 0, accurate_start: Instant::now(),
             threads: vec![ThreadInfo::default(); cfg.nb_threads_scan as usize], usage_max: 50.0, scan_interval: 0,
-            running: false, last_scan_time: 0, last_duration: 0, last_scan_complete: false,
+            running: false, last_scan_time: 0, last_duration: 0, last_scan_complete: false, nb_hang: 0,
         };
         let stack = Stack { at_depth: vec![Vec::new(); MAX_TASK_DEPTH + 1], max_task_depth: 0, count: 0, stop: false };
         Scanner {
@@ -307,16 +313,122 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Robinhood_CheckScanDeadlines, once (--once): start the scan
-    fn check_scan_deadlines(&self) -> i32 {
-        self.update_max_usage();
-        // a first check: the last scan is not complete, and long ago
-        self.display(LVL_MAJOR, &cat!(b"Starting scan of ", self.root_name()));
-        let rc = self.start_scan();
-        if rc != 0 {
-            self.display(LVL_CRIT, &cat!(b"Error in StartScan on ", self.g.fs_path));
+    /// FSScan_Start, daemon mode: the scan threads, and the starter
+    /// thread checking the deadlines every `spooler_check_interval`, until
+    /// the scan is stopped (the threads end with the process)
+    pub fn run_daemon<'s>(&'s self, ep: &'s EntryProcessor, scope: &'s std::thread::Scope<'s, '_>) {
+        for i in 0..self.cfg.nb_threads_scan {
+            scope.spawn(move || self.thr_scan(i, ep));
         }
-        rc
+        scope.spawn(move || {
+            self.display(LVL_VERB, b"Launching FS Scan starter thread");
+            while !self.force_stop.load(Ordering::Relaxed) {
+                let rc = self.check_scan_deadlines();
+                if rc != 0 {
+                    self.display(LVL_CRIT, format!("Error {rc} checking FS Scan status").as_bytes());
+                }
+                crate::rh_sleep(setting::spooler_check_interval(self.cfg.spooler_check_interval));
+            }
+        });
+    }
+
+    /// Robinhood_CheckScanDeadlines: start a scan when it is time (the
+    /// scan interval after a complete scan, the retry delay after an
+    /// incomplete one), or watch the running one for threads that hang
+    fn check_scan_deadlines(&self) -> i32 {
+        use lamplighter_config::cvt::format_duration;
+        self.update_max_usage();
+        let (last_scan_time, last_duration, complete, running, start, last_action, interval) = {
+            let st = lock(&self.st);
+            let la = st.threads.iter().filter(|t| t.busy).map(|t| t.last_action).fold(0, i64::max);
+            (st.last_scan_time, st.last_duration, st.last_scan_complete, st.running,
+             if st.running { st.scan_start_time } else { 0 }, if st.running { la } else { 0 }, st.scan_interval)
+        };
+        self.display(LVL_FULL, &cat!(b"Verifying scan deadlines for ", self.g.fs_path));
+        let t = now();
+        if last_scan_time != 0 {
+            self.display(LVL_DEBUG, &cat!(format!("last scan done in {} s: ", last_duration as u32).as_bytes(),
+                strftime(last_scan_time), b" (", if complete { b"complete".as_slice() } else { b"partial" }, b")"));
+        }
+        if running {
+            self.display(LVL_DEBUG, &cat!(b"scan running: started at ", strftime(start), b", last action: ",
+                strftime(last_action)));
+        }
+        let retry = setting::scan_retry_delay(self.cfg.scan_retry_delay);
+        if !running && ((complete && t - last_scan_time >= interval) || (!complete && t - last_scan_time >= retry)) {
+            if complete {
+                self.display(LVL_MAJOR, &cat!(b"Starting scan of ", self.root_name(),
+                    b" (current scan interval is ", format_duration(interval), b")"));
+            } else {
+                self.display(LVL_MAJOR, &cat!(b"Starting scan of ", self.root_name()));
+            }
+            let rc = self.start_scan();
+            if rc != 0 {
+                self.display(LVL_CRIT, &cat!(b"Error in StartScan on ", self.g.fs_path));
+                return rc;
+            }
+        } else if running {
+            self.check_hangs(t, start, last_action);
+        }
+        0
+    }
+
+    /// The running scan's hang checks (`scan_op_timeout`): a thread
+    /// inactive that long is reported, and the daemon exits if
+    /// `exit_on_timeout` is set; a scan with no thread working is
+    /// abnormal: the daemon exits.
+    ///
+    /// C cancelled a thread that hung (pthread_cancel) and started a new
+    /// one, which ended the hung task as failed. Cancelling a thread in
+    /// the middle of a filesystem call, or holding a lock, is not safe
+    /// (and not possible in Rust): the thread is reported, counted (once
+    /// per task), and left to finish; `exit_on_timeout` is the way to
+    /// restart a daemon whose scan is blocked.
+    fn check_hangs(&self, t: i64, start: i64, last_action: i64) {
+        let timeout = setting::scan_op_timeout(self.cfg.scan_op_timeout);
+        let mut nb_assigned = 0;
+        let n = lock(&self.st).threads.len();
+        for i in 0..n {
+            let (busy, la, task, reported) = {
+                let st = lock(&self.st);
+                let th = &st.threads[i];
+                (th.busy, th.last_action, th.task.as_ref().and_then(|w| w.upgrade()), th.hang_reported)
+            };
+            if busy {
+                nb_assigned += 1;
+            }
+            let Some(task) = task else { continue };
+            if !busy || timeout == 0 || t - la <= timeout || reported {
+                continue;
+            }
+            self.display(LVL_VERB, &cat!(format!("Scan thread #{i} looks stuck in ").as_bytes(), task.path));
+            let terminating = task.parent.is_none() && {
+                let tr = lock(&task.tree);
+                tr.1 && tr.0 == 0
+            };
+            if terminating {
+                self.display(LVL_VERB, &cat!(format!("Actually, thread #{i} is currently updating candidate list of ")
+                    .as_bytes(), self.g.fs_path));
+                continue;
+            }
+            self.display(LVL_MAJOR, &cat!(format!("Hang of thread #{i} while it was scanning ").as_bytes(), task.path,
+                format!(" (inactive for {} sec)", t - la).as_bytes()));
+            if setting::exit_on_timeout(self.cfg.exit_on_timeout) {
+                self.display(LVL_CRIT, b"exit_on_timeout is set in config file => EXITING");
+                logs::flush_all();
+                std::process::exit(libc::ETIMEDOUT);
+            }
+            let mut st = lock(&self.st);
+            st.nb_hang += 1;
+            st.threads[i].entries_errors += 1;
+            st.threads[i].hang_reported = true;
+        }
+        if nb_assigned == 0 && timeout != 0 && t - last_action > timeout && t - start > timeout {
+            self.display(LVL_CRIT, &cat!(b"A scan on ", self.g.fs_path,
+                b" is supposed to be running, but no threads are active. Anormal situation. Exiting."));
+            logs::flush_all();
+            std::process::exit(1);
+        }
     }
 
     /// Thr_scan: take a task, process it, end it
@@ -333,6 +445,8 @@ impl<'a> Scanner<'a> {
                 let mut st = lock(&self.st);
                 st.threads[i].busy = true;
                 st.threads[i].last_action = now();
+                st.threads[i].task = Some(Arc::downgrade(&task));
+                st.threads[i].hang_reported = false;
             }
             let (mut nb_entries, mut nb_errors) = (0u32, 0u32);
             self.display(LVL_FULL, &cat!(format!("ThrScan-{index}: Processing ").as_bytes(), task.path,
@@ -356,11 +470,14 @@ impl<'a> Scanner<'a> {
         let idle = {
             let mut st = lock(&self.st);
             st.threads[i].busy = false;
+            st.threads[i].task = None;
             st.threads.iter().all(|t| !t.busy)
         };
         if idle && self.force_stop.load(Ordering::Relaxed) {
             self.signal_scan_finished();
         }
+        // (for a stop waiting for idle threads)
+        self.finished_cv.notify_all();
     }
 
     /// Robinhood_StopScanModule (FSScan_Terminate): stop the scan threads,
@@ -369,13 +486,15 @@ impl<'a> Scanner<'a> {
         let running = lock(&self.st).running;
         self.force_stop.store(true, Ordering::Relaxed);
         self.display(LVL_EVENT, b"Stop request has been sent to all scan threads");
-        let idle = lock(&self.st).threads.iter().all(|t| !t.busy);
-        if !idle {
-            let mut f = lock(&self.finished);
-            while !*f {
-                f = self.finished_cv.wait(f).unwrap_or_else(|e| e.into_inner());
-            }
+        // wait for the threads still working (they see the stop request
+        // between two entries). C waited on its "scan finished" flag,
+        // which in daemon mode stayed set from the first moment all the
+        // threads were idle: from then on, the stop did not wait.
+        let mut f = lock(&self.finished);
+        while !lock(&self.st).threads.iter().all(|t| !t.busy) {
+            f = self.finished_cv.wait_timeout(f, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
         }
+        drop(f);
         if running {
             match Lmgr::init_access(self.lmgr_cfg, &self.log) {
                 Ok(mut lmgr) => {
@@ -422,6 +541,10 @@ impl<'a> Scanner<'a> {
                 }
             }
         }
+        let hangs = lock(&self.st).nb_hang;
+        if hangs > 0 {
+            s(format!("scan operation timeouts = {hangs}").into_bytes());
+        }
     }
 
     /// RecursiveTaskTermination: the task is done with its own work; if
@@ -438,6 +561,7 @@ impl<'a> Scanner<'a> {
             self.display(LVL_FULL, &cat!(task.path, b" finished, but there are still child tasks"));
             let mut st = lock(&self.st);
             st.threads[i].busy = false;
+            st.threads[i].task = None;
             st.threads[i].last_action = now();
             return;
         }
@@ -481,6 +605,7 @@ impl<'a> Scanner<'a> {
         }
         let mut st = lock(&self.st);
         st.threads[i].busy = false;
+            st.threads[i].task = None;
         st.threads[i].last_action = now();
     }
 
@@ -534,7 +659,8 @@ impl<'a> Scanner<'a> {
             // ResetScanStats, and the mother task
             let mut st = lock(&self.st);
             for th in st.threads.iter_mut() {
-                *th = ThreadInfo { busy: th.busy, last_action: th.last_action, ..ThreadInfo::default() };
+                *th = ThreadInfo { busy: th.busy, last_action: th.last_action, task: th.task.take(),
+                                   hang_reported: th.hang_reported, ..ThreadInfo::default() };
             }
             st.running = true;
         }
@@ -1066,8 +1192,9 @@ impl<'a> Scanner<'a> {
         self.update_max_usage();
         let _ = lmgr.set_var(vars::LAST_SCAN_NB_THREADS, (self.cfg.nb_threads_scan as i32).to_string().as_bytes());
         let (last_action, scanned, errors, avg, cur) = self.stats();
+        let hangs = lock(&self.st).nb_hang.to_string();
         if !lock(&self.st).running {
-            let _ = lmgr.set_var(vars::LAST_SCAN_TIMEOUTS, b"0");
+            let _ = lmgr.set_var(vars::LAST_SCAN_TIMEOUTS, hangs.as_bytes());
             return;
         }
         if last_action > 0 {
@@ -1079,7 +1206,7 @@ impl<'a> Scanner<'a> {
             let _ = lmgr.set_var(vars::LAST_SCAN_AVGMSPE, format!("{avg:.2}").as_bytes());
             let _ = lmgr.set_var(vars::LAST_SCAN_CURMSPE, format!("{cur:.2}").as_bytes());
         }
-        let _ = lmgr.set_var(vars::LAST_SCAN_TIMEOUTS, b"0");
+        let _ = lmgr.set_var(vars::LAST_SCAN_TIMEOUTS, hangs.as_bytes());
     }
 
     /// TerminateScan
@@ -1122,7 +1249,8 @@ impl<'a> Scanner<'a> {
             // ResetScanStats; the last scan's status; no scan running
             let mut st = lock(&self.st);
             for th in st.threads.iter_mut() {
-                *th = ThreadInfo { busy: th.busy, last_action: th.last_action, ..ThreadInfo::default() };
+                *th = ThreadInfo { busy: th.busy, last_action: th.last_action, task: th.task.take(),
+                                   hang_reported: th.hang_reported, ..ThreadInfo::default() };
             }
             st.last_scan_complete = complete;
             st.last_scan_time = end;

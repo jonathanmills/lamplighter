@@ -33,6 +33,23 @@ pub fn now() -> i64 {
     unsafe { libc::time(std::ptr::null_mut()) as i64 }
 }
 
+/// rh_sleep: sleep that many seconds of time() (so it never returns when
+/// time() is frozen, as under the side-by-side tests' fixed clock)
+pub fn rh_sleep(seconds: i64) {
+    let start = now();
+    let mut remain = seconds;
+    while remain > 0 {
+        // SAFETY: sleep(3)
+        remain = unsafe { libc::sleep(remain as u32) } as i64;
+        if remain <= 0 {
+            let spent = now() - start;
+            if spent < seconds {
+                remain = seconds - spent;
+            }
+        }
+    }
+}
+
 pub(crate) fn strerror(e: i32) -> String {
     // SAFETY: strerror returns a valid C string.
     unsafe { std::ffi::CStr::from_ptr(libc::strerror(e)).to_string_lossy().into_owned() }

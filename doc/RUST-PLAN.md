@@ -69,7 +69,7 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17 (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
@@ -418,7 +418,54 @@ Stage 5 is done in three steps:
   one over a file, unlinks, directory removals): the same records, the
   same decisions, identical databases, and the same clears (C read
   without clearing, through a test shim, then Rust cleared `cl3` for
-  real); one difference, a C race (below). Next: the policy runs.
+  real); one difference, a C race (below).
+- **5d, the daemon (2026-12-08):** the test daemon runs as C's does
+  without `--once`: the scan and the changelog readers, alone or
+  together, until a signal ends it. The scan starts at once, then again
+  each time the scan interval is over (or the retry delay, after an
+  incomplete scan), checked every `spooler_check_interval`; a running
+  scan is watched for threads that hang (`scan_op_timeout`,
+  `exit_on_timeout`). The readers poll the MDTs, as C's do by default
+  (`force_polling`: Lustre's follow mode is not used; measured on the
+  test node, C reopens each MDT's changelog every second). On SIGTERM the
+  readers stop and are waited for, the scan threads stop, the pipeline
+  is ended, and the records committed are acknowledged (cl_reader_done),
+  in one-shot mode too; a reload (SIGHUP) now covers the changelog
+  parameters, which the test daemon could not reload (it stopped on an
+  unknown module). `--detach`, `--pid-file` and the statistics loop on
+  the main thread, as C's main. The values a reload changes for the
+  scan (the retry delay, `scan_op_timeout`, `exit_on_timeout`,
+  `spooler_check_interval`) reach the starter thread. Compared with C
+  v1.2.0 on the real clock (`scan-cases/stage5d-daemon.toml`,
+  `scan-cases-lustre/stage5d-daemon.toml`: a scan and its rescans, a
+  SIGTERM during a scan, records that arrive while the readers run then
+  a SIGTERM (the last clear is the shutdown's), a reload while reading,
+  the scan and the readers together, both in one-shot mode, and a scan
+  thread that hangs (c/sqllog.c's `LL_SLOW_DIR` makes a directory's first
+  reading slow), with and without `exit_on_timeout`): the log lines, the
+  scan variables, the database's contents and the clears are identical,
+  but for the C bug below; C against itself fails only that step. Not
+  compared: `--detach` and `--pid-file` (checked by hand). One divergence
+  on purpose: C cancelled a hung scan thread (pthread_cancel) and started
+  another; a thread cannot be cancelled safely in the middle of a
+  filesystem call or holding a lock, so the Rust daemon reports it once
+  per task, counts it (`LastScanTimeouts`), and leaves it to finish (so
+  that scan completes, where C's was incomplete);
+  `exit_on_timeout` restarts a daemon whose scan is blocked. C also
+  raised an alert there: the Rust daemon does not (alerting belongs to
+  Checkmk).
+- **5d on the test node's Lustre (2026-12-08):** the Rust daemon against
+  the installed C 1.3.3 daemon, side by side, each into its own test
+  database (production untouched). Scans: both daemons with a 10 s scan
+  interval for 35 s scanned four times (a first scan, three rescans on
+  the interval), ended on SIGTERM alike, and left identical databases
+  (17,145 rows). Changelogs: both in follow mode at DEBUG, each with a
+  changelog user of its own (`cl4`, `cl5`, registered for the test),
+  through three rounds of changes made while they ran and a reload:
+  the same 40 records, identical databases (17,389 rows), the same last
+  clears on the four MDTs at shutdown; the logs differ only by C's two
+  false reload lines (the bug above, seen on Lustre too) and the
+  shutdown's thread counts (timing). Next: the policy runs.
 
 ## Stage 1: how the parser was made identical
 
@@ -723,6 +770,26 @@ of 2026-12-07); each has a case that checks the correct result.
   the first renames reach two MDTs' readers at once, both log "LU-1331 is
   fixed in this version of Lustre." The Rust flags are behind a lock: the
   line is logged once.
+- **A reload reported changelog options the file had not changed**
+  (stage 5d): cl_reader_reload_cfg compared the file's `mds_has_lu543`
+  and `mds_has_lu1331` with the running values, which the readers set to
+  true on the first records that show the fixes (a rename in one
+  record): every reload after that logged both as "changed in config
+  file, but cannot be modified dynamically". The Rust reload compares the
+  file with its previous values. Tested (`stage5d-daemon.toml`).
+- **The daemon's stop did not wait for the scan threads** (stage 5d):
+  Robinhood_StopScanModule waits on the "scan finished" flag, meant for
+  one-shot mode, which the scan threads also set whenever all of them
+  are idle and nothing resets: in daemon mode, after the first such
+  moment, a SIGTERM no longer waited for the threads' current
+  directories before the pipeline was ended. The Rust stop waits until
+  the threads are idle (they see the request between two entries). Not
+  compared (timing).
+- **A SIGTERM in one-shot `--readlog` joined the readers twice** (stage
+  5d): the signal thread's cl_reader_terminate and the main thread's
+  cl_reader_wait both pthread_join the same threads (undefined
+  behaviour). The Rust readers hand themselves back once, and whichever
+  thread ends the reading acknowledges the records once.
 - **`cl_reader_start` kept its database connection** when a changelog
   could not be opened (stage 5c). The Rust reader closes it.
 - **The lock taken twice by log_cfg_reload** (already noted for step 1):

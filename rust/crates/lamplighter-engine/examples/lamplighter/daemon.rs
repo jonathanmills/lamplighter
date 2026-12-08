@@ -7,8 +7,12 @@
 //! The daemon's own threads, as in C: the signal handler thread (SIGTERM
 //! and SIGINT stop the scan and the pipeline cleanly, SIGUSR1 dumps the
 //! statistics, SIGHUP asks for a configuration reload) and, in one-shot
-//! mode, the statistics thread (a dump every `stats_interval`). Both are
-//! detached, as C's are: the process ends without them.
+//! mode, the statistics thread (a dump every `stats_interval`; in daemon
+//! mode the main thread does it). Both are detached, as C's are: the
+//! process ends without them. The changelog readers hand themselves back
+//! here when they end (cl_reader_wait), so that whichever thread ends the
+//! reading (the main thread, or the signal handler on a termination) can
+//! acknowledge the last records (cl_reader_done).
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -53,6 +57,11 @@ pub struct Daemon {
     pub readers: OnceLock<Vec<std::sync::Arc<lamplighter_engine::chglog::Reader>>>,
     #[cfg(feature = "changelogs")]
     pub fsname: Vec<u8>,
+    /// the readers that ended (and how many were started)
+    #[cfg(feature = "changelogs")]
+    pub cl_ended: Mutex<(usize, Vec<lamplighter_engine::chglog::ReaderThread>)>,
+    #[cfg(feature = "changelogs")]
+    pub cl_cv: std::sync::Condvar,
     /// the module globals a configuration reload updates
     pub cur: Mutex<Current>,
     /// the modules loaded (parsing_mask)
@@ -86,21 +95,9 @@ pub fn wait_shutdown() {
     }
 }
 
-/// rh_sleep: sleep that many seconds of time() (so it never returns when
-/// time() is frozen, as under the side-by-side tests' fixed clock)
+/// rh_sleep (lamplighter_engine::rh_sleep)
 pub fn rh_sleep(seconds: u32) {
-    let start = lamplighter_engine::now();
-    let mut remain = seconds as i64;
-    while remain > 0 {
-        // SAFETY: sleep(3)
-        remain = unsafe { libc::sleep(remain as u32) } as i64;
-        if remain <= 0 {
-            let spent = lamplighter_engine::now() - start;
-            if spent < seconds as i64 {
-                remain = seconds as i64 - spent;
-            }
-        }
-    }
+    lamplighter_engine::rh_sleep(seconds as i64)
 }
 
 impl Daemon {
@@ -109,7 +106,7 @@ impl Daemon {
     }
 
     /// running_mask2str
-    fn running_mask2str(&self) -> String {
+    pub fn running_mask2str(&self) -> String {
         let mask = self.running_mask.load(Ordering::SeqCst);
         let mut s = String::new();
         if mask & MODULE_MASK_FS_SCAN != 0 {
@@ -154,22 +151,62 @@ impl Daemon {
         }
     }
 
-    /// stats_thr (one-shot mode)
+    /// stats_thr, in its own thread (one-shot mode)
     pub fn start_stats_thread(&'static self) {
-        std::thread::spawn(move || {
-            let Ok(mut lmgr) = Lmgr::init_access(self.lmgr_cfg, &self.log) else { return };
-            self.display(LVL_VERB, MAIN_TAG, b"Statistics thread started");
-            // (log_config.stats_interval: a reload changes it)
-            let wait = || {
-                let interval = reload::setting::stats_interval(self.stats_interval);
-                rh_sleep(if interval > 0 { interval as u32 } else { 1 })
-            };
+        std::thread::spawn(move || self.stats_thr());
+    }
+
+    /// stats_thr: a statistics dump every `stats_interval`, until a
+    /// termination (in daemon mode, the main thread ends there)
+    pub fn stats_thr(&self) {
+        let Ok(mut lmgr) = Lmgr::init_access(self.lmgr_cfg, &self.log) else { return };
+        self.display(LVL_VERB, MAIN_TAG, b"Statistics thread started");
+        // (log_config.stats_interval: a reload changes it)
+        let wait = || {
+            let interval = reload::setting::stats_interval(self.stats_interval);
+            rh_sleep(if interval > 0 { interval as u32 } else { 1 })
+        };
+        wait();
+        while terminate_sig() == 0 {
+            self.dump_stats(&mut lmgr);
             wait();
-            while terminate_sig() == 0 {
-                self.dump_stats(&mut lmgr);
-                wait();
-            }
-        });
+        }
+    }
+
+    /// A reader thread ended
+    #[cfg(feature = "changelogs")]
+    pub fn reader_ended(&self, t: lamplighter_engine::chglog::ReaderThread) {
+        lock(&self.cl_ended).1.push(t);
+        self.cl_cv.notify_all();
+    }
+
+    /// cl_reader_wait: until every reader started has ended
+    #[cfg(feature = "changelogs")]
+    pub fn cl_reader_wait(&self) {
+        let mut g = lock(&self.cl_ended);
+        while g.1.len() < g.0 {
+            g = self.cl_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// cl_reader_done: acknowledge the records still batched for clearing,
+    /// close the changelogs, dump and store the readers' statistics (once:
+    /// the readers are taken)
+    #[cfg(feature = "changelogs")]
+    pub fn cl_reader_done(&self) {
+        use lamplighter_engine::chglog;
+        let mut ended = std::mem::take(&mut lock(&self.cl_ended).1);
+        if ended.is_empty() {
+            return;
+        }
+        for t in ended.iter_mut() {
+            t.done();
+        }
+        let Some(readers) = self.readers.get() else { return };
+        chglog::dump_stats(&self.log, readers, &self.fsname);
+        if let Ok(mut l) = Lmgr::init_access(self.lmgr_cfg, &self.log) {
+            chglog::store_stats(&mut l, readers);
+        }
     }
 
     /// signal_handler_thr
@@ -228,8 +265,9 @@ impl Daemon {
                     self.display(LVL_MAJOR, SIGHDL_TAG, format!("WARNING: Failed to get termination mutex: {}",
                         std::io::Error::from_raw_os_error(libc::ETIMEDOUT)).as_bytes());
                 }
-                // stop feeding with changelogs (the readers stop at their
-                // next record, and the main thread waits for them)
+                // stop feeding with changelogs (cl_reader_terminate: the
+                // readers stop at their next record or poll, and are
+                // waited for)
                 #[cfg(feature = "changelogs")]
                 if self.running_mask.load(Ordering::SeqCst) & MODULE_MASK_EVENT_HDLR != 0 {
                     if let Some(r) = self.readers.get() {
@@ -238,6 +276,7 @@ impl Daemon {
                         }
                         self.display(LVL_EVENT, "ChangeLog", b"Stop request has been sent to all ChangeLog reader \
                             threads");
+                        self.cl_reader_wait();
                     }
                     logs::flush_all();
                 }
@@ -254,6 +293,12 @@ impl Daemon {
                     if let Some(ep) = self.entryproc.get() {
                         ep.terminate(false);
                     }
+                    // acknowledge the last changelog records
+                    #[cfg(feature = "changelogs")]
+                    if self.running_mask.load(Ordering::SeqCst) & MODULE_MASK_EVENT_HDLR != 0 {
+                        self.cl_reader_done();
+                    }
+                    logs::flush_all();
                 }
                 drop(lmgr.take());
                 self.display(LVL_MAJOR, SIGHDL_TAG, b"Exiting.");
@@ -292,6 +337,11 @@ impl Daemon {
             }
         }
     }
+}
+
+#[cfg(feature = "changelogs")]
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// strftime("%Y/%m/%d %T", localtime_r(t))

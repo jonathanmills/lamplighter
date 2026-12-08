@@ -325,7 +325,8 @@ pub struct Reader {
 /// the LU-543 and LU-1331 options are set when the records show them)
 #[derive(Debug)]
 pub struct Shared {
-    pub cfg: Mutex<ChglogConfig>,
+    /// (a configuration reload updates it: reload::Current::chglog)
+    pub cfg: Arc<Mutex<ChglogConfig>>,
     pub one_shot: bool,
 }
 
@@ -1009,11 +1010,11 @@ impl ReaderThread {
                 if polling {
                     self.display(LVL_FULL, format!("EOF reached on changelog from {dev}, reopening in {interval} sec")
                         .as_bytes());
-                    rh_sleep(interval);
+                    crate::rh_sleep(interval);
                 } else {
                     self.display(LVL_EVENT, b"WARNING: EOF reached on ChangeLog whereas FOLLOW flag was specified. \
                         Re-opening in 1 sec...");
-                    rh_sleep(1);
+                    crate::rh_sleep(1);
                 }
                 let start = {
                     let mut st = lock(&self.reader.stats);
@@ -1024,7 +1025,7 @@ impl ReaderThread {
                 let rc = unsafe { llapi_changelog_start(&mut self.hdlr, self.flags,
                     cs(&self.reader.mdtdevice).as_ptr(), start as i64) };
                 if rc != 0 {
-                    rh_sleep(1);
+                    crate::rh_sleep(1);
                     self.display(LVL_EVENT, format!("Error reopening changelog will try again soon: {rc} - {}",
                         crate::strerror(-rc)).as_bytes());
                 }
@@ -1080,13 +1081,6 @@ impl ReaderThread {
     }
 }
 
-/// rh_sleep: whole seconds, the daemon's signals interrupting nothing
-fn rh_sleep(secs: i64) {
-    if secs > 0 {
-        std::thread::sleep(std::time::Duration::from_secs(secs as u64));
-    }
-}
-
 /// max_count_to_hash_size is irrelevant here: the queue is searched by
 /// FID directly
 /// cl_reader_start: one reader per MDT (or the one `mdt_index` names)
@@ -1118,7 +1112,7 @@ pub fn start(log: &LogState, mut cfg: ChglogConfig, one_shot: bool, mdt_index: i
     }
     let force_polling = cfg.force_polling;
     let defs = cfg.mdt_def.clone();
-    let shared = Arc::new(Shared { cfg: Mutex::new(cfg), one_shot });
+    let shared = Arc::new(Shared { cfg: Arc::new(Mutex::new(cfg)), one_shot });
     // a connection to get the last committed record (none: from the start;
     // C kept it open when it failed further on: it is closed here)
     let mut lmgr = Lmgr::init_access(lmgr_cfg, log).ok();
