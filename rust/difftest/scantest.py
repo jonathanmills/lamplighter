@@ -47,6 +47,14 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     logfiles = ["log"]     # optional: files in {logs} whose contents are
                            # compared after the step (normalized as the
                            # log; on the real clock, the lines `keep` selects)
+    logs_dirs = ["copy"]   # optional (case): directories made in each side's
+                           # {logs} before the case (targets for copies)
+    copies = ["copy"]      # optional: directories of {logs} whose entries
+                           # are compared after the step (path, type, mode,
+                           # owner, size, mtime, contents' SHA-1): what the
+                           # actions wrote outside the tree (stage 6e)
+    tree_files = true      # optional: the tree's entries, as each side's
+                           # step left it, compared the same way
     queries = ["SELECT fileclass, COUNT(*) FROM ENTRIES GROUP BY fileclass"]
                            # optional, on the real clock: queries whose
                            # results are compared (timestamps vary there)
@@ -361,6 +369,26 @@ def dump(side: str) -> list[str]:
     return text.replace(str(logs_dir(side)), "<logs>").splitlines()
 
 
+def mask_ctimes(lines: list[str]) -> list[str]:
+    """ENTRIES.last_mdchange (the ctime) as "<ctime>": in a `reset_tree`
+    step, putting the tree back for the candidate changes the ctimes"""
+    head = next((l for l in lines if l.startswith("id\t") and "last_mdchange" in l), None)
+    if head is None:
+        return lines
+    col, n = head.split("\t").index("last_mdchange"), len(head.split("\t"))
+    out, section = [], None
+    for line in lines:
+        if line.startswith("== "):
+            section = line[3:]
+        elif section == "ENTRIES" and line != head:
+            f = line.split("\t")
+            if len(f) == n:
+                f[col] = "<ctime>"
+                line = "\t".join(f)
+        out.append(line)
+    return out
+
+
 def normalize_log(text: str) -> list[str]:
     text = LOG_PREFIX.sub("", text)
     text = TMP_TABLE.sub("TMP_TABLE_<pid>", text)
@@ -565,6 +593,30 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     return p.returncode, "".join(bufs["out"]), "".join(bufs["err"])
 
 
+def listing(root: Path) -> list[str]:
+    """the entries below `root`, for `copies` and `tree_files`: path,
+    type, mode, owner, size, mtime and the contents' SHA-1"""
+    import hashlib
+    import stat
+    out = []
+    if not root.exists():
+        return ["(missing)"]
+    for dirpath, dirs, files in os.walk(root):
+        for n in sorted(dirs + files):
+            path = os.path.join(dirpath, n)
+            st = os.lstat(path)
+            kind = "dir" if stat.S_ISDIR(st.st_mode) else "link" if stat.S_ISLNK(st.st_mode) else "file"
+            digest = ""
+            if kind == "file":
+                digest = hashlib.sha1(Path(path).read_bytes()).hexdigest()
+            elif kind == "link":
+                digest = os.readlink(path)
+            size = st.st_size if kind != "dir" else "-"
+            out.append(f"{os.path.relpath(path, root)} {kind} {stat.S_IMODE(st.st_mode):04o} {st.st_uid}:{st.st_gid} "
+                       f"{size} {int(st.st_mtime) if kind != 'dir' else '-'} {digest}")
+    return sorted(out)
+
+
 def files_text(files: dict[str, str | None], norm) -> list[str]:
     """A step's log files, for comparison: each one's name, then its lines"""
     out = []
@@ -614,6 +666,8 @@ def main() -> int:
             for side in DBS:
                 shutil.rmtree(logs_dir(side), ignore_errors=True)
                 logs_dir(side).mkdir(parents=True)
+                for d in case.get("logs_dirs", []):
+                    (logs_dir(side) / d).mkdir(parents=True)
             # a C bug the Rust code fixes, shown by a configuration on which C
             # is right: `fix_replace` edits the reference's only
             if case.get("fix_replace") and not case.get("fixed"):
@@ -702,21 +756,31 @@ def main() -> int:
                     (ENV / "changelog").write_text(base)
                 rfiles = {n: (logs_dir("ref") / n).read_text(errors="replace") if (logs_dir("ref") / n).exists()
                           else None for n in step.get("logfiles", [])}
+                rtree = listing(tree) if step.get("tree_files") else []
                 if state is not None:
                     reset_tree(tree, state)
                 c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, "cand", sig, running, trip)
                 cfiles = {n: (logs_dir("cand") / n).read_text(errors="replace") if (logs_dir("cand") / n).exists()
                           else None for n in step.get("logfiles", [])}
+                ctree = listing(tree) if step.get("tree_files") else []
+                # what each side's actions wrote: its {logs}/<dir>s, and the
+                # tree as its step left it
+                copies = ([l for d in step.get("copies", []) for l in [f"== {d}"] + listing(logs_dir("ref") / d)]
+                          + (["== tree"] + rtree if step.get("tree_files") else []),
+                          [l for d in step.get("copies", []) for l in [f"== {d}"] + listing(logs_dir("cand") / d)]
+                          + (["== tree"] + ctree if step.get("tree_files") else []))
                 if sig is None:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("stdout", normalize_log(r[1]), normalize_log(c[1])),
                              ("log", normalize_log(case_subst(case, r[2])), normalize_log(case_subst(case, c[2]))),
                              ("clears", clears("ref"), clears("cand")),
                              ("log files", files_text(rfiles, normalize_log), files_text(cfiles, normalize_log)),
-                             ("database", dump("ref"), dump("cand"))]
+                             ("copies", copies[0], copies[1]),
+                             ("database", *((mask_ctimes(dump("ref")), mask_ctimes(dump("cand"))) if state is not None
+                                            else (dump("ref"), dump("cand"))))]
                     if running:
-                        parts = [(what, run_clock_norm(x, what in ("log files", "database")),
-                                  run_clock_norm(y, what in ("log files", "database"))) for what, x, y in parts]
+                        parts = [(what, run_clock_norm(x, what in ("log files", "database", "copies")),
+                                  run_clock_norm(y, what in ("log files", "database", "copies"))) for what, x, y in parts]
                     elif RUN_STARTS:
                         parts = [(what, [run_times(l) for l in x], [run_times(l) for l in y]) if what == "database"
                                  else (what, x, y) for what, x, y in parts]
@@ -745,7 +809,7 @@ def main() -> int:
                 expect, fix_ref = step.get("expect", {}), step.get("fix_ref", {})
                 if (expect or fix_ref) and not (step.get("fixed") or case.get("fixed")):
                     raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
-                names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles",
+                names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles", "copies": "copies",
                          "stdout": "stdout", "variables": "vars", "database": "database", "clears": "clears"}
 
                 def corrected(what, x):

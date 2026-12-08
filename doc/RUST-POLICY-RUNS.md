@@ -201,6 +201,22 @@ next starts. The first three cannot change a file.
 5. **6e, actions that copy.** `common.copy`, `sendfile`, `gzip`,
    `backup` archive (to a backend directory), `lhsm` archive (the fake
    MDT records the HSM requests instead of a coordinator).
+   **First part done (2026-12-08): the built-in copies.**
+   `common.copy`, `common.sendfile` and `common.gzip` in `actions.rs`
+   (builtin_copy: the `targetpath`, `compress`, `nosync`, `copyback` and
+   `mkdir` parameters; zlib through the same C library, so a compressed
+   copy is the same bytes; the copy's owner, mode and times; mkdir_recurse
+   under the filesystem's root). Compared with C (v1.2.0): 13 cases, 27
+   steps (`scan-cases/stage6e-copies.toml`), what each side wrote compared
+   entry by entry (scantest.py's `copies`: path, type, mode, owner, size,
+   mtime, contents' SHA-1, each side writing into its own `{logs}`
+   directory, `logs_dirs`; `tree_files` for the cases that write in the
+   tree, with `reset_tree`, whose steps compare the database without the
+   entries' ctimes, which putting the tree back changes). Two C bugs fixed
+   (doc/RUST-PLAN.md); a third, not visible in a test: a compressed copy
+   was synced before its last data were written. Still to do in 6e: the
+   `backup` archive, the `lhsm` archive, and the checks of outstanding
+   actions (`check_actions_on_startup`, `check_actions_interval`).
 6. **6f, actions that delete.** `common.unlink`, `common.rmdir` (empty
    and recursive policies), `common.move`, `lhsm` release and remove,
    `backup` remove, the templates' purge policies. **Starts only after

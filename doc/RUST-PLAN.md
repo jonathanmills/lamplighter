@@ -786,6 +786,26 @@ of 2026-12-07); each has a case that checks the correct result.
   pool run), C's message gave the blocks done and the target's plain
   block count (0) instead: "104 blocks in target device/0 targeted". It
   gives the target devices' blocks done and targeted (Lustre cases).
+- **`common.sendfile` failed, or not, as a stale errno said** (stage
+  6e). C took sendfile()'s return value, the count of bytes copied, for an
+  error code, and returned -errno: the action failed with whatever error
+  an earlier call left ("Failed to sendfile(...): Resource temporarily
+  unavailable"), or succeeded when errno happened to be 0 ("Failed to
+  sendfile(...): Success"); a failed copy kept its data but got no owner,
+  mode or times. It also made a single call (sendfile copies at most
+  2 GiB) and asked fallocate() for 0 bytes for an empty file (EINVAL). The
+  Rust copy loops until the whole file is copied. The correct result is
+  C's `common.copy` (`scan-cases/stage6e-copies.toml`).
+- **A compressed copy back always failed** (stage 6e). With `copyback`
+  and `compress`, C flushed the zlib stream that reads the compressed
+  source (gzflush on a read stream, which zlib refuses) after writing the
+  data: "compression error", the action counted as failed. The stream is
+  only closed (`scan-cases/stage6e-copies.toml`).
+- **A compressed copy was synced before its end was written** (stage
+  6e, not visible in a test). C called fdatasync() on the target before
+  closing the compression stream, which writes the stream's last data: a
+  crash after the action could lose the end of an archived copy that was
+  reported done. The stream is closed, then the target synced.
 - **A status manager's attributes never reached an action's command**
   (stage 6d). C loads only the attributes of the standard placeholders
   (`{path}`, `{size}`... : params_mask) for a policy run, so a command

@@ -5,7 +5,9 @@
 // run_command, cb_collect_stdout), src/modules/common_actions.c
 // (common_log), src/modules/alerter.c, src/modules/checker.c,
 // src/modules/basic.c, src/modules/modeguard.c (enforce_mode) and
-// src/common/rbh_misc.c (print_attrs).
+// src/common/rbh_misc.c (print_attrs, create_parent_of, mkdir_recurse),
+// and common_actions.c's copies and mod_internal.c's builtin_copy (stage
+// 6e).
 
 //! The actions of a policy run that change no data (stage 6d,
 //! doc/RUST-POLICY-RUNS.md): `common.log`, external commands, the
@@ -18,7 +20,7 @@ use crate::run::{Ectx, ParamTable, PostAction};
 use lamplighter_config::attrs::*;
 use lamplighter_config::cat;
 use lamplighter_config::cvt::{format_duration_float, format_file_size};
-use lamplighter_config::logs::{self, LVL_DEBUG, LVL_EVENT, LVL_MAJOR};
+use lamplighter_config::logs::{self, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_FULL, LVL_MAJOR};
 use lamplighter_config::policies::Action;
 use lamplighter_config::smcfg::SmConfig;
 use lamplighter_listmgr::attrset::AttrSet;
@@ -26,7 +28,8 @@ use lamplighter_listmgr::fsinfo::EntryId;
 
 /// The action functions translated: a policy naming another one is refused
 /// before its run starts
-pub const ACTIONS: &[&str] = &["common.log", "alerter.alert", "modeguard.enforce_mode"];
+pub const ACTIONS: &[&str] = &["common.log", "alerter.alert", "modeguard.enforce_mode", "common.copy",
+                                "common.sendfile", "common.gzip"];
 /// The status managers whose part in an action is translated (none: no
 /// status manager)
 pub const STATUS_MANAGERS: &[&str] = &["basic", "checker", "alerter", "modeguard"];
@@ -109,6 +112,9 @@ impl PolicyInfo {
             b"common.log" => self.common_log(id, a, params, after),
             b"alerter.alert" => self.alerter_alert(id, a, params),
             b"modeguard.enforce_mode" => self.modeguard_enforce_mode(id, a, after),
+            b"common.copy" => self.common_copy(a, params, after, 0),
+            b"common.sendfile" => self.common_copy(a, params, after, CP_USE_SENDFILE),
+            b"common.gzip" => self.common_copy(a, params, after, CP_COMPRESS),
             _ => unreachable!("action '{}' is refused before a run", String::from_utf8_lossy(name)),
         }
     }
@@ -393,4 +399,337 @@ impl PolicyInfo {
         }
         o
     }
+}
+
+// --- the built-in copies (stage 6e) --------------------------------------------
+
+const CP_TAG: &str = "cp";
+const MKDIR_TAG: &str = "MkDir";
+/// copy_flags_e
+const CP_COMPRESS: u32 = 1 << 0;
+const CP_USE_SENDFILE: u32 = 1 << 1;
+const CP_NO_SYNC: u32 = 1 << 2;
+const CP_COPYBACK: u32 = 1 << 3;
+const CP_MKDIR: u32 = 1 << 4;
+const Z_OK: libc::c_int = 0;
+
+// zlib, as the C modules use it (the same gzip stream, byte for byte)
+#[link(name = "z")]
+extern "C" {
+    fn gzdopen(fd: libc::c_int, mode: *const libc::c_char) -> *mut libc::c_void;
+    fn gzread(gz: *mut libc::c_void, buf: *mut libc::c_void, len: libc::c_uint) -> libc::c_int;
+    fn gzwrite(gz: *mut libc::c_void, buf: *const libc::c_void, len: libc::c_uint) -> libc::c_int;
+    fn gzclose(gz: *mut libc::c_void) -> libc::c_int;
+}
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+fn cpath(p: &[u8]) -> std::ffi::CString {
+    std::ffi::CString::new(lamplighter_config::cstr(p)).expect("no NUL")
+}
+
+/// "%#x"
+fn alt_hex(v: u32) -> String {
+    if v == 0 { "0".to_string() } else { format!("{v:#x}") }
+}
+
+/// cp_params2flags
+fn cp_params2flags(params: &ParamTable) -> u32 {
+    let mut flg = 0;
+    for (name, f) in [("compress", CP_COMPRESS), ("nosync", CP_NO_SYNC), ("copyback", CP_COPYBACK),
+                      ("mkdir", CP_MKDIR)] {
+        if params.get(name.as_bytes()).is_some_and(|v| lamplighter_config::cvt::str2bool(&v) == 1) {
+            flg |= f;
+        }
+    }
+    flg
+}
+
+impl PolicyInfo {
+    fn cp_log(&self, level: i32, msg: &[u8]) {
+        logs::display(&self.env.log, level, CP_TAG, msg);
+    }
+
+    /// common_copy, common_sendfile, common_gzip (`extra`: CP_USE_SENDFILE,
+    /// CP_COMPRESS)
+    fn common_copy(&self, a: &AttrSet, params: &ParamTable, after: &mut PostAction, extra: u32) -> i32 {
+        let flags = cp_params2flags(params);
+        let target = params.get(b"targetpath");
+        let oflg = if flags & CP_COPYBACK != 0 { libc::O_WRONLY } else { libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC };
+        let (Some(target), true) = (target, a.has(ATTR_INDEX_FULLPATH)) else {
+            self.cp_log(LVL_MAJOR, if extra == CP_COMPRESS {
+                b"Missing mandatory attribute to perform file copy (fullpath or targetpath)".as_slice()
+            } else {
+                b"Missing mandatory attribute to perform file copy (fullpath or backendpath)"
+            });
+            return -libc::EINVAL;
+        };
+        let rc = self.builtin_copy(lamplighter_config::cstr(&a.fullpath), lamplighter_config::cstr(&target), oflg,
+            flags & CP_COPYBACK == 0, flags | extra);
+        *after = PostAction::Update;
+        rc
+    }
+
+    /// builtin_copy: 0 or a negative errno
+    fn builtin_copy(&self, src: &[u8], dst: &[u8], oflags: i32, save_attrs: bool, flags: u32) -> i32 {
+        logs::display(&self.env.log, LVL_DEBUG, "Mod", &cat!(b"builtin_copy('", src, b"', '", dst,
+            format!("', oflg={}, save_attrs={}, flags={})", alt_hex(oflags as u32), save_attrs as i32,
+                alt_hex(flags)).as_bytes()));
+        let (csrc, cdst) = (cpath(src), cpath(dst));
+        // SAFETY: open(2) on a NUL-terminated path
+        let src_fd = unsafe { libc::open(csrc.as_ptr(), libc::O_RDONLY | libc::O_NOATIME) };
+        if src_fd < 0 {
+            let e = errno();
+            self.cp_log(LVL_MAJOR, &cat!(b"Can't open ", src, format!(" for read: {}", crate::strerror(e)).as_bytes()));
+            return -e;
+        }
+        // SAFETY: a zeroed stat filled by fstat(2) on an open descriptor
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let mut rc = 0;
+        if unsafe { libc::fstat(src_fd, &mut st) } != 0 {
+            rc = -errno();
+            self.cp_log(LVL_MAJOR, &cat!(b"Failed to stat ", src, format!(": {}", crate::strerror(-rc)).as_bytes()));
+        }
+        if rc == 0 && flags & CP_MKDIR != 0 {
+            let r = self.create_parent_of(dst);
+            if r != 0 && r != -libc::EEXIST {
+                rc = r;
+            }
+        }
+        if rc == 0 {
+            // SAFETY: open(2) on a NUL-terminated path
+            let dst_fd = unsafe { libc::open(cdst.as_ptr(), oflags, (st.st_mode & 0o7777) as libc::c_uint) };
+            if dst_fd < 0 {
+                rc = -errno();
+                self.cp_log(LVL_MAJOR, &cat!(b"Can't open ", dst,
+                    format!(" for write: {}", crate::strerror(-rc)).as_bytes()));
+            } else {
+                rc = if flags & CP_COMPRESS == 0 && flags & CP_USE_SENDFILE != 0 {
+                    self.copy_sendfile(src, dst, src_fd, dst_fd, &st, flags)
+                } else {
+                    self.copy_standard(src, dst, src_fd, dst_fd, &st, flags)
+                };
+                // SAFETY: closing the descriptor opened above
+                if unsafe { libc::close(dst_fd) } != 0 && rc == 0 {
+                    let e = errno();
+                    rc = if e != 0 { -e } else { -libc::EIO };
+                    self.cp_log(LVL_MAJOR, &cat!(b"close failed on ", dst,
+                        format!(": {}", crate::strerror(-rc)).as_bytes()));
+                }
+            }
+        }
+        // SAFETY: closing the descriptor opened above
+        unsafe { libc::close(src_fd) };
+        if rc == 0 && save_attrs {
+            rc = file_clone_attrs(&cdst, &st);
+        }
+        rc
+    }
+
+    /// builtin_copy_standard, with zlib for gzip: the target compressed
+    /// (an archive), or the source uncompressed (`copyback`). (C synced the
+    /// target before closing the compression stream, whose last data were
+    /// written after the sync; and it flushed the stream that reads a
+    /// compressed source, which zlib refuses, so a compressed copy back
+    /// always failed with "compression error". Fixed: the stream is closed,
+    /// then the target synced.)
+    fn copy_standard(&self, src: &[u8], dst: &[u8], src_fd: i32, dst_fd: i32, src_st: &libc::stat, flags: u32) -> i32 {
+        let compressed_src = flags & CP_COMPRESS != 0 && flags & CP_COPYBACK != 0;
+        let compress_dst = flags & CP_COMPRESS != 0 && flags & CP_COPYBACK == 0;
+        let mut gz: *mut libc::c_void = std::ptr::null_mut();
+        if compressed_src || compress_dst {
+            // SAFETY: dup(2) of an open descriptor, which gzdopen then owns
+            let fd = unsafe { libc::dup(if compressed_src { src_fd } else { dst_fd }) };
+            gz = unsafe { gzdopen(fd, if compressed_src { c"rb".as_ptr() } else { c"wb".as_ptr() }) };
+            if gz.is_null() {
+                self.cp_log(LVL_MAJOR, b"Failed to initialize decompression stream");
+                // SAFETY: the duplicate above, which gzdopen did not take
+                unsafe { libc::close(fd) };
+                return -libc::EIO;
+            }
+        }
+        let mut rc = 0;
+        // SAFETY: a zeroed stat filled by fstat(2) on an open descriptor
+        let mut dst_st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(dst_fd, &mut dst_st) } != 0 {
+            rc = -errno();
+            self.cp_log(LVL_MAJOR, &cat!(b"Failed to stat ", dst, format!(": {}", crate::strerror(-rc)).as_bytes()));
+        }
+        if rc == 0 {
+            let io_size = (src_st.st_blksize.max(dst_st.st_blksize)) as usize;
+            self.cp_log(LVL_DEBUG, format!("using IO size = {io_size}").as_bytes());
+            let mut buf = vec![0u8; io_size];
+            loop {
+                // SAFETY: reading into a buffer of io_size bytes
+                let r = unsafe {
+                    if compressed_src {
+                        gzread(gz, buf.as_mut_ptr() as *mut libc::c_void, io_size as libc::c_uint) as isize
+                    } else {
+                        libc::read(src_fd, buf.as_mut_ptr() as *mut libc::c_void, io_size)
+                    }
+                };
+                if r < 0 {
+                    rc = -errno();
+                    break;
+                }
+                if r == 0 {
+                    break;
+                }
+                // SAFETY: writing the r bytes just read
+                let w = unsafe {
+                    if compress_dst {
+                        gzwrite(gz, buf.as_ptr() as *const libc::c_void, r as libc::c_uint) as isize
+                    } else {
+                        libc::write(dst_fd, buf.as_ptr() as *const libc::c_void, r as usize)
+                    }
+                };
+                if w < 0 {
+                    rc = -errno();
+                    self.cp_log(LVL_MAJOR, &cat!(b"Copy error (", src, b" -> ", dst,
+                        format!("): {}", crate::strerror(-rc)).as_bytes()));
+                    break;
+                } else if w < r {
+                    self.cp_log(LVL_MAJOR, &cat!(b"Short write on ", dst, b", aborting copy"));
+                    rc = -libc::EAGAIN;
+                    break;
+                }
+            }
+        }
+        if !gz.is_null() {
+            // SAFETY: closing the stream opened above (and its descriptor)
+            if unsafe { gzclose(gz) } != Z_OK && rc == 0 {
+                let e = errno();
+                rc = if e != 0 { -e } else { -libc::EIO };
+                // (C named the source in both directions)
+                self.cp_log(LVL_MAJOR, &cat!(b"close failed on ", if compress_dst { dst } else { src },
+                    b": error closing compression stream"));
+            }
+        }
+        if rc == 0 {
+            rc = flush_data(src_fd, dst_fd, flags);
+        }
+        rc
+    }
+
+    /// builtin_copy_sendfile. (C took sendfile's count of bytes copied
+    /// for an error, failing every copy of a non-empty file, made one call
+    /// (at most 2 GiB are copied by one), and asked fallocate for 0 bytes,
+    /// an error, for an empty file. Fixed.)
+    fn copy_sendfile(&self, src: &[u8], dst: &[u8], src_fd: i32, dst_fd: i32, st: &libc::stat, flags: u32) -> i32 {
+        let size = st.st_size as i64;
+        // SAFETY: fallocate(2) on an open descriptor
+        if size > 0 && unsafe { libc::fallocate(dst_fd, 0, 0, size) } != 0 {
+            let e = errno();
+            self.cp_log(LVL_MAJOR, &cat!(b"Failed to fallocate ", dst, format!(": {}", crate::strerror(e)).as_bytes()));
+            return -e;
+        }
+        let mut done: i64 = 0;
+        while done < size {
+            // SAFETY: sendfile(2) between open descriptors, from the
+            // current offset
+            let n = unsafe { libc::sendfile(dst_fd, src_fd, std::ptr::null_mut(), (size - done) as usize) };
+            if n < 0 {
+                let e = errno();
+                self.cp_log(LVL_MAJOR, &cat!(b"Failed to sendfile(", src, b"->", dst,
+                    format!("): {}", crate::strerror(e)).as_bytes()));
+                return -e;
+            }
+            if n == 0 {
+                break;
+            }
+            done += n as i64;
+        }
+        flush_data(src_fd, dst_fd, flags)
+    }
+
+    /// create_parent_of: the directories above `child`, created as needed
+    /// (under the filesystem's root only); 0, -EEXIST or an error
+    pub(crate) fn create_parent_of(&self, child: &[u8]) -> i32 {
+        let dir = match child.iter().rposition(|&c| c == b'/') {
+            None => b".".to_vec(),
+            Some(0) => b"/".to_vec(),
+            Some(i) => child[..i].to_vec(),
+        };
+        self.mkdir_recurse(&dir, 0o750)
+    }
+
+    /// mkdir_recurse
+    fn mkdir_recurse(&self, full: &[u8], mode: u32) -> i32 {
+        let fs = lamplighter_config::cstr(&self.env.g.fs_path);
+        let mk = |level: i32, msg: &[u8]| logs::display(&self.env.log, level, MKDIR_TAG, msg);
+        if !full.starts_with(fs) {
+            mk(LVL_MAJOR, &cat!(b"Error: '", full, b"' in not under filesystem root '", fs, b"'"));
+            return -libc::EINVAL;
+        }
+        let rest = &full[fs.len()..];
+        if rest.is_empty() {
+            return -libc::EEXIST;
+        }
+        if rest[0] != b'/' {
+            mk(LVL_MAJOR, &cat!(b"Error: '", full, b"' in not under filesystem root '", fs, b"'"));
+            return -libc::EINVAL;
+        }
+        let mut pos = fs.len() + 1;
+        while let Some(o) = full[pos..].iter().position(|&c| c == b'/') {
+            let part = &full[..pos + o];
+            let cp = cpath(part);
+            // SAFETY: lstat(2) and mkdir(2) on a NUL-terminated path
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::lstat(cp.as_ptr(), &mut st) } != 0 && errno() == libc::ENOENT {
+                mk(LVL_FULL, &cat!(b"mkdir(", part, b")"));
+                if unsafe { libc::mkdir(cp.as_ptr(), mode as libc::mode_t) } != 0 && errno() != libc::EEXIST {
+                    let e = errno();
+                    mk(LVL_CRIT, &cat!(b"mkdir(", part, format!(") failed: {}", crate::strerror(e)).as_bytes()));
+                    return -e;
+                }
+            }
+            pos += o + 1;
+        }
+        mk(LVL_FULL, &cat!(b"mkdir(", full, b")"));
+        let cp = cpath(full);
+        // SAFETY: mkdir(2) on a NUL-terminated path
+        if unsafe { libc::mkdir(cp.as_ptr(), mode as libc::mode_t) } != 0 {
+            let e = errno();
+            if e == libc::EEXIST {
+                return -libc::EEXIST;
+            }
+            mk(LVL_CRIT, &cat!(b"mkdir(", full, format!(") failed: {}", crate::strerror(e)).as_bytes()));
+            return -e;
+        }
+        0
+    }
+}
+
+/// flush_data: the source dropped from the page cache, the target synced
+/// (unless `nosync`) and dropped
+fn flush_data(src_fd: i32, dst_fd: i32, flags: u32) -> i32 {
+    // SAFETY: advice and sync calls on open descriptors
+    unsafe {
+        libc::posix_fadvise(src_fd, 0, 0, libc::POSIX_FADV_DONTNEED);
+        if flags & CP_NO_SYNC == 0 && libc::fdatasync(dst_fd) < 0 {
+            return -errno();
+        }
+        libc::posix_fadvise(dst_fd, 0, 0, libc::POSIX_FADV_DONTNEED);
+    }
+    0
+}
+
+/// file_clone_attrs: the source's owner, mode and times on the copy
+fn file_clone_attrs(tgt: &std::ffi::CStr, st: &libc::stat) -> i32 {
+    // SAFETY: metadata calls on a NUL-terminated path
+    unsafe {
+        if libc::lchown(tgt.as_ptr(), st.st_uid, st.st_gid) != 0 {
+            return -errno();
+        }
+        if libc::chmod(tgt.as_ptr(), st.st_mode & 0o7777) != 0 {
+            return -errno();
+        }
+        let tb = libc::utimbuf { actime: st.st_atime, modtime: st.st_mtime };
+        if libc::utime(tgt.as_ptr(), &tb) != 0 {
+            return -errno();
+        }
+    }
+    0
 }

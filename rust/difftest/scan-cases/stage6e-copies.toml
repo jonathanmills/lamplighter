@@ -1,0 +1,375 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6e (doc/RUST-POLICY-RUNS.md): policy actions that copy data, side
+# by side with the C engine (v1.2.0): common.copy, common.sendfile and
+# common.gzip with their parameters (targetpath, compress, nosync,
+# copyback, mkdir). The copies go to each side's {logs}/copy (`copies`
+# compares them: modes, owners, times, contents), with the tripwire on the
+# tree; the cases that write in the tree (mkdir, copyback) run without it,
+# the tree put back between the sides (`reset_tree`) and compared as each
+# side left it (`tree_files`). Compared as in stage6d-actions.toml.
+
+
+[[case]]
+name = "copies: common.copy"
+tree = "cp1"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/copy/{name}\"; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: common.copy, nosync"
+tree = "cp2"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/copy/{name}\"; nosync = yes; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: common.copy over existing copies"
+tree = "cp3"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/copy/{name}\"; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all", "--force-all"]
+
+[[case]]
+name = "copies: common.gzip"
+tree = "cp4"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.gzip;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/copy/{name}\"; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: common.copy with compress = yes"
+tree = "cp5"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/copy/{name}.gz\"; compress = yes; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: common.sendfile"
+tree = "cp6"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.sendfile;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/copy/{name}\"; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "C's sendfile copy took sendfile()'s count of bytes copied for an error (a failure, or not, as a stale errno said: 'Failed to sendfile(...): Success'), made one call (at most 2 GiB), and asked fallocate() for 0 bytes for an empty file; the copies that 'failed' kept no times or owner"
+fix_replace = [["default_action = common.sendfile;", "default_action = common.copy;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+[case.step.fix_ref]
+log = [["^cp \\| using IO size = \\d+$", ""], ["^(Mod \\| builtin_copy\\(.*, flags=)0\\)$", "\\g<1>0x2)"], ["^(cleanup \\| \\S+: action: common\\.)copy$", "\\g<1>sendfile"]]
+
+[[case]]
+name = "copies: a copy without targetpath"
+tree = "cp7"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: a target directory that does not exist"
+tree = "cp8"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/none/{name}\"; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: mkdir outside the filesystem"
+tree = "cp9"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{logs}/copy/sub/{name}\"; mkdir = yes; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: mkdir in the filesystem"
+tree = "cp10"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{fsroot}/backup/x/{name}\"; mkdir = yes; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+tripwire = false
+reset_tree = true
+tree_files = true
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: rule targets and a fileclass's parameters"
+tree = "cp11"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = common.gzip;\n        action_params { targetpath = \"{logs}/copy/{name}.gz\"; }\n        condition { last_access > 1h }\n    }\n    rule default {\n        action_params { targetpath = \"{logs}/copy/{rule}-{name}\"; }\n        condition { last_access > 1h }\n    }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "copies: copyback: a compressed file into an existing one"
+tree = "cp12"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+printf 'compressed text\n' | gzip -n > c/z.gz && touch -d @1795000000 c/z.gz && : > c/z.gz.out
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.gzip;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{path}.out\"; copyback = yes; }\n}\ncleanup_rules {\n    rule gz { target_fileclass = gz; condition = true; }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFileClass gz { definition { name == \"*.gz\" } }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "C flushed the stream that reads a compressed source (gzflush on a read stream, which zlib refuses): a compressed copy back always failed ('compression error'), after writing the data"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+tripwire = false
+reset_tree = true
+tree_files = true
+args = ["--run=cleanup", "--target=all"]
+[case.step.fix_ref]
+log = [["^cleanup \\| Error applying action on entry .*: Input/output error$", ""], ["^cp \\| compression error for .*$", ""], ["^(cleanup \\| Policy run summary: time=<t>; target=all; )0 successful actions \\(<rate>/sec\\); volume: 0 \\(<rate>/sec\\); 0 entries skipped; 1 errors\\.$", "\\g<1>1 successful actions (<rate>/sec); volume: 36 (<rate>/sec); 0 entries skipped; 0 errors."], ["^cleanup \\| done: none$", "cleanup | cleanup success for '/build/scantree/cp12/c/z.gz', matching rule 'gz' (fileset=gz), last_access 11.6d ago, size=36\ncleanup | done: 1 entries, total volume 36 (8 blocks)"]]
+logfiles = [["^== report$", "== report\ncleanup success for '/build/scantree/cp12/c/z.gz', matching rule 'gz' (fileset=gz), last_access 11.6d ago | size=36, last_access=1795000000"]]
+database = [["^cleanup_status\t0 successful actions, volume: 0; 0 entries skipped; 1 errors$", "cleanup_status\t1 successful actions, volume: 36; 0 entries skipped; 0 errors"]]
+
+[[case]]
+name = "copies: copyback: a plain file into an existing one"
+tree = "cp13"
+logs_dirs = ["copy"]
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+echo plain > c/p.txt && touch -d @1795000000 c/p.txt && : > c/p.txt.out
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.copy;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { targetpath = \"{path}.out\"; copyback = yes; }\n}\ncleanup_rules {\n    rule txt { target_fileclass = txt; condition = true; }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFileClass txt { definition { name == \"p.txt\" } }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+copies = ["copy"]
+tripwire = false
+reset_tree = true
+tree_files = true
+args = ["--run=cleanup", "--target=all"]
