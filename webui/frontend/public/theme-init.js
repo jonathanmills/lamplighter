@@ -5,7 +5,7 @@
   var t = "dark";
   try {
     var saved = localStorage.getItem("lamplighter-theme");
-    if (saved === "light" || saved === "blue") t = saved;
+    if (saved === "light" || saved === "blue" || saved === "solar") t = saved;
   } catch (e) {}
   document.documentElement.setAttribute("data-theme", t);
 })();

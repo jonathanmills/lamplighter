@@ -47,7 +47,7 @@ The first run downloads images and takes a few minutes. Later runs take seconds.
 - `./devenv.sh sql` opens a SQL shell on the Robinhood database.
 - `./devenv.sh test` runs the smoke test (19 checks covering LDAP, Keycloak and Robinhood/MariaDB).
 - `./devenv.sh webui-test` runs the back end's test suite: unit tests, plus integration tests that drive real logins through Keycloak and LDAP. Add pytest options after it, for example `./devenv.sh webui-test -k monitoring`.
-- `./devenv.sh shots` renders pages in headless Chromium (both themes, phone width) to `.shots/`, and reports console errors and layouts wider than the screen.
+- `./devenv.sh shots` renders pages in headless Chromium (every theme, phone width) to `.shots/`, and reports console errors and layouts wider than the screen.
 - `./devenv.sh down` stops everything but keeps the data. `./devenv.sh reset` wipes everything.
 
 ## Test identities (all passwords are test-only)

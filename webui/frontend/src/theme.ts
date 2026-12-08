@@ -2,13 +2,14 @@
 // Copyright (C) 2026 Jonathan Mills
 import { useEffect, useState } from "react";
 
-export type Theme = "dark" | "light" | "blue";
+export type Theme = "dark" | "light" | "blue" | "solar";
 export const THEMES: { key: Theme; label: string }[] = [
-  { key: "dark", label: "Dark" }, { key: "light", label: "Light" }, { key: "blue", label: "Blue" }];
+  { key: "dark", label: "Dark" }, { key: "light", label: "Light" }, { key: "blue", label: "Blue" },
+  { key: "solar", label: "Solar" }];
 
 export function currentTheme(): Theme {
   const t = document.documentElement.getAttribute("data-theme");
-  return t === "light" || t === "blue" ? t : "dark";
+  return t === "light" || t === "blue" || t === "solar" ? t : "dark";
 }
 
 /** Read a CSS custom property (design token) from the root element. */

@@ -107,7 +107,7 @@ There is a French connection too: the lamplighter (*l'allumeur de réverbères*)
 </table>
 
 <p align="center"><img src="doc/screenshots/sign-in.webp" alt="Sign-in page: single sign-on or directory password" width="60%"><br>
-<em>Sign in with single sign-on (Keycloak) or your directory password. Dark, Light and Blue themes; every page also works on a phone.</em></p>
+<em>Sign in with single sign-on (Keycloak) or your directory password. Dark, Light, Blue and Solar themes; every page also works on a phone.</em></p>
 
 #### The Blue theme
 

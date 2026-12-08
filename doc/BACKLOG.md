@@ -46,6 +46,7 @@ release.
    `lux-report` shows; recommended first), item 12 (the
    self-service deletion design, as a document), item 9 (users and groups
    from NSS versus LDAP, better after the real-site test).
+4. **The Solar theme (item 13)** is built and merged, waiting for 1.4.0.
 
 **Decided 2026-12-06 (firm, the maintainer's):**
 - Every user may always delete their own files (POSIX); Lamplighter
@@ -458,3 +459,22 @@ decides exactly as for `rm`), never as root: owning a file is not the POSIX
 right to delete it (that is write permission on its directory, and the
 sticky bit). Design questions are in `doc/policy-editor.md`, "Self-service
 deletion". Not before 1.0.
+
+---
+
+## 13. Solar theme (built 2026-12-08, for 1.4.0)
+
+A fourth theme, the maintainer's idea: a sunflower.
+- Faint warm yellow surfaces; the sidebar is petal yellow, inked in the
+  brown of the flower's central disc, with the lamp in disc brown.
+- Buttons and selections are disc brown; links are soft purple, so they
+  never read as body text.
+- Charts lead with orange, soft purple and faded red, with teal and blue
+  between the warm hues; age bands run from honey to disc brown.
+- Warnings are burnt orange, apart from the browns.
+- Choose it in the user menu (Dark · Light · Blue · Solar).
+
+Contrast: text 14.1:1, links 7.9:1, sidebar text 7.0:1 at its deepest
+point. The categorical palette passes the lightness, chroma, adjacent CVD
+(>= 9.0) and normal-vision (>= 18.7) checks against the panel, and every
+slot is at least 3:1. New feature, so it ships with 1.4.0, not 1.3.x.

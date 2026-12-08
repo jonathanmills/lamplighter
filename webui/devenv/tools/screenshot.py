@@ -3,7 +3,7 @@
 """Render web UI pages in headless Chromium and save screenshots.
 
 Run with ./devenv.sh shots. It signs in with the LDAP form as each test
-user, captures pages in both themes and at phone width, and reports any
+user, captures pages in each theme and at phone width, and reports any
 browser console errors (for example CSP violations).
 
 With --docs (./devenv.sh docshots) it renders the README gallery
@@ -63,6 +63,13 @@ SHOTS = [
     ("dave", "/triage", "blue", 1440, "triage-blue"),
     ("carol", "/reports/new", "blue", 1440, "report-editor-blue"),
     ("dave", "/", "blue", 400, "overview-phone-blue"),
+    ("dave", "/", "solar", 1440, "overview-solar"),
+    ("dave", "/usage?view=groups", "solar", 1440, "groups-solar"),
+    ("carol", "/reports/{report}", "solar", 1440, "report-solar"),
+    ("carol", "/cold", "solar", 1440, "cold-solar"),
+    ("dave", "/triage", "solar", 1440, "triage-solar"),
+    ("carol", "/reports/new", "solar", 1440, "report-editor-solar"),
+    ("dave", "/", "solar", 400, "overview-phone-solar"),
     ("dave", "/admin/audit", "dark", 1440, "audit-dark"),
     ("dave", "/admin/audit?outcome=denied", "light", 1440, "audit-light-denied"),
     ("dave", "/policy-editor", "dark", 1440, "policy-editor-dark"),

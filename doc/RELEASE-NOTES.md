@@ -1,5 +1,24 @@
 # Lamplighter release notes
 
+## Unreleased (planned for 1.4.0)
+
+### A Solar theme for the web UI
+
+A fourth theme, warm from edge to edge: a sunflower. Choose it in the
+user menu (Dark · Light · Blue · Solar); the choice is remembered and
+applied before the page first draws.
+
+- Faint warm yellow surfaces, a petal-yellow sidebar inked in the brown
+  of the flower's disc, brown buttons and selections, and purple links.
+- Charts lead with orange, soft purple and faded red, with teal and blue
+  between the warm hues so neighbouring series stay apart, also for
+  colour-blind readers.
+- Text contrast is checked: 14.1:1 for text, 7.9:1 for links, and at
+  least 5.0:1 for the sidebar's labels.
+- Dark, Light and Blue look exactly as before.
+- **Known issue (as for Blue):** the sign-in page, which the server draws
+  before a theme is known, uses the dark styling in every theme.
+
 ## 1.3.2 (2026-12-07)
 
 Two packaging fixes, found when 1.3.1 was installed on a real system.
