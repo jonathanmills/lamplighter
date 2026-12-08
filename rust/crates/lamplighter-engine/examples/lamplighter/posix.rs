@@ -522,8 +522,8 @@ pub fn main() {
     let once = once || flags & policy::RUNFLG_ONCE != 0;
     // not translated yet: the actions that copy or delete data and the
     // status managers that drive them (6e, 6f), the runs on deleted
-    // entries (6f), the test module's scheduler, and the checks of
-    // outstanding actions (lhsm's and backup's, 6e)
+    // entries (6f), the test module's scheduler, and the daemon's periodic
+    // checks of outstanding actions (6g)
     let acting = flags & (policy::RUNFLG_CHECK_ONLY | policy::RUNFLG_DRY_RUN) == 0;
     let runcfgs = loaded.runcfg.clone().unwrap_or_default();
     for r in &runs {
@@ -565,14 +565,13 @@ pub fn main() {
                 entry). Use last_access, last_mod, creation or size.\n"));
             std::process::exit(libc::EINVAL);
         }
-        if c.schedulers.iter().any(|(_, s)| matches!(s, lamplighter_config::runcfg::SchedConfig::Sleeper { .. })) {
-            eprintln!("lamplighter (Rust, test-only): the test module's scheduler (test.sleeper) is not translated");
+        if descr.status_current.is_some() && !once && c.check_action_status_delay != 0 {
+            eprintln!("lamplighter (Rust, test-only): the daemon's periodic checks of outstanding actions \
+                (check_actions_interval) come with the daemon (stage 6g)");
             std::process::exit(95);
         }
-        if descr.status_current.is_some() && (c.check_action_status_on_startup
-            || (!once && c.check_action_status_delay != 0)) {
-            eprintln!("lamplighter (Rust, test-only): the checks of outstanding actions (check_actions_on_startup, \
-                check_actions_interval) are not translated yet (stage 6e)");
+        if c.schedulers.iter().any(|(_, s)| matches!(s, lamplighter_config::runcfg::SchedConfig::Sleeper { .. })) {
+            eprintln!("lamplighter (Rust, test-only): the test module's scheduler (test.sleeper) is not translated");
             std::process::exit(95);
         }
     }

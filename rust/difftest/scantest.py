@@ -373,18 +373,19 @@ def dump(side: str) -> list[str]:
     return text.replace(str(logs_dir(side)), "<logs>").splitlines()
 
 
-def mask_ctimes(lines: list[str]) -> list[str]:
+def mask_ctimes(side: str, lines: list[str]) -> list[str]:
     """ENTRIES.last_mdchange (the ctime) as "<ctime>": in a `reset_tree`
-    step, putting the tree back for the candidate changes the ctimes"""
-    head = next((l for l in lines if l.startswith("id\t") and "last_mdchange" in l), None)
-    if head is None:
+    step, putting the tree back for the candidate changes the ctimes (the
+    column's place from the table's columns: the dump has no header)"""
+    cols = [l.split("\t")[0] for l in mysql("-e", "SHOW COLUMNS FROM ENTRIES", db=DBS[side]).splitlines()]
+    if "last_mdchange" not in cols:
         return lines
-    col, n = head.split("\t").index("last_mdchange"), len(head.split("\t"))
+    col, n = cols.index("last_mdchange"), len(cols)
     out, section = [], None
     for line in lines:
         if line.startswith("== "):
             section = line[3:]
-        elif section == "ENTRIES" and line != head:
+        elif section == "ENTRIES":
             f = line.split("\t")
             if len(f) == n:
                 f[col] = "<ctime>"
@@ -783,7 +784,7 @@ def main() -> int:
                              ("clears", clears("ref"), clears("cand")),
                              ("log files", files_text(rfiles, normalize_log), files_text(cfiles, normalize_log)),
                              ("copies", copies[0], copies[1]),
-                             ("database", *((mask_ctimes(dump("ref")), mask_ctimes(dump("cand"))) if state is not None
+                             ("database", *((mask_ctimes("ref", dump("ref")), mask_ctimes("cand", dump("cand"))) if state is not None
                                             else (dump("ref"), dump("cand"))))]
                     if running:
                         parts = [(what, run_clock_norm(x, what in ("log files", "database", "copies")),

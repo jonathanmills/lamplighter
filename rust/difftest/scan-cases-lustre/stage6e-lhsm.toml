@@ -102,3 +102,57 @@ args = ["--run=lhsm_archive", "--target=all"]
 log = [["^lhsm \\| action ARCHIVE, fid=\\[\\S+\\], archive_id=0, parameters=''$", "lhsm | Invalid archive_id '-2': index expected"], ["^(lhsm_archive \\| Error applying action on entry \\S+/)new2(: Invalid argument)$", "\\g<1>new1\\g<2>\\n\\g<1>new2\\g<2>"], ["^(lhsm_archive \\| Policy run summary: time=<t>; target=all; )1 successful actions \\(<rate>/sec\\); volume: 5 \\(<rate>/sec\\); 0 entries skipped; 1 errors\\.$", "\\g<1>0 successful actions (<rate>/sec); volume: 0 (<rate>/sec); 0 entries skipped; 2 errors."], ["^lhsm_archive \\| done: 1 entries, .*$", "lhsm_archive | done: none"], ["^lhsm_archive \\| lhsm_archive success for .*$", ""]]
 logfiles = [["^lhsm_archive success for .*$", ""], ["^== hsmreq$", "== hsmreq (missing)"], ["^ARCHIVE archive=0 .*$", ""]]
 database = [["^root\\troot\\tfile\\tarchiving\\t\\t5\\t8\\t1\\t0\\t1\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\t0$", ""], ["^root\\troot\\tfile\\tnew\\t\\t7\\t16\\t2\\t0\\t2\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\t0$", "root\troot\tfile\tnew\t\t12\t24\t3\t0\t3\t0\t0\t0\t0\t0\t0\t0\t0"], ["^(0x\\S+\\troot\\troot\\t.*\\t\\+bad\\+small_files\\+\\t<now>\\t)archiving\\t", "\\g<1>new\\t"], ["^lhsm_archive_status\\t1 successful actions, volume: 5; 0 entries skipped; 1 errors$", "lhsm_archive_status\t0 successful actions, volume: 0; 0 entries skipped; 2 errors"]]
+
+[[case]]
+name = "lhsm archive: outstanding actions checked at the start"
+tree = "lhsmarch5"
+prepare = """
+mkdir sub && for f in new1 new2 mod sync rel noarch; do echo $f > $f; done
+echo x > sub/inner && ln -s sync link
+touch -h -d @1790000000 * sub/inner
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    ln "$f" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; done
+"""
+hsm = "mod 0xb 1\nsync 0x9 1\nrel 0xd 2\nnoarch 0x21 0\n"
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/lhsm.inc\"\nlhsm_archive_trigger { trigger_on = periodic; check_interval = 1h; }\nlhsm_archive_parameters { nb_threads = 1; check_actions_on_startup = yes; action_timeout = 10min; }\nlhsm_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+args = ["--run=lhsm_archive", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+hsm = "new1 0x9 0\nnew2 0x1 0 10\nmod 0x3 1\nsub/inner 0x9 0\nsync 0x9 1\nrel 0xd 2\nnoarch 0x21 0\n"
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm sub/inner
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    ln "$f" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; done
+"""
+args = ["--run=lhsm_archive", "--once"]
+
+[[case]]
+name = "lhsm archive: outstanding actions, not older than the timeout"
+tree = "lhsmarch6"
+prepare = """
+mkdir sub && for f in new1 new2 mod sync rel noarch; do echo $f > $f; done
+echo x > sub/inner && ln -s sync link
+touch -h -d @1790000000 * sub/inner
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    ln "$f" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; done
+"""
+hsm = "mod 0xb 1\nsync 0x9 1\nrel 0xd 2\nnoarch 0x21 0\n"
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/lhsm.inc\"\nlhsm_archive_trigger { trigger_on = periodic; check_interval = 1h; }\nlhsm_archive_parameters { nb_threads = 1; check_actions_on_startup = yes; action_timeout = 1h; }\nlhsm_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+args = ["--run=lhsm_archive", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+hsm = "new1 0x9 0\nnew2 0x1 0 10\nmod 0x3 1\nsub/inner 0x9 0\nsync 0x9 1\nrel 0xd 2\nnoarch 0x21 0\n"
+args = ["--run=lhsm_archive", "--once"]

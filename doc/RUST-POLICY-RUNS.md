@@ -233,13 +233,67 @@ next starts. The first three cannot change a file.
    entry by entry) and 4 `lhsm` cases, 9 steps
    (`scan-cases-lustre/stage6e-lhsm.toml`). Two C bugs fixed
    (doc/RUST-PLAN.md). The `backup` and `lhsm` releases and removals
-   stay refused until 6f. Still to do in 6e: the checks of outstanding
-   actions (`check_actions_on_startup`, `check_actions_interval`).
+   stay refused until 6f.
+   **Third part done (2026-12-08): the checks of outstanding actions at
+   the start** (`check_actions_on_startup`, check_current_actions: the
+   entries whose status is the policy's `status_current`, older than
+   `action_timeout`, read again from the filesystem and updated). 2
+   `lhsm` cases, 6 steps (`scan-cases-lustre/stage6e-lhsm.toml`: actions
+   finished, still running, failed, a file removed; the timeout). The
+   periodic checks (`check_actions_interval`) run only in the daemon and
+   come with 6g. **6e is done.**
 6. **6f, actions that delete.** `common.unlink`, `common.rmdir` (empty
    and recursive policies), `common.move`, `lhsm` release and remove,
    `backup` remove, the templates' purge policies. **Starts only after
    the maintainer has reviewed 6c to 6e and this sub-stage's test list.**
-7. **6g, the daemon.** `--run` with triggers inside the running daemon,
+   **Proposed test list (for review).** Every case side by side with C
+   (v1.2.0), comparing the tree left after the run (what was removed,
+   what stayed), the database (entries removed, names removed, SOFT_RM),
+   the logs, the report file and the exit code.
+   - *Harness first.* A deletion cannot be put back with the same inode
+     (the POSIX entry id; the stand-in's FIDs), so each side gets a tree
+     of its own, built by the same commands; the entry ids are compared
+     as the paths they name, not as numbers. The tripwire stays on for
+     every dry-run step (no unlink, rmdir or rename on either side).
+   - *`common.unlink` (the `cleanup` policy, tmpfs.inc):* old files and
+     symbolic links removed and dropped from the database, directories
+     left; a file with two names (one name removed, the entry kept);
+     the limits (`max-count`, `max-vol`) and the targets (user, group,
+     fileclass, file, OST and pool on Lustre); a file changed after the
+     scan (newer: skipped); a file already gone (counted as C does); the
+     same runs as `--dry-run`, nothing removed.
+   - *The identity check (decided: a C bug fixed):* a file replaced
+     under the same name after the scan, and a directory above it
+     renamed and replaced: C removes what is there now; Rust removes
+     nothing, skips and invalidates the entry (`fixed`, the correct
+     result written into the case).
+   - *`common.rmdir` (the `rmdir` policy, rmdir.inc):* empty directories
+     removed; a directory with entries (ENOTEMPTY, as C counts it); one
+     that got an entry after the scan; `dircount == 0` fileclasses; the
+     filesystem's root never removed; the template's recursive variant
+     (`cmd("rm -fr {fullpath}")`) on a tree of its own.
+   - *`common.move`:* to a `targetpath` in the filesystem (the database
+     keeps the new path), onto an existing name, into a missing
+     directory.
+   - *`lhsm` (Lustre):* `lhsm.release` (the RELEASE request, the
+     `released` status, a failed request, `no_release` files left out);
+     `lhsm.hsm_remove` on deleted entries (SOFT_RM: the REMOVE request
+     with the archive id from the database, the entry dropped from
+     SOFT_RM after it, kept after a failure, the removal delay).
+   - *`backup` (Lustre):* the removal of deleted entries' copies
+     (`backup_remove`, SOFT_RM): the copy removed from the backend, a
+     copy already missing, the entry dropped; `release` where the module
+     allows it.
+   - *End to end:* the templates' purge policies and a purge policy
+     written by the Policy Editor (its `render.py` output), run on a
+     sandbox tree, dry run then real, C and Rust.
+
+7. **6g, the daemon.** The periodic checks of outstanding actions
+   (`check_actions_interval`), with a C bug fixed: C never moved the time
+   of its last check, so once the first interval was over it checked at
+   every trigger pass (the Rust loop's code is in place, refused by the
+   test binary until its daemon cases).
+   `--run` with triggers inside the running daemon,
    next to the scan and the changelog readers; stopping runs on SIGTERM
    (`policy_module_stop`, wait); reload of the run parameters; policy
    statistics in the dumps.

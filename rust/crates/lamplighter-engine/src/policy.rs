@@ -954,13 +954,20 @@ impl PolicyInfo {
                 return;
             }
         };
-        {
+        // C never moved its last_action_check: once the first interval was
+        // over, it checked the outstanding actions at every trigger pass
+        let mut last_action_check = crate::now();
+        let on_startup = {
             let mut c = lock(&self.config);
             if c.check_action_status_on_startup && self.descr.status_current.is_none() {
                 self.display(LVL_MAJOR, b"'check_action_on_startup' is enabled, but no 'status_current' is defined \
                     for this policy: skipping action check (check_action_on_startup=no).");
                 c.check_action_status_on_startup = false;
             }
+            c.check_action_status_on_startup
+        };
+        if on_startup {
+            self.check_outstanding(&mut lmgr);
         }
         loop {
             let mut max_usage = 0.0f64;
@@ -1024,13 +1031,20 @@ impl PolicyInfo {
             if self.aborted.load(Ordering::SeqCst) {
                 break;
             }
-            // check the outstanding actions (none without status_current;
-            // with one, the daemon refused the run before starting)
-            let mut c = lock(&self.config);
-            if c.check_action_status_delay != 0 && self.descr.status_current.is_none() {
-                self.display(LVL_MAJOR, b"'check_actions_interval' is enabled but no 'status_current' is defined for \
-                    this policy: disabling action check (check_actions_interval=0).");
-                c.check_action_status_delay = 0;
+            // check the outstanding actions
+            let due = {
+                let mut c = lock(&self.config);
+                let delay = c.check_action_status_delay;
+                if delay != 0 && crate::now() - last_action_check >= delay && self.descr.status_current.is_none() {
+                    self.display(LVL_MAJOR, b"'check_actions_interval' is enabled but no 'status_current' is defined \
+                        for this policy: disabling action check (check_actions_interval=0).");
+                    c.check_action_status_delay = 0;
+                }
+                c.check_action_status_delay != 0 && crate::now() - last_action_check >= c.check_action_status_delay
+            };
+            if due {
+                self.check_outstanding(&mut lmgr);
+                last_action_check = crate::now();
             }
         }
         // (ListMgr_CloseAccess)

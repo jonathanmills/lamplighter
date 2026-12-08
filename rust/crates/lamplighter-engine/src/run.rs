@@ -1610,6 +1610,91 @@ impl PolicyInfo {
         }
     }
 
+    /// check_current_actions: the entries whose status is the policy's
+    /// status_current (with an action timeout, only those not updated for
+    /// that long), read again from the filesystem and updated in the
+    /// database: (the actions finished, the entries checked)
+    pub(crate) fn check_current_actions(&self, lmgr: &mut Lmgr) -> Result<(u32, u32), i32> {
+        let env = self.env;
+        // nothing for the policies on deleted entries
+        if self.descr.manage_deleted {
+            return Ok((0, 0));
+        }
+        let (Some(current), Some(si)) = (self.descr.status_current, self.descr.status_mgr) else {
+            return Ok((0, 0));
+        };
+        let numbers = self.numbers();
+        // the path, the scope's attributes and what the statuses need
+        let mut mask = AttrMask::NULL;
+        mask.set_index(ATTR_INDEX_FULLPATH);
+        mask.set_index(ATTR_INDEX_PATH_UPDATE);
+        mask = mask.or(&self.descr.scope_mask);
+        mask = mask.or(&self.attrs_for_status(mask.status, false));
+        let mut f = Filter::default();
+        let timeout = lock(&self.config).action_timeout;
+        if timeout > 0 {
+            let _ = f.add(&env.log, ATTR_INDEX_MD_UPDATE, Cmp::LessThan, FValue::Int(crate::now() - timeout),
+                          FILTER_FLAG_ALLOW_NULL);
+        }
+        let _ = f.add(&env.log, ATTR_INDEX_FLG_STATUS | si, Cmp::Equal, FValue::Str(Some(current.as_bytes().to_vec())),
+                      0);
+        let _ = f.add(&env.log, ATTR_INDEX_INVALID, Cmp::NotEqual, FValue::Int(1), FILTER_FLAG_ALLOW_NULL);
+        let mut it = match Iter::new_ext(lmgr, env.schema, Some(&mut f), None, None, mask, numbers) {
+            Ok(it) => it,
+            Err(_) => {
+                self.display(LVL_CRIT, b"Error retrieving the list of current actions.Recovery cancelled.");
+                return Err(-1);
+            }
+        };
+        let (mut total, mut finished) = (0u32, 0u32);
+        let rc = loop {
+            let (id, attrs) = match it.next(lmgr, env.schema, numbers) {
+                Ok(Some(x)) => x,
+                Ok(None) => break DB_END_OF_LIST,
+                Err(rc) => break rc,
+            };
+            total += 1;
+            let path = lamplighter_config::cstr(&attrs.fullpath).to_vec();
+            if attrs.has(ATTR_INDEX_FULLPATH) {
+                self.display(LVL_VERB, &cat!(b"Updating status of '", path.as_slice(), b"'..."));
+            }
+            // the entry read again (fresh attributes, whatever the policy says)
+            let item = QItem { id: id.clone(), attrs: attrs.clone(), targeted: 0 };
+            let mut new = attrs;
+            if self.check_entry(lmgr, &item, &mut new, MS_FORCE_UPDT) == AS_OK {
+                let k = si as usize;
+                if new.mask.status & (1 << k) != 0 {
+                    let st = new.status.get(k).cloned().flatten().unwrap_or_default();
+                    if st != current.as_bytes() {
+                        self.display(LVL_EVENT, &cat!(b"status of '", path.as_slice(), b"' changed: now '",
+                            st.as_slice(), b"'"));
+                        finished += 1;
+                    } else {
+                        self.display(LVL_EVENT, &cat!(b"status of '", path.as_slice(), b"' is still '",
+                            st.as_slice(), b"'"));
+                    }
+                }
+                self.update_entry(lmgr, &id, &new);
+            }
+        };
+        if rc != DB_END_OF_LIST {
+            self.display(LVL_CRIT, format!("Error {rc} getting next entry of iterator").as_bytes());
+            return Err(-1);
+        }
+        Ok((finished, total))
+    }
+
+    /// The check of the outstanding actions, at the start and every
+    /// check_actions_interval (trigger_check_thr's)
+    pub(crate) fn check_outstanding(&self, lmgr: &mut Lmgr) {
+        self.display(LVL_EVENT, b"Checking status of outstanding actions...");
+        match self.check_current_actions(lmgr) {
+            Err(_) => self.display(LVL_CRIT, b"Error checking outstanding action status"),
+            Ok((reset, total)) => self.display(LVL_EVENT,
+                format!("{reset} actions finished / {total} total").as_bytes()),
+        }
+    }
+
     /// check_entry: the entry's attributes read again, as `method` says
     fn check_entry(&self, lmgr: &mut Lmgr, item: &QItem, new: &mut AttrSet, method: i32) -> usize {
         let env = self.env;
