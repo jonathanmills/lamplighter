@@ -230,7 +230,9 @@ impl State<'_> {
     }
 
     /// mkfilters: the database filter and the expression entries must
-    /// match. As in C, a second call appends the conditions again.
+    /// match, built from the options each time. (C appended to the
+    /// expression of an earlier call: with the root as the only argument,
+    /// the bulk request had every condition twice. Fixed.)
     fn mkfilters(&mut self, schema: &Schema, exclude_dirs: bool) {
         self.entry_filter = Filter::default();
         let numbers = self.numbers;
@@ -242,7 +244,7 @@ impl State<'_> {
             });
         };
         let o = &self.o;
-        let mut expr = self.expr.take();
+        let mut expr: Option<Node> = None;
         let mut q = self.query_mask;
         for (who, neg, crit, idx) in [(&o.user, o.userneg, Crit::Owner, ATTR_INDEX_UID),
                                       (&o.group, o.groupneg, Crit::Group, ATTR_INDEX_GID)] {

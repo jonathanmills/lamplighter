@@ -414,33 +414,12 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 
 ## Stage 3: C behaviour kept on purpose
 
-- **`-printf` reuses one chunk structure while parsing.** A chunk that sets
-  no strftime format keeps the previous chunk's: in `%A{%Y}|%TY`, the
-  second directive is printed with `%Y` as its printf format, which glibc
-  prints as is. The Rust code does the same.
-- **A second `mkfilters()`.** When the only argument is the filesystem
-  root, C builds the filters again for the bulk request, and the
-  expression gets its conditions a second time; the SQL repeats them. The
-  Rust code does the same, so the queries are byte for byte C's.
 - **Lustre builds** have `-ost`, `-pool`, `-projid`, `-lsost`, `%Ro` and
   `%Rp`, and FID arguments resolved to paths (stage 3L). In a POSIX build
   `%Ro` and `%Rp` print nothing, as in a POSIX C build.
 
 ## Stage 4: C behaviour kept on purpose
 
-- **`--deferred-rm` lists nothing in a POSIX build.** It reads each
-  `SOFT_RM` id with the FID scan format, which a POSIX key never matches,
-  so the listing stops at the first row (a Lustre build lists them). The
-  Rust code does the same.
-- **`--next-maintenance` after 2038** shows a date in 1963, "in the past":
-  C reads the stored time with `atoi`, which wraps. The Rust code does the
-  same.
-- **`--top-dirs --count-min`** builds `SELECT (null).id ...`, which
-  MariaDB rejects; the report then fails with C's messages.
-- **`--class-info` and `--project-info` ignore `-F`** (C passes no
-  options to that report).
-- **A failed `SOFT_RM` query** logs 3 characters of MariaDB's message (C
-  passes `sizeof(1024)` as the buffer size).
 - **The changelog statistics** of `--activity` (Lustre builds) name the
   record types of Lustre 2.17, which the C reference is built against; C
   built against another Lustre version would list that version's types.
@@ -545,6 +524,31 @@ of 2026-12-07); each has a case that checks the correct result.
   stderr to a log file.)
 - **Every log line's thread number was 1** in the Rust code, where C
   numbers each thread as it first logs; now numbered as C does.
+- **`lux-report --deferred-rm` listed nothing in a POSIX build**: C read
+  each `SOFT_RM` key with the FID format, which a POSIX key never matches,
+  so the listing stopped at the first row. POSIX keys are read as POSIX
+  keys. (The `-R` cases.)
+- **`lux-report --next-maintenance` after 2038 showed a date in 1963, "in
+  the past"**: C read the stored time with `atoi`, which wraps. Read as a
+  64-bit number, and stored without the 32-bit cast that would wrap it
+  after 2106.
+- **`lux-report --top-dirs --count-min` failed**: with no other filter, C
+  built `SELECT (null).id FROM  LEFT JOIN ...`, which MariaDB rejects.
+  The entries table is the base of the query, and ` AND ` is only written
+  after another condition.
+- **A failed `SOFT_RM` query logged 3 characters of MariaDB's message**
+  (C passes `sizeof(1024)`, the size of an int, as the buffer size); the
+  whole message is logged. (A case on a database without `SOFT_RM`.)
+- **`lux-find -printf` reused one chunk while parsing**: a directive kept
+  the fields it did not set from the previous one, so in
+  `%RC{%d}|%TY` the `%TY` kept the strftime format `%d` and printed a
+  literal `%Y` instead of the year. Each chunk starts empty.
+- **`lux-find` with the root as its only argument had every condition
+  twice in its SQL**: C built the filters again for the bulk request and
+  appended to the first expression. Built once, from the options.
+- **`--class-info` and `--project-info` ignored `-F`** (C passed no
+  options to that report). They take it now; it changes no output, since
+  these groupings never read the accounting table.
 
 ## Stage 5b: undefined behaviour in the C code
 

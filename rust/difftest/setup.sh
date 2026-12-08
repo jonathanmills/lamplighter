@@ -119,3 +119,11 @@ FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) rk FROM ENTRIES WHERE type='dir
 JOIN seq s ON s.n <= d.rk * 100 WHERE d.rk <= 30;
 SQL
 sed -e "s|db = $db;|db = $rdb;|" "$here/difftest.conf" > "$env/report.conf"
+
+# a copy without SOFT_RM: a failed query of the removed entries (stage 4)
+ndb=robinhood_difftest_nosoftrm
+mysql -h mariadb -u root -pdevroot -e \
+    "DROP DATABASE IF EXISTS $ndb; CREATE DATABASE $ndb; GRANT ALL PRIVILEGES ON $ndb.* TO 'robinhood'@'%';" 2>/dev/null
+mysqldump -h mariadb -u root -pdevroot --routines --triggers "$rdb" 2>/dev/null | mysql -h mariadb -u root -pdevroot "$ndb" 2>/dev/null
+mysql -h mariadb -u root -pdevroot "$ndb" -e "DROP TABLE SOFT_RM" 2>/dev/null
+sed -e "s|db = $db;|db = $ndb;|" "$here/difftest.conf" > "$env/nosoftrm.conf"

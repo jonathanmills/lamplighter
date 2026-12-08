@@ -848,6 +848,8 @@ env = { LL_FAKE_TIME = "1796000000" }
 name = "lux-find -printf '%T{%F %T}|%A{%s}|%C{%Y}|%RC{%d}|%TY\\n' /data/projects"
 reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-printf", "%T{{%F %T}}|%A{{%s}}|%C{{%Y}}|%RC{{%d}}|%TY\\n", "/data/projects"]
 candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-printf", "%T{{%F %T}}|%A{{%s}}|%C{{%Y}}|%RC{{%d}}|%TY\\n", "/data/projects"]
+fixed = "C reuses one chunk while parsing -printf: %TY kept the previous {%d} and printed a literal %Y, not the year"
+fix_ref = { stdout = [['^(\d{4})(-.*)\|%Y$', '\1\2|\1']] }
 argv0 = "lux-find"
 stderr = true
 sql = true
@@ -929,6 +931,8 @@ env = { LL_FAKE_TIME = "1796000000" }
 name = "lux-find: the root as argument, with conditions"
 reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-user", "alice", "-size", "+1k", "/data"]
 candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-user", "alice", "-size", "+1k", "/data"]
+fixed = "C builds the filters a second time for the bulk request, and the SQL has every condition twice"
+fix_ref = { sql = [['^(SELECT ENTRIES\.id AS id FROM ENTRIES WHERE (.+)) AND \2$', '\1']] }
 argv0 = "lux-find"
 stderr = true
 sql = true

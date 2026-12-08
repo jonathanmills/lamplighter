@@ -640,8 +640,15 @@ impl Iter {
                     select_all(&mut req, distinct);
                 } else {
                     let mut from = Vec::new();
-                    let (query_tab, d2) = filter::filter_from(&fcnt, &mut from, None, 0);
+                    let (mut query_tab, d2) = filter::filter_from(&fcnt, &mut from, None, 0);
                     distinct |= d2;
+                    // only a directory attribute filter (lux-report --top-dirs
+                    // --count-min): the entries table is the base (C had none,
+                    // and sent `SELECT (null).id FROM  LEFT JOIN ...`; fixed)
+                    if nbft == 0 {
+                        from = MAIN_TABLE.as_bytes().to_vec();
+                        query_tab = Some(MAIN_TABLE);
+                    }
                     if nbft > 1 {
                         where_.clear();
                         let n = filter::filter2str(s, &lmgr.conn, &mut where_, filter, filter::FTable::None,
@@ -652,12 +659,17 @@ impl Iter {
                     match sort_dirattr {
                         None => match fd_type {
                             DirFilter::None => {}
-                            DirFilter::Empty => where_.extend_from_slice(&cat!(b" AND ", fd_str)),
+                            // (" AND " only after another condition: fixed)
+                            DirFilter::Empty => {
+                                let and: &[u8] = if where_.is_empty() { b"" } else { b" AND " };
+                                where_.extend_from_slice(&cat!(and, fd_str));
+                            }
                             DirFilter::Other => {
                                 from.extend_from_slice(b" INNER JOIN (");
                                 dirattr_select(&mut from, fd_index, "dirattr");
                                 from.extend_from_slice(b") AS da ON id=da.parent_id");
-                                where_.extend_from_slice(&cat!(b" AND ", fd_str));
+                                let and: &[u8] = if where_.is_empty() { b"" } else { b" AND " };
+                                where_.extend_from_slice(&cat!(and, fd_str));
                             }
                         },
                         Some(sd) => match fd_type {
@@ -920,9 +932,11 @@ impl RmList {
             Ok(Some(res)) => Ok(RmList { res, len: nb + 1 }),
             Ok(None) => Err(DB_REQUEST_FAILED),
             Err(rc) => {
-                // (C passes sizeof(1024) as the message buffer size: 3 characters)
+                // MariaDB's message, in C's intended 1024-byte buffer (C
+                // passes sizeof(1024), the size of an int: 3 characters were
+                // logged; fixed)
                 let e = lmgr.conn.error();
-                let e = &e[..e.len().min(3)];
+                let e = &e[..e.len().min(1023)];
                 logs::display(&log, LVL_CRIT, LISTMGR_TAG, &cat!(b"DB query failed in ListMgr_RmList line 927: query=\"",
                     req, format!("\",code={rc}, "), e));
                 Err(rc)
@@ -935,8 +949,15 @@ impl RmList {
         let log = lmgr.conn.log.clone();
         let Some(row) = self.res.next_record(&log, self.len)? else { return Ok(None) };
         let Some(pk) = row.first().cloned().flatten() else { return Err(DB_REQUEST_FAILED) };
-        // sscanf(record[0], SFID): at least one field (POSIX keys never match)
-        let Some(id) = EntryId::scan_sfid_partial(&pk) else { return Err(DB_REQUEST_FAILED) };
+        // the entry's key: a FID (at least one field, as C's sscanf), or in
+        // a POSIX build "<fs_key>:<inode>" (C read POSIX keys with the FID
+        // format, which never matches them: lux-report --deferred-rm listed
+        // nothing; fixed)
+        #[cfg(feature = "fid")]
+        let id = EntryId::scan_sfid_partial(&pk);
+        #[cfg(not(feature = "fid"))]
+        let id = crate::attrset::pk2id(&pk);
+        let Some(id) = id else { return Err(DB_REQUEST_FAILED) };
         let mut a = AttrSet { mask: s.softrm_attr_set, ..AttrSet::default() };
         result2attrs(s, &log, Table::Softrm, &row[1..], &mut a, numbers)?;
         Ok(Some((id, a)))
