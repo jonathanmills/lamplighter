@@ -1,0 +1,168 @@
+# The last stage: policy runs in Rust (design, for review)
+
+Status: **proposal (2026-12-08), awaiting the maintainer's decisions**
+(the questions at the end). Nothing in this stage is written before they
+are answered; nothing that deletes data is written before its tests are
+reviewed. Branch: `rust/6-policies`. The rules of `doc/RUST-PLAN.md`
+apply unchanged: prove it against C (`v1.2.0`), fix C's bugs instead of
+copying them, keep compatibility absolute, replace the C binary only
+when the whole daemon is Rust.
+
+## What is left in C
+
+After stage 5, the daemon's scan, changelog reader, pipeline and status
+managers are Rust (proven, not shipped). What remains is everything a
+policy run does, about 11,000 lines of C:
+
+| Part | C source | What it does | Harm if wrong |
+|---|---|---|---|
+| Run configuration | `policies/policy_run_cfg.c` (1,400) | `<policy>_parameters` (threads, limits, sort, `action_timeout`, `report_actions`...) and `<policy>_trigger` blocks; their reload | none (reads text) |
+| Triggers | `policies/policy_triggers.c` (2,250) | periodic, global/OST/pool usage (statfs, llapi), user/group usage (`ACCT_STAT`); `--check-thresholds`; trigger status in `VARS` | none (reads) |
+| Candidate selection and run loop | `policies/policy_run.c` (3,300) | DB iterator in `lru_sort_attr` order, scope, ignore rules, rule and fileclass matching, the re-check on the filesystem before acting (`check_entry`), limits (`max-count`, `max-vol`, targets), worker queue, `action_timeout`, reports | chooses what is acted on |
+| Schedulers | `policies/policy_sched.c`, `modules/common_sched.c`, `modules/sched_ratelimit.c` (770) | per-run maxima, rate limits | how fast |
+| Actions | `modules/common_actions.c` (`common.log`, `copy`, `sendfile`, `gzip`, `move`, `unlink`, `rmdir`), `lhsm.c` (archive, release, remove), `backup.c` (archive, remove), `checker.c` (checksum), `modeguard.c` (chmod), `alerter.c` (alert), external commands with placeholders | the actions themselves | **deletes, moves, copies, changes modes** |
+| After an action | status managers' action callbacks, `PA_UPDATE` / `PA_RM_ONE` / `PA_RM_ALL`, `SOFT_RM` | the database after the action | DB out of step with the filesystem |
+
+Three facts from reading C that shape the design:
+
+- **`--dry-run` updates the database as if the actions were done**
+  (C's own help says so): only the action call is skipped. A dry run is
+  safe for the filesystem, not for a production database. Every dry run
+  in this stage is on a test database.
+- **`common.unlink` and `common.rmdir` act on the database's path**
+  (`unlink(fullpath)`). Before acting, `check_entry` refreshes the entry:
+  on POSIX it lstat's the path and compares the inode (`check_posix_id`);
+  on Lustre (FID builds) that inode check is skipped, the entry is
+  stat'ed through `.lustre/fid/<FID>` and its path refreshed by fid2path.
+  Between that check and the `unlink()` there is a window in which the
+  path can come to name another file (a rename over it). Small, but this
+  is the one place where a C race deletes the wrong file. The Rust
+  actions close it (below).
+- **`action_timeout` does not kill anything**: C stops waiting for the
+  actions in flight and goes on with other entries. The same in Rust.
+
+## Order inside the stage: by harm
+
+Each sub-stage is its own set of commits, proven and reviewed before the
+next starts. The first three cannot change a file.
+
+1. **6a, run configuration.** `<policy>_parameters` and
+   `<policy>_trigger` blocks and their reload, compared with C's dump of
+   the parsed structures (as stage 2a: `c/cfgdump.c`) on every template
+   and test configuration, then fuzzed.
+2. **6b, triggers.** `--check-thresholds` (`-C`): every trigger type,
+   on the stand-in (usage from statfs and the fake OSTs, quotas from
+   `ACCT_STAT`). Compared: logs, trigger status variables, exit codes.
+3. **6c, candidate selection, dry-run.** `--run=<policy> --dry-run
+   --once` and every run option (`target=`, `max-count`, `max-vol`,
+   `target-usage`, `--force-all`, `--ignore-conditions`, `--no-limit`):
+   compared are the "(dry-run) Executing policy action on" lines (the
+   set of entries and their rules and fileclasses, not their order:
+   workers run in parallel), the reports, the database after (dry-run
+   changes it), and the run summaries. A tripwire shim makes any
+   modifying call (unlink, rmdir, rename, chmod, setxattr, open for
+   writing, llapi_hsm_request) abort the process during these tests, on
+   both sides.
+4. **6d, actions that change no data.** `common.log`, external commands
+   (harmless commands that write a log), `checker` checksums (read
+   files, write status), `modeguard` (chmod: metadata only, reversible),
+   `alerter` (see question 2).
+5. **6e, actions that copy.** `common.copy`, `sendfile`, `gzip`,
+   `backup` archive (to a backend directory), `lhsm` archive (the fake
+   MDT records the HSM requests instead of a coordinator).
+6. **6f, actions that delete.** `common.unlink`, `common.rmdir` (empty
+   and recursive policies), `common.move`, `lhsm` release and remove,
+   `backup` remove, the templates' purge policies. **Starts only after
+   the maintainer has reviewed 6c to 6e and this sub-stage's test list.**
+7. **6g, the daemon.** `--run` with triggers inside the running daemon,
+   next to the scan and the changelog readers; stopping runs on SIGTERM
+   (`policy_module_stop`, wait); reload of the run parameters; policy
+   statistics in the dumps.
+8. **6h, the test node.** Dry runs on a copy of the test filesystem's
+   database (never `lamplighter_testfs`), compared with C; then real
+   actions only inside `/testfs/lamplighter-rusttest`, with policies whose
+   scope is that directory, C on one copy of a tree and Rust on another.
+9. **6i, ship.** The Rust `lamplighter` replaces the C binary, after the
+   soak (question 5).
+
+## How a run that changes files is compared
+
+Stage 5 compared two engines on one tree, in lockstep, because they only
+read it. A policy run changes the tree, so each side gets its own copy:
+`policytest.py` builds the same tree twice (names, sizes, modes, owners,
+and times set explicitly), scans each copy into its own database with the
+C engine (proven equal in stage 5), then runs each side's policy run on
+its copy. Entry ids differ between the copies (inodes, FIDs), so
+everything is compared by path:
+
+- **the tree after the run**: every entry's path, type, size, mode,
+  owner, times and link count (`find -printf`), and file contents by
+  checksum;
+- **the database after the run**: `ENTRIES` joined to `NAMES` by path,
+  `SOFT_RM`, `VARS` (times normalized), ids left out;
+- **the operations each side performed**: a shim logs every modifying
+  call (path, operation, result) during the run; the two sets must be
+  equal: the same deletions, nothing more;
+- **the logs and the report file**, ids replaced by paths.
+
+The cases include the adversarial ones, run on both sides by a test hook
+between the selection of an entry and its action: the file replaced by
+another under the same name (a rename over it), a parent directory
+swapped for a symlink, the entry moved out of the policy's scope, a hard
+link removed, a file on another filesystem mounted inside the tree. Where
+C acts on the wrong entry, that is a C bug: the Rust action must not, and
+the case states the correct result (`fixed`).
+
+## Safety rules for the Rust actions
+
+Beyond C's behaviour, kept and tested:
+
+- **Act on the entry that was checked, not on a name.** The Rust
+  `unlink` and `rmdir` open the parent directory, check the target's
+  identity there (`fstatat`: inode and device on POSIX, FID on Lustre)
+  against the entry being acted on, and remove it relative to that
+  directory (`unlinkat`). A target whose identity changed is skipped and
+  invalidated, as C does when its own check fails. This narrows C's
+  window to the kernel's own; it changes no result C gets right.
+- **Dry-run never reaches an action function**: one code path decides
+  it, and the tripwire tests prove it.
+- **Fail closed**: an unresolved user or group stops the configuration
+  (already the rule, stage 2a); an entry whose path cannot be checked is
+  skipped, never acted on by guess.
+- **No new way to delete**: the actions are C's actions, with C's
+  parameters; nothing is added to the configuration. The Policy
+  Editor's two-person confirmation (`doc/policy-editor.md`, "Who
+  approves") stays where it is: no policy file reaches the engine
+  without it, whichever engine runs it.
+
+## Questions for the maintainer
+
+1. **The order and the gate.** Sub-stages 6a to 6i as above, with 6f
+   (deleting actions) starting only after you have reviewed 6c to 6e and
+   6f's test list. Agreed?
+2. **`alerter.alert`.** C's action raises an entry alert (the alert file,
+   and mail when `alert_mail` is set). The project's rule is that
+   Lamplighter raises no system alerts; the shipped alert policies are
+   classifiers. Options: (a) port it as C has it; (b) keep the status
+   classification and the alert file line, no mail; (c) keep only the
+   status. Recommended: (b).
+3. **`shook`.** Robinhood's shook status manager and its actions serve a
+   CEA-specific HSM front end that Lamplighter does not ship tests for.
+   Recommended: not ported; a configuration that names it is refused
+   with a clear message (as the test daemon does today).
+4. **The other C programs.** `lamplighter-diff`, `lamplighter-undelete`
+   and `lamplighter-rebind` are separate programs on the same libraries.
+   Recommended: a stage 7 after this one; until then they stay C (they
+   never run inside the daemon, so the "no mix in one daemon" rule
+   holds), and the C sources leave `master` only after stage 7.
+5. **The soak before shipping.** Recommended: the Rust daemon runs on the
+   test node in place of the C one (scan, changelogs, and the site's
+   real policies) for two weeks, with the C daemon's dry runs on a copy
+   of the database compared daily; then a release that replaces the
+   binary, with the C one still installable as a fallback for one
+   release.
+6. **The unlink window.** The Rust `unlink`/`rmdir` check identity at
+   the parent directory before removing (above). It is stricter than C
+   (it can skip an entry C would remove, when that entry was replaced
+   between the check and the action) and needs no configuration.
+   Agreed that this counts as a C bug fixed, not a behaviour change?
