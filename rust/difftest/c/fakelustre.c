@@ -60,7 +60,13 @@
  * - project ids: with $LL_FAKE_PROJIDS, a file of "<path below the mount>
  *   <projid>|err=<errno>" lines, the FS_IOC_FSGETXATTR ioctl gives an
  *   entry its line's project id (or fails with that errno), and 0 for an
- *   entry not listed (whatever the real filesystem would say).
+ *   entry not listed (whatever the real filesystem would say);
+ * - HSM states: with $LL_FAKE_HSM, a file of "<path below the mount>
+ *   <states> <archive id> [<action in progress>]" lines (numbers in C
+ *   syntax: enum hsm_states flags, enum hsm_user_action) or "<path>
+ *   err=<errno>", the LL_IOC_HSM_STATE_GET ioctl (llapi_hsm_state_get())
+ *   gives an entry its line's state, and no state (HS_NONE, archive 0,
+ *   HUA_NONE) to one not listed.
  */
 
 #define _GNU_SOURCE
@@ -746,6 +752,52 @@ static int fake_projid(int fd, struct fsxattr *fsx)
     return rc;
 }
 
+/* LL_IOC_HSM_STATE_GET, from $LL_FAKE_HSM (1: not below the mount point).
+ * The ioctl, not llapi_hsm_state_get(): the C engine dlopen()s its modules
+ * with RTLD_DEEPBIND, so lhsm's call goes to liblustreapi directly, which
+ * then opens the entry and asks this ioctl (through the preloaded open()
+ * and ioctl()) */
+static int fake_hsm(int fd, struct hsm_user_state *hus)
+{
+    const char *f = getenv("LL_FAKE_HSM");
+    char link[64], path[4096], line[8192];
+    const char *rel;
+    ssize_t len;
+    FILE *fp;
+    int rc = 0;
+
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    len = readlink(link, path, sizeof(path) - 1);
+    if (len <= 0)
+        return 1;
+    path[len] = '\0';
+    if (!(rel = below(path)))
+        return 1;
+    memset(hus, 0, sizeof(*hus));
+    hus->hus_in_progress_action = HUA_NONE;
+    if (!(fp = fopen(f, "r")))
+        return -errno;
+    while (fgets(line, sizeof(line), fp)) {
+        char p[4096], a[64], b[64], c[64];
+        int n = sscanf(line, "%4095s %63s %63s %63s", p, a, b, c);
+
+        if (n < 2 || strcmp(p, rel))
+            continue;
+        if (!strncmp(a, "err=", 4)) {
+            rc = -atoi(a + 4);
+            break;
+        }
+        hus->hus_states = strtoul(a, NULL, 0);
+        if (n >= 3)
+            hus->hus_archive_id = strtoul(b, NULL, 0);
+        if (n >= 4)
+            hus->hus_in_progress_action = strtoul(c, NULL, 0);
+        break;
+    }
+    fclose(fp);
+    return rc;
+}
+
 /* IOC_MDC_GETFILESTRIPE on a directory: the layout of the name in the
  * buffer */
 int ioctl(int fd, unsigned long req, ...)
@@ -757,6 +809,17 @@ int ioctl(int fd, unsigned long req, ...)
     va_start(ap, req);
     arg = va_arg(ap, void *);
     va_end(ap);
+    if (fake_on() && req == LL_IOC_HSM_STATE_GET && arg && getenv("LL_FAKE_HSM")) {
+        int rc = fake_hsm(fd, arg);
+
+        if (rc != 1) {
+            if (rc < 0) {
+                errno = -rc;
+                return -1;
+            }
+            return 0;
+        }
+    }
     if (fake_on() && req == FS_IOC_FSGETXATTR && arg && getenv("LL_FAKE_PROJIDS")) {
         int rc = fake_projid(fd, arg);
 

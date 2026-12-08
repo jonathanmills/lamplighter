@@ -109,7 +109,9 @@ reader starts after the last one it acknowledged. The clears are compared
 too: the last record each MDT was cleared to, and the refused clears.
 A case's `projids` (the lines of $LL_FAKE_PROJIDS: "<path> <projid>" or
 "<path> err=<errno>") give its entries' project ids (0 when not listed);
-a step's replace them from that step on.
+a step's replace them from that step on. `hsm` does the same for the
+files' HSM states ($LL_FAKE_HSM: "<path> <states> <archive id>
+[<action>]" or "<path> err=<errno>"; no state when not listed).
 
 Usage: scantest.py --ref DIR --cand CMD [--only NAME] [--lustre --dbtest D] scan-cases/*.toml
   --cand: the candidate engine ("ref" runs the reference against itself,
@@ -488,8 +490,10 @@ def main() -> int:
                     write_stripes(side, case)
                     LUSTRE_ENV[side] = {"LL_FAKE_LUSTRE": f"{tree}:lustre",
                                         "LL_FAKE_STRIPES": str(ENV / f"stripes-{side}"),
-                                        "LL_FAKE_PROJIDS": str(ENV / "projids")}
+                                        "LL_FAKE_PROJIDS": str(ENV / "projids"),
+                                        "LL_FAKE_HSM": str(ENV / "hsm")}
                 (ENV / "projids").write_text(case.get("projids", ""))
+                (ENV / "hsm").write_text(case.get("hsm", ""))
 
                 def edits(side, plain=edits):
                     return [["fs_type = tmpfs;", "fs_type = lustre;"]] + plain(side)
@@ -516,6 +520,8 @@ def main() -> int:
                             LUSTRE_ENV[side]["LL_FAKE_CLEARLOG"] = str(ENV / f"clears-{side}")
                 if "projids" in step:
                     (ENV / "projids").write_text(step["projids"])
+                if "hsm" in step:
+                    (ENV / "hsm").write_text(step["hsm"])
                 if "stripes" in step:
                     # (Lustre: the layouts from this step on)
                     for side in DBS:

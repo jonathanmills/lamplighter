@@ -372,3 +372,106 @@ pub fn what_diff(s: &crate::schema::Schema, tgt: &AttrSet, src: &AttrSet, number
     }
     out
 }
+
+/// print_attrs(brief=true): "path='...',parent=...,type=...,<status>=...",
+/// the attributes in both the set and `over` (all of the set's when
+/// `over` is empty). C's loop over the status managers reused its index
+/// for their info attributes, skipping the instances after one whose info
+/// was printed: each one is printed here.
+pub fn print_attrs_brief(s: &crate::schema::Schema, a: &AttrSet, over: &AttrMask, numbers: bool) -> Vec<u8> {
+    let mut m = a.mask;
+    if over.std != 0 || over.status != 0 || over.sm_info != 0 {
+        m = AttrMask { std: m.std & over.std, status: m.status & over.status, sm_info: m.sm_info & over.sm_info };
+    }
+    let has = |i: u32| m.std & (1 << i) != 0;
+    let cstr = lamplighter_config::cstr;
+    let mut o: Vec<u8> = Vec::new();
+    let put = |o: &mut Vec<u8>, parts: &[&[u8]]| {
+        for p in parts {
+            o.extend_from_slice(p);
+        }
+        o.push(b',');
+    };
+    if has(ATTR_INDEX_FULLPATH) {
+        put(&mut o, &[b"path='", cstr(&a.fullpath), b"'"]);
+    } else if has(ATTR_INDEX_NAME) {
+        put(&mut o, &[b"name='", cstr(&a.name), b"'"]);
+    }
+    if has(ATTR_INDEX_PARENT_ID) {
+        put(&mut o, &[b"parent=", a.parent_id.to_str().as_bytes()]);
+    }
+    if has(ATTR_INDEX_TYPE) {
+        put(&mut o, &[b"type=", cstr(&a.type_)]);
+    }
+    if has(ATTR_INDEX_NLINK) {
+        put(&mut o, &[format!("nlink={}", a.nlink as u32).as_bytes()]);
+    }
+    if has(ATTR_INDEX_MODE) {
+        // "%#o"
+        let mode = if a.mode == 0 { "0".to_string() } else { format!("0{:o}", a.mode) };
+        put(&mut o, &[b"mode=", mode.as_bytes()]);
+    }
+    for (i, key, own) in [(ATTR_INDEX_UID, "owner", &a.uid), (ATTR_INDEX_GID, "group", &a.gid)] {
+        if has(i) {
+            if numbers {
+                put(&mut o, &[format!("{key}={}", own.num).as_bytes()]);
+            } else {
+                put(&mut o, &[key.as_bytes(), b"=", cstr(&own.txt)]);
+            }
+        }
+    }
+    let num = |o: &mut Vec<u8>, i: u32, key: &str, v: u64| {
+        if m.std & (1 << i) != 0 {
+            o.extend_from_slice(format!("{key}={v},").as_bytes());
+        }
+    };
+    num(&mut o, ATTR_INDEX_SIZE, "size", a.size);
+    num(&mut o, ATTR_INDEX_BLOCKS, "blocks", a.blocks);
+    num(&mut o, ATTR_INDEX_DEPTH, "depth", a.depth as u64);
+    num(&mut o, ATTR_INDEX_DIRCOUNT, "dircount", a.dircount as u64);
+    num(&mut o, ATTR_INDEX_LAST_ACCESS, "access", a.last_access as u32 as u64);
+    num(&mut o, ATTR_INDEX_LAST_MOD, "modif", a.last_mod as u32 as u64);
+    num(&mut o, ATTR_INDEX_LAST_MDCHANGE, "change", a.last_mdchange as u32 as u64);
+    num(&mut o, ATTR_INDEX_CREATION_TIME, "creation", a.creation_time as u32 as u64);
+    if cfg!(feature = "lustre") {
+        if has(ATTR_INDEX_STRIPE_ITEMS) {
+            put(&mut o, &[b"stripes={", &stripe_list(&a.stripe_items), b"}"]);
+        }
+        if has(ATTR_INDEX_STRIPE_INFO) {
+            put(&mut o, &[format!("stripe_count={},stripe_size={}", a.stripe_info.stripe_count,
+                a.stripe_info.stripe_size).as_bytes()]);
+            if !cstr(&a.stripe_info.pool_name).is_empty() {
+                put(&mut o, &[b"ost_pool=", cstr(&a.stripe_info.pool_name)]);
+            }
+        }
+    }
+    for (i, smi) in s.reg.instances.iter().enumerate() {
+        if m.status & (1 << i) != 0 {
+            let v = a.status.get(i).cloned().flatten().unwrap_or_default();
+            put(&mut o, &[&smi.user_name, b"=", cstr(&v)]);
+        }
+        for (k, def) in smi.sm.info.iter().enumerate() {
+            let idx = smi.sm_info_offset + k as u32;
+            if m.sm_info & (1u64 << idx) == 0 {
+                continue;
+            }
+            let raw = a.sm_info.get(idx as usize).cloned().flatten().unwrap_or_default();
+            let v = cstr(&raw);
+            let shown: Vec<u8> = match def.db_type {
+                lamplighter_config::smi::DbType::Text => [b"'", v, b"'"].concat(),
+                lamplighter_config::smi::DbType::Bool => {
+                    let t = String::from_utf8_lossy(v).trim().parse::<i64>().unwrap_or(0);
+                    if t != 0 { b"1".to_vec() } else { b"0".to_vec() }
+                }
+                _ => v.to_vec(),
+            };
+            put(&mut o, &[def.user_name.as_bytes(), b"=", &shown]);
+        }
+    }
+    if has(ATTR_INDEX_LINK) {
+        put(&mut o, &[b"lnk='", cstr(&a.link), b"'"]);
+    }
+    // the final ','
+    o.pop();
+    o
+}

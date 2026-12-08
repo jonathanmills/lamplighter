@@ -377,6 +377,21 @@ Stage 5 is done in three steps:
   bugs (below); and `chglogtest.py --cand` (the migrations, checked by
   their result): all 22 steps correct, and all fail with a reader that
   does nothing. The stand-in gained project ids (`$LL_FAKE_PROJIDS`).
+- **5c.3a, the Lustre/HSM status manager (2026-12-08):** lhsm's status
+  (from `llapi_hsm_state_get`: new, modified, archiving, retrieving,
+  synchro, released; the archive id, `no_archive`, `no_release`, and the
+  UUID from its xattr), its changelog callback (CREATE, HSM events,
+  writes, last unlinks: SOFT_RM when Lustre says the archive has a copy)
+  and its soft-removal filter, `smi_init_all`, and C's brief
+  `print_attrs` (the SoftRemove DEBUG line). The stand-in gives HSM
+  states (`$LL_FAKE_HSM`) at the `LL_IOC_HSM_STATE_GET` ioctl: C
+  `dlopen()`s its modules with `RTLD_DEEPBIND`, so lhsm's calls reach
+  liblustreapi and libc directly, past the preloaded functions; the
+  case makes the `.lustre/fid/<FID>` paths real (hard links) for the
+  UUID's `lgetxattr`. `scan-cases-lustre/stage5c-lhsm.toml`, at DEBUG
+  (statuses at a scan, ten kinds of records, unlinks into SOFT_RM, a
+  rescan): identical to C v1.2.0, or the correct result for the
+  uninitialised status mask (5c.2b).
 
 ## Stage 1: how the parser was made identical
 
@@ -667,9 +682,11 @@ of 2026-12-07); each has a case that checks the correct result.
 - **`rm_record` recursed without end** (stage 5c): when the soft-removal
   filters say "remove from the database" (`PROC_ACT_RM_ALL`), C called
   `rm_record` again, which asked the filters again, until the stack ran
-  out. It needs a policy that manages deleted entries (lhsm, backup):
-  the Rust code removes the entry, and the case comes with those status
-  managers (step 4).
+  out. It needs a policy that manages deleted entries (lhsm, backup), a
+  last UNLINK that no changelog callback decides, and attributes to read
+  for it: with lhsm, its callback decides every last unlink (even one
+  outside its policies' scope, matched tolerantly without the type), so
+  no case reaches it. The Rust code removes the entry.
 - **A record of an unknown type was leaked** (stage 5c): C returned
   `EINVAL` without freeing it. Rust drops it. The stand-in cannot make
   one.

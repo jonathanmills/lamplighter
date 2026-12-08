@@ -137,9 +137,9 @@ pub fn main() {
 
     // not translated yet: refuse rather than scan differently
     for smi in &loaded.registry.instances {
-        if matches!(smi.sm.name, "backup" | "lhsm" | "shook") {
-            eprintln!("lamplighter (Rust, test-only): the '{}' status manager's scan-time code waits for a Lustre \
-                filesystem (stage 3L)", smi.sm.name);
+        if matches!(smi.sm.name, "backup" | "shook") || (smi.sm.name == "lhsm" && !cfg!(feature = "lhsm")) {
+            eprintln!("lamplighter (Rust, test-only): the '{}' status manager's scan-time code is not translated \
+                yet (stage 5c)", smi.sm.name);
             std::process::exit(95);
         }
     }
@@ -165,7 +165,10 @@ pub fn main() {
         #[cfg(feature = "changelogs")]
         fsname: fs.fsname.clone(),
     }));
-    // (smi_init_all: no status manager here has an init function)
+    let rc = lamplighter_engine::status::smi_init_all(&log, &loaded.registry);
+    if rc != 0 {
+        std::process::exit(rc);
+    }
     d.start_signal_thread();
     let schema = Box::leak(Box::new(Schema::new(&loaded.registry, g.uid_gid_as_numbers, g.lustre_projid)));
     schema.fs_path = g.fs_path.clone();
