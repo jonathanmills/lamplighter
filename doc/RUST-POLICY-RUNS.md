@@ -1,8 +1,8 @@
 # The last stage: policy runs in Rust (design, for review)
 
-Status: **proposal (2026-12-08), awaiting the maintainer's decisions**
-(the questions at the end). Nothing in this stage is written before they
-are answered; nothing that deletes data is written before its tests are
+Status: **design agreed (2026-12-08)**: questions 1, 2, 3 and 6 decided
+by the maintainer (below); 4 and 5 are needed only at the end of the
+stage. Nothing that deletes data is written before its tests are
 reviewed. Branch: `rust/6-policies`. The rules of `doc/RUST-PLAN.md`
 apply unchanged: prove it against C (`v1.2.0`), fix C's bugs instead of
 copying them, keep compatibility absolute, replace the C binary only
@@ -135,7 +135,17 @@ Beyond C's behaviour, kept and tested:
   approves") stays where it is: no policy file reaches the engine
   without it, whichever engine runs it.
 
-## Questions for the maintainer
+## Decisions and open questions
+
+**Decided 2026-12-08 (maintainer):** 1. the order and the gate, as
+proposed (6f starts after the maintainer's review of 6c to 6e and of
+6f's test list); 2. `alerter.alert` keeps the status and C's alert file
+line, and never sends mail (`alert_mail` is not used by the Rust
+action); 3. `shook` is not ported: a configuration that names it is
+refused with a clear message; 6. the identity check before `unlink`
+and `rmdir` is a C bug fixed. Open until the end of the stage: 4 and 5.
+
+The questions as they were put:
 
 1. **The order and the gate.** Sub-stages 6a to 6i as above, with 6f
    (deleting actions) starting only after you have reviewed 6c to 6e and
