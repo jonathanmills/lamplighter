@@ -40,17 +40,6 @@ fn clean_names(lmgr: &mut Lmgr, s: &Schema, f: &mut Filter, nb_names: &mut i32, 
     lmgr.conn.exec(&req, false, false).map(|_| ())
 }
 
-/// listmgr_softrm_all. The C code never finishes this query (it lacks
-/// its VALUES or SELECT): MariaDB rejects it, so no removal without a
-/// filter is ever soft.
-fn softrm_all(lmgr: &mut Lmgr, s: &Schema) -> Result<(), i32> {
-    let mut m = s.softrm_attr_set;
-    unset(&mut m, ATTR_INDEX_FULLPATH);
-    let mut req = format!("INSERT IGNORE INTO {SOFT_RM_TABLE}(id,fullpath").into_bytes();
-    fieldlist(s, &mut req, &m, Table::Softrm, "", true);
-    lmgr.conn.exec(&req, false, false).map(|_| ())
-}
-
 /// listmgr_rm_all: every table but SOFT_RM
 fn rm_all(lmgr: &mut Lmgr) -> Result<(), i32> {
     let mut tables = Vec::new();
@@ -147,7 +136,15 @@ fn create_tmp_table_rm(lmgr: &mut Lmgr, s: &Schema, f: &Filter, counts: &FieldCo
             req.extend_from_slice(format!("SELECT {MAIN_TABLE}.id").as_bytes());
             fieldlist(s, &mut req, &soft, Table::Main, &format!("{MAIN_TABLE}."), true);
             fieldlist(s, &mut req, &soft, Table::Annex, &format!("{ANNEX_TABLE}."), true);
-            fieldlist(s, &mut req, &soft, Table::Dnames, &format!("{DNAMES_TABLE}."), true);
+            // the path, named fullpath: the HAVING clause and the
+            // temporary table's readers use that name (C left the column
+            // unnamed, and MariaDB answered "Unknown column 'fullpath'":
+            // no soft removal by path with another condition. Fixed.)
+            let mut names = Vec::new();
+            fieldlist(s, &mut names, &soft, Table::Dnames, &format!("{DNAMES_TABLE}."), true);
+            let path = format!("{THIS_PATH_FUNC}({DNAMES_TABLE}.parent_id,{DNAMES_TABLE}.name)");
+            let names = String::from_utf8_lossy(&names).replace(&path, &format!("{path} AS fullpath"));
+            req.extend_from_slice(names.as_bytes());
             req.extend_from_slice(&cat!(b",SUM(", filter_names, format!(") AS rmcnt,COUNT(*) AS tot FROM {MAIN_TABLE} \
                 LEFT JOIN {DNAMES_TABLE} ON {MAIN_TABLE}.id={DNAMES_TABLE}.id LEFT JOIN {ANNEX_TABLE} ON \
                 {MAIN_TABLE}.id={ANNEX_TABLE}.id WHERE ").as_bytes(), where_,
@@ -180,14 +177,20 @@ fn mass_remove_no_tx(lmgr: &mut Lmgr, s: &Schema, f: Option<&mut Filter>, soft_r
                      cb: &mut Option<RmCallback>, rm_count: &mut u32, numbers: bool) -> Result<(), i32> {
     let mut mask_no_rmtime = s.softrm_attr_set;
     unset(&mut mask_no_rmtime, ATTR_INDEX_RM_TIME);
-    let f = match f {
-        Some(f) if !f.is_empty() => f,
+    // no filter: every entry. A soft removal moves each one to SOFT_RM as
+    // a full scan's removal does (its absolute path, its callback), with a
+    // condition that matches all, then empties the tables. (C sent an
+    // unfinished `INSERT IGNORE INTO SOFT_RM(...)` that MariaDB rejected:
+    // the removal was rolled back. Fixed.)
+    let mut all = Filter::default();
+    let (f, no_filter) = match f {
+        Some(f) if !f.is_empty() => (f, false),
         _ => {
-            if soft_rm {
-                softrm_all(lmgr, s)?;
-            }
             log(lmgr, LVL_EVENT, b"No filter is specified: removing entries from all tables.");
-            return rm_all(lmgr);
+            if !soft_rm {
+                return rm_all(lmgr);
+            }
+            (&mut all, true)
         }
     };
     let mut counts = FieldCount::default();
@@ -200,7 +203,10 @@ fn mass_remove_no_tx(lmgr: &mut Lmgr, s: &Schema, f: Option<&mut Filter>, soft_r
         filter_names = Some(fn_);
     }
     let mut where_ = Vec::new();
-    if filter_where(s, &lmgr.conn, f, &mut counts, &mut where_, AOF_SKIP_NAME, numbers) == 0 {
+    if no_filter {
+        where_.extend_from_slice(b"1");
+        counts.nb_main = 1;
+    } else if filter_where(s, &lmgr.conn, f, &mut counts, &mut where_, AOF_SKIP_NAME, numbers) == 0 {
         if counts.nb_names == 0 {
             log(lmgr, LVL_CRIT, b"How come empty filter has not been detected?!");
             return Err(DB_REQUEST_FAILED);
@@ -284,6 +290,9 @@ fn mass_remove_no_tx(lmgr: &mut Lmgr, s: &Schema, f: Option<&mut Filter>, soft_r
     log(lmgr, LVL_DEBUG, format!("End of indirect removal: {} identifiers removed", rm_count).as_bytes());
     // db_drop_component (MySQL >= 5.0.32)
     lmgr.conn.exec(format!("DROP TABLE IF EXISTS {tmp} ").as_bytes(), false, false)?;
+    if no_filter {
+        return rm_all(lmgr);
+    }
     if soft_rm {
         clean_names(lmgr, s, f, &mut counts.nb_names, numbers)?;
     }
@@ -398,12 +407,12 @@ pub fn soft_remove(lmgr: &mut Lmgr, s: &Schema, id: &EntryId, old: &AttrSet, num
     }
 }
 
-/// ListMgr_SoftRemove_Discard. The C code names the entry with
-/// DFID_NOBRACE, which is not the database key of a POSIX build
-/// ("<fs_key>/<inode>" in hex and decimal, where keys are
-/// "<fs_key>:<inode>" in hex): in a POSIX build it removes nothing.
+/// ListMgr_SoftRemove_Discard: the entry, by its database key. (C named
+/// it with DFID_NOBRACE, which is the key of a Lustre build only: in a
+/// POSIX build, "<fs_key>/<inode>" in hex and decimal never matched a key
+/// "<fs_key>:<inode>" in hex, and nothing was removed. Fixed.)
 pub fn soft_remove_discard(lmgr: &mut Lmgr, id: &EntryId) -> Result<(), i32> {
-    let req = format!("DELETE FROM {SOFT_RM_TABLE} WHERE id='{}'", id.nobrace());
+    let req = format!("DELETE FROM {SOFT_RM_TABLE} WHERE id='{}'", id2pk(id));
     loop {
         let r = lmgr.conn.exec(req.as_bytes(), false, false).map(|_| ());
         let rc = r.err().unwrap_or(DB_SUCCESS);

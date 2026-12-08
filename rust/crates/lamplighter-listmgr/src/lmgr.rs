@@ -191,7 +191,11 @@ pub fn del_var(conn: &mut Conn, name: &str) -> Result<(), i32> {
     conn.exec(q.as_bytes(), false, false).map(|_| ())
 }
 
-/// lmgr_get_var (a value of 1024 bytes or more is DB_BUFFER_TOO_SMALL)
+/// The most a variable holds: VARS.value is a TEXT column
+pub const VAR_VALUE_MAX: usize = 65535;
+
+/// lmgr_get_var: the value, whatever its length. (C read it into a
+/// 1024-byte buffer: a longer value was DB_BUFFER_TOO_SMALL. Fixed.)
 pub fn get_var(conn: &mut Conn, name: &str) -> Result<Vec<u8>, i32> {
     let q = format!("SELECT value FROM VARS WHERE varname='{name}'");
     let log = conn.log.clone();
@@ -200,22 +204,17 @@ pub fn get_var(conn: &mut Conn, name: &str) -> Result<Vec<u8>, i32> {
         None => Err(DB_NOT_EXISTS),
         Some(row) => match row.into_iter().next().flatten() {
             None => Err(DB_REQUEST_FAILED),
-            Some(v) => {
-                let v = lamplighter_config::cstr(&v).to_vec();
-                if v.len() >= 1024 {
-                    Err(DB_BUFFER_TOO_SMALL)
-                } else {
-                    Ok(v)
-                }
-            }
+            Some(v) => Ok(lamplighter_config::cstr(&v).to_vec()),
         },
     }
 }
 
-/// lmgr_set_var
+/// lmgr_set_var: up to VAR_VALUE_MAX bytes, DB_BUFFER_TOO_SMALL beyond.
+/// (C escaped the value into a 1024-byte buffer: at most 511 bytes, so a
+/// filesystem path longer than that could not be recorded. Fixed.)
 pub fn set_var(conn: &mut Conn, name: &str, value: &[u8]) -> Result<(), i32> {
     let value = lamplighter_config::cstr(value);
-    if 1024 < 2 * value.len() + 1 {
+    if value.len() > VAR_VALUE_MAX {
         return Err(DB_BUFFER_TOO_SMALL);
     }
     let e = conn.escape(value);

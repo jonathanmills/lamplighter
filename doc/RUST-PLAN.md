@@ -438,33 +438,8 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 
 ## Stage 5a: C behaviour kept on purpose
 
-- **A soft removal without a filter fails.** ListMgr_MassSoftRemove with
-  no filter builds `INSERT IGNORE INTO SOFT_RM(id,fullpath,...` and sends
-  it unfinished; MariaDB rejects it and the transaction is rolled back, so
-  nothing is removed. The Rust code sends the same query.
-- **A soft removal by path with another condition fails.** With a
-  condition on `fullpath` and one on `ENTRIES`, the temporary table's
-  query ends with `HAVING rmcnt=tot OR fullpath is NULL`, but its path
-  column is `this_path(...)` with no `AS fullpath`: MariaDB answers
-  "Unknown column 'fullpath'". A condition on names only (the path and
-  `path_update`, as a partial scan has) just deletes the names.
-- **ListMgr_SoftRemove_Discard removes nothing in a POSIX build.** It
-  names the entry `<fs_key>/<inode>` (DFID_NOBRACE: hexadecimal and
-  decimal), while POSIX keys are `<fs_key>:<inode>` in hexadecimal.
 - **Soft removals take the clock from `time()`** when no removal time is
   given; the cases fix it (`LL_FAKE_TIME`).
-- **ListMgr_TagEntry leaves its transaction open when it fails** (no
-  rollback, unlike the other writes): with transactions, later writes of
-  the session join it.
-- **ListMgr_CreateTag ignores `reset`** (a TODO in C): an existing tag
-  table is an error, and the transaction is rolled back.
-- **ListMgr_GetNext reuses the caller's attribute set** when it skips an
-  entry that disappeared: the next entry is read with the mask the failed
-  read left (often none). The Rust iterator did not until stage 5a; the
-  read-only tools' cases never skip an entry, and stay identical.
-- **A variable is at most 511 bytes** (twice its length plus one must fit
-  the 1024-byte escape buffer), and a stored value of 1024 bytes or more
-  cannot be read back (`DB_BUFFER_TOO_SMALL`).
 
 ## Stage 5b: C behaviour kept on purpose
 
@@ -546,6 +521,28 @@ of 2026-12-07); each has a case that checks the correct result.
 - **`lux-find` with the root as its only argument had every condition
   twice in its SQL**: C built the filters again for the bulk request and
   appended to the first expression. Built once, from the options.
+- **A soft removal without a filter always failed**: C sent
+  `INSERT IGNORE INTO SOFT_RM(id,fullpath,...` with no `SELECT`, MariaDB
+  rejected it and the transaction was rolled back. Every entry now goes to
+  `SOFT_RM` as in a full scan's removal (its absolute path, the removal
+  callback), then the tables are emptied.
+- **A soft removal by path with another condition always failed**: the
+  temporary table's path column had no name, and its `HAVING fullpath is
+  NULL` drew "Unknown column 'fullpath'". The column is `AS fullpath`. (A
+  partial scan of a filesystem whose policies keep removed entries, such
+  as Lustre HSM, takes this path.)
+- **ListMgr_SoftRemove_Discard removed nothing in a POSIX build**: it
+  named the entry `<fs_key>/<inode>`, never a POSIX key. It uses the key.
+- **ListMgr_TagEntry left its transaction open when it failed**, so later
+  writes of the session joined it; it rolls back like the other writes.
+- **ListMgr_CreateTag ignored `reset`** (a TODO in C): an existing tag
+  table was always an error. With `reset` it is replaced.
+- **ListMgr_GetNext read the entry after a vanished one with no
+  attributes**: it reused the caller's attribute set, with the mask the
+  failed read left. Each entry is read with the iterator's mask.
+- **A variable was limited to 511 bytes when stored, 1023 when read** (a
+  1024-byte buffer), so a filesystem path longer than 511 bytes could not
+  be recorded; `VARS.value` is `TEXT`: up to 65,535 bytes.
 - **`--class-info` and `--project-info` ignored `-F`** (C passed no
   options to that report). They take it now; it changes no output, since
   these groupings never read the accounting table.

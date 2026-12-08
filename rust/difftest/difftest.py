@@ -219,6 +219,11 @@ def main() -> int:
             # a C bug the Rust code fixes (`fixed`): the parts `expect` names
             # are the correct result, or C's with `fix_ref` substitutions
             expect, fix_ref = case.get("expect", {}), case.get("fix_ref", {})
+            # a case run on several files may state the result per file
+            # (its name: `[case.expect."transaction.conf"]`)
+            if file:
+                expect = expect.get(Path(file).name, expect)
+                fix_ref = fix_ref.get(Path(file).name, fix_ref)
             if (expect or fix_ref) and not case.get("fixed"):
                 raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
             keys = {"exit code": "exit", "stdout": "stdout", "stderr": "stderr", "SQL": "sql", "log files": "logfiles"}
@@ -231,9 +236,13 @@ def main() -> int:
                 if key in fix_ref:
                     out = []
                     for line in x:
+                        orig = line
                         for pat, repl in fix_ref[key]:
                             line = re.sub(pat, repl, line)
-                        # (a substitution may add lines: "\n" splits them)
+                        # (a substitution may add lines: "\n" splits them;
+                        # a line it empties is dropped)
+                        if line == "" and orig != "":
+                            continue
                         out.extend(line.split("\n"))
                     return sorted(out) if sort and key in ("stdout", "stderr") else out
                 return x
@@ -251,7 +260,7 @@ def main() -> int:
                 keys = {"exit code": "exit", "stdout": "stdout", "stderr": "stderr", "SQL": "sql",
                         "log files": "logfiles"}
                 print(f"#EXPECT {f} {ordinal[f]}")
-                print("[case.expect]")
+                print(f'[case.expect."{Path(file).name}"]' if file else "[case.expect]")
                 for what, x, y in bad:
                     print(f"{keys[what]} = " + json.dumps(y, ensure_ascii=False, indent=4).replace("\n]", ",\n]"))
                 print("#END")

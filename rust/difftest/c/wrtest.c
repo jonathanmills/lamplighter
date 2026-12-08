@@ -449,14 +449,15 @@ int main(int argc, char **argv)
             printf("getvar rc=%d value=", rc);
             esc(rc ? "" : val);
             putchar('\n');
-        } else if (!strcmp(f[0], "tagcreate") && n == 3) {
+        } else if ((!strcmp(f[0], "tagcreate") || !strcmp(f[0], "tagreset"))
+                   && n == 3) {
             lmgr_filter_t filter;
 
             if (parse_filter(&filter, f[2]))
                 goto bad;
             rc = ListMgr_CreateTag(&lmgr, f[1], filter.filter_simple.filter_count
-                                   ? &filter : NULL, false);
-            printf("tagcreate rc=%d\n", rc);
+                                   ? &filter : NULL, !strcmp(f[0], "tagreset"));
+            printf("%s rc=%d\n", f[0], rc);
         } else if (!strcmp(f[0], "tagdestroy") && n == 2) {
             rc = ListMgr_DestroyTag(&lmgr, f[1]);
             printf("tagdestroy rc=%d\n", rc);
