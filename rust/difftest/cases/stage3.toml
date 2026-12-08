@@ -756,6 +756,8 @@ env = { LL_FAKE_TIME = "1796000000" }
 name = "lux-find -exec 'sh -c \"echo out; echo err >&2; printf noeol\"' /data/home/alice"
 reference = ["{ref}/src/robinhood/lux-find", "-f", "{here}/difftest.conf", "-exec", "sh -c \"echo out; echo err >&2; printf noeol\"", "/data/home/alice"]
 candidate = ["{rust}/lux-find", "-f", "{here}/difftest.conf", "-exec", "sh -c \"echo out; echo err >&2; printf noeol\"", "/data/home/alice"]
+fixed = "C cuts the last byte of an -exec output line, a last line with no newline loses its last character"
+fix_ref = { stdout = [["^noeo$", "noeol"]] }
 argv0 = "lux-find"
 stderr = true
 sql = true
@@ -908,6 +910,8 @@ argv0 = "lux-find"
 stderr = true
 sql = true
 env = { LL_FAKE_TIME = "1796000000" }
+fixed = "C cuts the last byte of an -exec output line, a last line with no newline loses its last character"
+fix_ref = { stdout = [["^$", "d"]] }
 
 [[case]]
 name = "lux-find: -exec, a failing command"

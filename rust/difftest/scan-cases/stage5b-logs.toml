@@ -92,5 +92,8 @@ when = "Failed to connect"
 reload = [["log_file = {logs}/log;", "log_file = {logs}/log2;"]]
 then = [{ clock = 301, when = "log_file modified" },
         { open_db = true, after = 0 }]
-keep = ["^(FS_Scan|EntryProc|Main|ReloadConfig|LogConfig) \\|", "^ListMgr \\| Failed to connect.*Retrying"]
+# (not the connection retries: the Rust code switches files at the
+# reload, C at its next check, so a retry in between lands in different
+# files; how many there are is timing anyway)
+keep = ["^(FS_Scan|EntryProc|Main|ReloadConfig|LogConfig) \\|"]
 logfiles = ["log", "log2"]

@@ -122,8 +122,15 @@ fn clean(line: &mut [u8]) {
     }
 }
 
-/// The C code's thread index for the main (first) thread.
-const THREAD_INDEX: u32 = 1;
+/// GetThreadIndex: each thread's number in the line prefix, given in the
+/// order the threads first log, from 1 (C's counter is not atomic; this one
+/// is)
+fn thread_index() -> u32 {
+    use std::sync::atomic::AtomicU32;
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    thread_local!(static INDEX: u32 = NEXT.fetch_add(1, Ordering::Relaxed));
+    INDEX.with(|i| *i)
+}
 
 /// test that log files exist every 5 min (log rotation)
 const TIME_TEST_FILE: i64 = 300;
@@ -202,9 +209,12 @@ struct Streams {
     /// log_config's file names, which a configuration reload changes
     names: [Vec<u8>; 4],
     s: [Stream; 4],
+    /// the names the streams were opened with
+    opened: [Vec<u8>; 4],
     last_test: i64,
     last_flush: i64,
     syslog_priority: i32,
+    syslog_facility: i32,
     syslog_opened: bool,
 }
 
@@ -214,9 +224,11 @@ static STREAMS: Mutex<Streams> = Mutex::new(Streams {
     machine: Vec::new(),
     names: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
     s: [Stream::new(), Stream::new(), Stream::new(), Stream::new()],
+    opened: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
     last_test: 0,
     last_flush: 0,
     syslog_priority: 0,
+    syslog_facility: 0,
     syslog_opened: false,
 });
 
@@ -306,8 +318,10 @@ fn register_at_exit() {
 /// init_log_descr
 fn init_log_descr(g: &mut Streams, which: Which, logname: &[u8], facility: i32) {
     let eq = |n: &str| crate::cvt::eq_nocase(logname, n.as_bytes());
+    g.opened[which as usize] = logname.to_vec();
     let st = &mut g.s[which as usize];
     st.ino = None;
+    st.file = None;
     if eq("stdout") {
         st.kind = Kind::Stdout;
     } else if eq("stderr") {
@@ -370,6 +384,7 @@ fn initialize_logs(program: &[u8], cfg: &crate::modules::LogConfig) {
     g.prog = program.to_vec();
     g.names = [cfg.log_file.clone(), cfg.report_file.clone(), cfg.alert_file.clone(), cfg.changelogs_file.clone()];
     g.syslog_priority = cfg.syslog_priority;
+    g.syslog_facility = cfg.syslog_facility;
     init_log_descr(&mut g, Which::Log, &cfg.log_file, cfg.syslog_facility);
     init_log_descr(&mut g, Which::Report, &cfg.report_file, cfg.syslog_facility);
     if !cfg.alert_file.is_empty() {
@@ -382,11 +397,29 @@ fn initialize_logs(program: &[u8], cfg: &crate::modules::LogConfig) {
     g.initialized = true;
 }
 
-/// A configuration reload's new file name for a stream (log_cfg_reload:
-/// strcpy into log_config). A file stream switches to it at the next check
-/// of the file names; a stream that is not a regular file never does.
+/// A configuration reload's new file name for a stream (log_cfg_reload).
+/// The stream switches to it at once: stdout, stderr, syslog or a file, as
+/// at start-up; an empty name (no alert or changelog file) closes it.
+/// (C only records the name, and a regular file reopens it at its next
+/// check of the file names, up to 5 minutes later; a stream on stdout,
+/// stderr or syslog never switched, nor did an alert or changelog file
+/// first set by a reload. Fixed.)
 pub fn set_file_name(which: Which, name: &[u8]) {
-    streams().names[which as usize] = name.to_vec();
+    let mut g = streams();
+    let i = which as usize;
+    g.names[i] = name.to_vec();
+    if !g.initialized || g.opened[i] == name {
+        return;
+    }
+    // fclose: what stdio held goes to the old file
+    g.s[i].flush();
+    if name.is_empty() {
+        g.s[i] = Stream::new();
+        g.opened[i].clear();
+        return;
+    }
+    let facility = g.syslog_facility;
+    init_log_descr(&mut g, which, name, facility);
 }
 
 // --- the log rotation check ----------------------------------------------------------
@@ -481,7 +514,7 @@ fn display_line(g: &mut Streams, state: &LogState, which: Which, tag: Option<&[u
         }
     }
     let i = which as usize;
-    let pid_th = format!("[{}/{}] ", std::process::id(), THREAD_INDEX);
+    let pid_th = format!("[{}/{}] ", std::process::id(), thread_index());
     if !g.initialized || g.s[i].has_no_file() {
         // logs not initialised, or no FILE: to stderr
         let mut head = date_head(now);
@@ -532,9 +565,10 @@ pub fn display(state: &LogState, level: i32, tag: &str, msg: &[u8]) {
     let now = now();
     let mut g = streams();
     display_line(&mut g, state, Which::Log, Some(tag.as_bytes()), msg);
-    // flush every TIME_FLUSH_LOG, and after a line at LVL_MAJOR or above
-    // (C compares the line's level: MAJOR and every more verbose level)
-    if now - g.last_flush > TIME_FLUSH_LOG || level >= LVL_MAJOR {
+    // flush every TIME_FLUSH_LOG, and after a major error (CRIT or MAJOR),
+    // to show it at once. (C tests `level >= LVL_MAJOR`: every line but the
+    // CRIT ones, the most severe, was flushed. Fixed.)
+    if now - g.last_flush > TIME_FLUSH_LOG || level <= LVL_MAJOR {
         g.s[Which::Log as usize].flush();
         g.last_flush = now;
     }
@@ -561,5 +595,39 @@ pub fn flush_all() {
     let mut g = streams();
     for st in g.s.iter_mut() {
         st.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A CRIT line is in the log file as soon as it is logged (C flushed
+    /// every level but CRIT, which waited in the buffer; fixed). One test
+    /// for the process-wide streams: they are initialised once.
+    #[test]
+    fn crit_and_major_lines_are_flushed_at_once() {
+        let dir = std::env::temp_dir().join(format!("ll-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("log");
+        let cfg = crate::modules::LogConfig {
+            log_file: file.to_str().unwrap().as_bytes().to_vec(),
+            report_file: b"stderr".to_vec(),
+            alert_file: Vec::new(),
+            ..Default::default()
+        };
+        let mut log = LogState::new(LVL_DEBUG, false, false);
+        log.initialize(b"test", &cfg);
+        // a verbose line waits in the buffer (no 30 s have passed)...
+        streams().last_flush = now();
+        display(&log, LVL_DEBUG, "T", b"verbose");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        // ...a CRIT line is written at once, with what was waiting
+        display(&log, LVL_CRIT, "T", b"critical");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("T | verbose\n") && text.ends_with("T | critical\n"), "{text:?}");
+        display(&log, LVL_MAJOR, "T", b"major");
+        assert!(std::fs::read_to_string(&file).unwrap().ends_with("T | major\n"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

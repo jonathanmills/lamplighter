@@ -35,13 +35,24 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # step's own signal takes a `when` too.
                            # Other actions: `clock = 301` moves time()
                            # forward (from now on, in seconds), `shell =
-                           # "mv log log.1"` runs in {logs}
+                           # "mv log log.1"` runs in {logs}; `pause = 0.5`
+                           # waits that long after the `when`
     logfiles = ["log"]     # optional: files in {logs} whose contents are
                            # compared after the step (normalized as the
                            # log; on the real clock, the lines `keep` selects)
     queries = ["SELECT fileclass, COUNT(*) FROM ENTRIES GROUP BY fileclass"]
                            # optional, on the real clock: queries whose
                            # results are compared (timestamps vary there)
+    fixed = "..."          # a C bug the Rust code fixes (doc/RUST-PLAN.md):
+    expect = { rc = 0, log = ["..."], queries = ["..."] }
+                           # then the candidate's parts named here (rc,
+                           # log, queries, logfiles, stdout, vars) are
+                           # compared with this correct result, not with
+                           # C's; the other parts are still compared with C
+    fix_ref = { log = [["^ExecCmd \\| las$", "ExecCmd | last"]] }
+                           # or: C's part, with these substitutions made
+                           # on each line (regex, replacement), is the
+                           # correct result (for a fix that changes a line)
 
 A step with an `open_db` reaches the database through a port that
 refuses connections until `open_db` opens it (then forwards to MariaDB):
@@ -296,6 +307,8 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
                 pat, limit = re.compile(x["when"]), time.monotonic() + 10
                 while not pat.search(logged()) and p.poll() is None and time.monotonic() < limit:
                     time.sleep(0.05)
+            # `pause`: a wait after the `when` (for a change that logs nothing)
+            time.sleep(x.get("pause", 0))
             edits = x.get("reload") or []
             for old, new in edits:
                 old = old.replace("{logs}", str(logs_dir(side)))
@@ -410,6 +423,31 @@ def main() -> int:
                     # the reference's selected lines (to check what a case provokes)
                     for line in parts[1][1] + parts[3][1]:
                         print(f"        | {line}")
+                # a C bug the Rust code fixes (`fixed`): the parts `expect`
+                # names are compared with the correct result instead of C's
+                expect, fix_ref = step.get("expect", {}), step.get("fix_ref", {})
+                if (expect or fix_ref) and not step.get("fixed"):
+                    raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
+                names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles",
+                         "stdout": "stdout", "variables": "vars"}
+
+                def corrected(what, x):
+                    key = names.get(what)
+                    if key in expect:
+                        v = expect[key]
+                        return [str(e) for e in (v if isinstance(v, list) else [v])]
+                    if key in fix_ref:
+                        out = []
+                        for line in x:
+                            for pat, repl in fix_ref[key]:
+                                line = re.sub(pat, repl, line)
+                            out.append(line)
+                        # the reference's parts are sorted (but the log files'
+                        # sections, which keep their headers in place)
+                        return out if key == "logfiles" else sorted(out)
+                    return x
+
+                parts = [(what, corrected(what, x), y) for what, x, y in parts]
                 bad = [(what, x, y) for what, x, y in parts if x != y]
                 # the reference must do what the step expects (both sides
                 # failing alike, on a broken setup, is not a pass)
@@ -417,7 +455,7 @@ def main() -> int:
                 ends = [getattr(signal_mod, "SIG" + x["signal"]) for x in sends
                         if "signal" in x and x["signal"] not in ("HUP", "USR1")]
                 want = step.get("rc", 128 + ends[-1] if ends else 0)
-                if r[0] != want:
+                if r[0] != want and "rc" not in expect:
                     bad.append(("reference exit code (expected)", [str(want)], [str(r[0])]))
                 if not bad:
                     if sig is None:

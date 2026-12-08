@@ -589,7 +589,9 @@ impl<'a> Scanner<'a> {
         let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: None, no_warning: false,
                              fs_path: &self.g.fs_path, reg: Some(schema.reg) };
         let mut rc = Match::NoMatch;
-        for item in &self.cfg.ignore {
+        // the rules as a reload updated them (fs_scan_config, read live)
+        let live = lamplighter_config::reload::ignore_rules();
+        for item in live.as_deref().unwrap_or(&self.cfg.ignore) {
             match matching::entry_matches(&ctx, &id, &a, &item.expr) {
                 Match::Match => return true,
                 Match::MissingAttr => {

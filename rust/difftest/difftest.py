@@ -17,6 +17,11 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
     argv0 = "lux-du"    # optional: the program name both commands run as
     sql = true          # optional: also compare the SQL each side sends
                         # (logged by c/sqllog.so, preloaded on libmariadb)
+    fixed = "..."       # a C bug the Rust code fixes (doc/RUST-PLAN.md); then
+    fix_ref = { stdout = [["^noeo$", "noeol"]] }   # C's lines with these
+                        # substitutions (regex, replacement) are the correct
+                        # result, or: expect = { stdout = [...], exit = 0 }
+                        # (parts: exit, stdout, stderr, sql, logfiles)
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
                         # matching file, with {file} in the commands
     args = ["..."]      # optional: arguments appended to both commands
@@ -206,6 +211,28 @@ def main() -> int:
                 parts.append(("SQL", normalize(r[3], False), normalize(c[3], False)))
             if logfiles:
                 parts.append(("log files", rlogs, clogs))
+            # a C bug the Rust code fixes (`fixed`): the parts `expect` names
+            # are the correct result, or C's with `fix_ref` substitutions
+            expect, fix_ref = case.get("expect", {}), case.get("fix_ref", {})
+            if (expect or fix_ref) and not case.get("fixed"):
+                raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
+            keys = {"exit code": "exit", "stdout": "stdout", "stderr": "stderr", "SQL": "sql", "log files": "logfiles"}
+
+            def corrected(what, x):
+                key = keys.get(what)
+                if key in expect:
+                    v = expect[key]
+                    return [str(e) for e in (v if isinstance(v, list) else [v])]
+                if key in fix_ref:
+                    out = []
+                    for line in x:
+                        for pat, repl in fix_ref[key]:
+                            line = re.sub(pat, repl, line)
+                        out.append(line)
+                    return out
+                return x
+
+            parts = [(what, corrected(what, x), y) for what, x, y in parts]
             bad = [(what, x, y) for what, x, y in parts if x != y]
             if not bad:
                 if not a.quiet:

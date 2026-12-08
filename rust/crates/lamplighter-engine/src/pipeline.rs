@@ -326,7 +326,10 @@ impl<'a> Ctx<'a> {
                     .as_bytes());
                 let mut new_attrs = AttrSet::default();
                 // this also check if entry is ignored for this policy
-                let cfg = self.sm_cfgs.get(i).unwrap_or(&lamplighter_config::smcfg::SmConfig::None);
+                // the configuration as a reload left it (modeguard's masks)
+                let live = lamplighter_config::reload::sm_configs();
+                let cfg = live.as_deref().unwrap_or(&self.sm_cfgs).get(i)
+                    .unwrap_or(&lamplighter_config::smcfg::SmConfig::None);
                 let rc = crate::status::get_status(&self.log, smi, cfg, &id, &merged, &mut new_attrs);
                 if rc.abs() == libc::ENOENT || rc.abs() == libc::ESTALE {
                     self.display(LVL_DEBUG, &lamplighter_config::cat!(b"Entry ", path, b" no longer exists"));

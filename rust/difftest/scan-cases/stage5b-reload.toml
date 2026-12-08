@@ -48,9 +48,9 @@ args = ["--scan", "--once"]
 signal = "HUP"
 after = 2.0
 reload = [["fs_type = tmpfs;", "fs_type = tmpfs; stay_in_fs = no; check_mounted = no; last_access_only_atime = yes;"],
-          ["log_file = stderr;", "log_file = /tmp/reload-test.log; stats_interval = 42s; batch_alert_max = 5; log_procname = yes; log_hostname = yes;"],
-          ["report_file = stderr;", "report_file = /tmp/reload-report.log;"],
-          ["alert_file = stderr;", "alert_file = /tmp/reload-alerts.log;"],
+          ["log_file = stderr;", "log_file = stderr; stats_interval = 42s; batch_alert_max = 5; log_procname = yes; log_hostname = yes;"],
+          ["report_file = stderr;", "report_file = {logs}/reload-report.log;"],
+          ["alert_file = stderr;", "alert_file = {logs}/reload-alerts.log;"],
           ["ListManager {", "ListManager { connect_retry_interval_min = 3; connect_retry_interval_max = 40;"],
           ["nb_threads = 1; max_batch_size = 1;", "nb_threads = 1; max_batch_size = 5; match_classes = no; detect_fake_mtime = yes;"],
           ["nb_threads_scan = 1;", "nb_threads_scan = 1; min_scan_interval = 2h; max_scan_interval = 3d; scan_retry_delay = 10min; scan_op_timeout = 1h; exit_on_timeout = yes; spooler_check_interval = 5min;"],
@@ -207,3 +207,195 @@ reload = [["%include \"/src/doc/templates/includes/alerts.inc\"",
 then = [{ open_db = true, when = "fileclass_update updated" }]
 keep = ["^(ReloadConfig|UpdtParams) \\|"]
 queries = ["SELECT type, COUNT(*), COUNT(class_update) FROM ENTRIES GROUP BY type"]
+
+# Step 4: the ignore rules and the modeguard masks. A reload updates the
+# values of the ignore rules in place (update_ignore: the same number of
+# rules, each with the same structure, or nothing changes; names, paths,
+# owners and xattrs cannot change), and modeguard takes its new masks
+# whole, silently. Each case reloads while the engine waits for the
+# database, so the whole scan runs with what the reload left; compared:
+# what the scan wrote, and the reload's lines.
+
+[[case]]
+name = "reload before the scan: an ignore rule's size"
+tree = "reload-ignore"
+prepare = """
+mkdir -p d/e
+head -c 100 /dev/zero > d/small; head -c 5000 /dev/zero > d/medium; head -c 50000 /dev/zero > d/big
+head -c 5000 /dev/zero > d/e/medium.tmp; head -c 50000 /dev/zero > d/e/big.log
+"""
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["nb_threads_scan = 4;", "nb_threads_scan = 4;\n    ignore { size > 1KB }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["ignore { size > 1KB }", "ignore { size > 10KB }"]]
+then = [{ open_db = true, when = "Ignore expression #0 in block 'FS_Scan' has been updated" }]
+keep = ["^(ReloadConfig|FS_Scan_Config|ReloadExpr) \\|"]
+queries = ["SELECT name FROM NAMES"]
+
+[[case]]
+name = "reload before the scan: depths, durations and types of ignore rules"
+tree = "reload-ignore2"
+prepare = """
+mkdir -p a/b/c && mkfifo a/fifo && ln -s a a/link
+for d in a a/b a/b/c; do echo x > $d/new; echo x > $d/old; touch -m -d 2000-01-01 $d/old; done
+"""
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["nb_threads_scan = 4;", "nb_threads_scan = 4;\n    ignore { depth > 1 and last_mod > 1d }\n    ignore { type == symlink }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["ignore { depth > 1 and last_mod > 1d }", "ignore { depth > 2 and last_mod > 30d }"],
+          ["ignore { type == symlink }", "ignore { type == fifo }"]]
+then = [{ open_db = true, when = "Ignore expression #1 in block 'FS_Scan' has been updated" }]
+keep = ["^(ReloadConfig|FS_Scan_Config|ReloadExpr) \\|"]
+queries = ["SELECT name FROM NAMES"]
+
+[[case]]
+name = "reload before the scan: a name that cannot change, a size that can (one rule)"
+tree = "reload-ignore3"
+prepare = """
+mkdir -p d
+for f in a.tmp b.tmp a.log b.log; do head -c 5000 /dev/zero > d/$f; done
+head -c 50000 /dev/zero > d/c.tmp; head -c 50000 /dev/zero > d/c.log
+"""
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["nb_threads_scan = 4;", "nb_threads_scan = 4;\n    ignore { name == \"*.tmp\" and size > 1KB }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["ignore { name == \"*.tmp\" and size > 1KB }", "ignore { name == \"*.log\" and size > 10KB }"]]
+then = [{ open_db = true, when = "Ignore expression #0 in block 'FS_Scan' has been updated" }]
+keep = ["^(ReloadConfig|FS_Scan_Config|ReloadExpr) \\|"]
+queries = ["SELECT name FROM NAMES"]
+
+[[case]]
+name = "reload before the scan: an ignore rule added (cancelled)"
+tree = "reload-ignore4"
+prepare = "mkdir -p d && head -c 100 /dev/zero > d/small && head -c 5000 /dev/zero > d/medium && mkfifo d/fifo"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["nb_threads_scan = 4;", "nb_threads_scan = 4;\n    ignore { size > 1KB }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["ignore { size > 1KB }", "ignore { size > 10KB }\n    ignore { type == fifo }"]]
+then = [{ open_db = true, when = "ignore update cancelled" }]
+keep = ["^(ReloadConfig|FS_Scan_Config|ReloadExpr) \\|"]
+queries = ["SELECT name FROM NAMES"]
+
+[[case]]
+name = "reload before the scan: an ignore rule's operator changed (skipped)"
+tree = "reload-ignore5"
+prepare = "mkdir -p d && head -c 100 /dev/zero > d/small && head -c 5000 /dev/zero > d/medium"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["nb_threads_scan = 4;", "nb_threads_scan = 4;\n    ignore { size > 1KB }\n    ignore { type == fifo }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["ignore { size > 1KB }", "ignore { size < 1KB }"], ["ignore { type == fifo }", "ignore { type == symlink }"]]
+then = [{ open_db = true, when = "Skipping parameter update" }]
+keep = ["^(ReloadConfig|FS_Scan_Config|ReloadExpr) \\|"]
+queries = ["SELECT name FROM NAMES"]
+
+[[case]]
+name = "reload before the scan: an owner, a tree and an xattr (cannot change)"
+tree = "reload-ignore6"
+prepare = """
+mkdir -p d/x d/y && echo 1 > d/x/f && echo 2 > d/y/g && echo 3 > d/h && chown testuser d/h
+setfattr -n user.foo -v bar d/y/g 2>/dev/null || true
+"""
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["nb_threads_scan = 4;", "nb_threads_scan = 4;\n    ignore { owner == \"testuser\" }\n    ignore { tree == \"/build/scantree/reload-ignore6/d/x\" }\n    ignore { xattr.user.foo == \"bar\" }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["owner == \"testuser\"", "owner == \"root\""],
+          ["tree == \"/build/scantree/reload-ignore6/d/x\"", "tree == \"/build/scantree/reload-ignore6/d/y\""],
+          ["xattr.user.foo == \"bar\"", "xattr.user.foo == \"baz\""]]
+then = [{ open_db = true, when = "xattr condition changed" }]
+keep = ["^(ReloadConfig|FS_Scan_Config|ReloadExpr) \\|"]
+queries = ["SELECT name FROM NAMES"]
+
+# An ignore rule on nlink: C's update_boolexpr does not know nlink (nor
+# rm_time, projid, statuses, status manager attributes): any reload logs
+# "Unsupported attribute", then RBH_BUG aborts the daemon, whether the
+# rule changed or not. The Rust code updates its value, as for depth.
+[[case]]
+name = "reload before the scan: an ignore rule on nlink"
+tree = "reload-ignore7"
+prepare = "mkdir -p d/e && echo 1 > d/f && echo 2 > d/g && ln d/g d/e/g2"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["nb_threads_scan = 4;", "nb_threads_scan = 4;\n    ignore { type == file and nlink > 5 }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["nlink > 5", "nlink > 1"]]
+then = [{ open_db = true, when = "Ignore expression #0 in block 'FS_Scan' has been updated" }]
+keep = ["^(ReloadConfig|FS_Scan_Config|ReloadExpr|BUG) \\|"]
+queries = ["SELECT name FROM NAMES"]
+fixed = "C aborts the daemon (RBH_BUG) at any reload when an ignore rule uses nlink"
+[case.step.expect]
+rc = 0
+log = [
+    "FS_Scan_Config | Ignore expression #0 in block 'FS_Scan' has been updated and is now: (type == \"file\") AND (nlink > 1)",
+    "ReloadConfig | Reloading configuration from '<conf>'",
+    "ReloadExpr | Criteria value updated: (nlink > 5) -> (nlink > 1)"]
+queries = ["> SELECT name FROM NAMES", "d", "e", "f"]
+
+# A reload from stderr to a log file: the Rust daemon switches at once (C
+# only switches a regular file, at its next check, so it never left stderr)
+[[case]]
+name = "reload before the scan: from stderr to a log file"
+tree = "reload-tofile"
+prepare = "mkdir -p d && echo 1 > d/f"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["log_file = stderr;", "log_file = {logs}/log;"]]
+then = [{ open_db = true, when = "log_file modified" }]
+keep = ["^(ReloadConfig|LogConfig|FS_Scan|Main) \\|"]
+logfiles = ["log"]
+fixed = "C never switches a log on stderr (or stdout, or syslog) to the file a reload names"
+[case.step.expect]
+log = [
+    "LogConfig | Log::log_file modified: 'stderr'->'<logs>/log'",
+    "ReloadConfig | Reloading configuration from '<conf>'"]
+logfiles = ["== log",
+    "FS_Scan | File list of /build/scantree/reload-tofile has been updated",
+    "FS_Scan | Flushing pipeline...",
+    "FS_Scan | Full scan of /build/scantree/reload-tofile completed, 2 entries found (0 errors). Duration = <s>",
+    "FS_Scan | Notice: this is the first scan (DB is empty)",
+    "FS_Scan | Starting scan of /build/scantree/reload-tofile",
+    "Main | All tasks done! Exiting.",
+    "Main | FS Scan finished"]
+
+# modeguard takes its new masks whole, and logs nothing about them
+[[case]]
+name = "reload before the scan: modeguard's masks"
+tree = "reload-modeguard"
+prepare = """
+mkdir -p ok bad open
+chmod 2755 ok; chmod 0755 bad; chmod 2777 open
+touch ok/f bad/g; chmod 2755 ok/f
+"""
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["%include \"/src/doc/templates/includes/alerts.inc\"",
+            "%include \"/src/doc/templates/includes/alerts.inc\"\n%include \"/src/doc/templates/includes/modeguard.inc\"\nmodeguard_config { set_mask = \"2000\"; clear_mask = \"0002\"; }"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["set_mask = \"2000\"; clear_mask = \"0002\";", "set_mask = \"0000\"; clear_mask = \"0022\";"]]
+then = [{ open_db = true, when = "Reloading configuration", pause = 0.5 }]
+keep = ["^(ReloadConfig|modeguard) \\|"]
+queries = ["SELECT modeguard_status, COUNT(*) FROM ENTRIES GROUP BY modeguard_status"]

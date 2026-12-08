@@ -262,7 +262,7 @@ fn str2type(s: &[u8]) -> i32 {
 }
 
 /// type2str
-fn type2str(t: i32) -> &'static str {
+pub fn type2str(t: i32) -> &'static str {
     TYPE_NAMES.get(t as usize).copied().unwrap_or(TYPE_NAMES[0])
 }
 
@@ -651,7 +651,7 @@ pub fn get_set_expr(block: &Item, block_name: &[u8], lookup: &dyn Fn(&[u8]) -> O
 // --- printing -------------------------------------------------------------------
 
 /// op2str
-fn op2str(op: Comp) -> &'static str {
+pub fn op2str(op: Comp) -> &'static str {
     match op {
         Comp::GrThan => ">",
         Comp::GrThanEq => ">=",
@@ -687,7 +687,10 @@ fn print_condition(t: &Triplet, uid_gid_as_numbers: bool) -> Option<Vec<u8>> {
             cat!(head, b"\"", val_str(t), b"\"")
         }
         Crit::Type => cat!(head, b"\"", type2str(match t.val { Value::Type(x) => x, _ => 0 }), b"\""),
-        Crit::Depth | Crit::Ost | Crit::Dircount | Crit::Nlink => cat!(head, (val_int(t) as i32).to_string()),
+        // (projid: C has no case for it and fails; fixed, an integer)
+        Crit::Depth | Crit::Ost | Crit::Dircount | Crit::Nlink | Crit::Projid => {
+            cat!(head, (val_int(t) as i32).to_string())
+        }
         Crit::Size => cat!(head, cvt::format_file_size(match t.val { Value::Size(s) => s, _ => 0 })),
         Crit::Owner | Crit::Group => {
             if uid_gid_as_numbers {
@@ -700,7 +703,7 @@ fn print_condition(t: &Triplet, uid_gid_as_numbers: bool) -> Option<Vec<u8>> {
             cat!(head, cvt::format_duration_float(match t.val { Value::Duration(x) => x, _ => 0 }))
         }
         Crit::Xattr => cat!(XATTR_PREFIX, b".", t.attr_name, b" ", op2str(t.op), b" ", val_str(t)),
-        Crit::Projid | Crit::Status | Crit::SmInfo => return None,
+        Crit::Status | Crit::SmInfo => return None,
     })
 }
 

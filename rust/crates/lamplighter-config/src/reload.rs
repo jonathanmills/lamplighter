@@ -26,7 +26,8 @@
 
 use crate::access::Config;
 use crate::cat;
-use crate::cvt::format_duration_float;
+use crate::boolexpr::{criteria2str, op2str, type2str, Crit, Node, Triplet, Value};
+use crate::cvt::{format_duration_float, format_file_size};
 use crate::helpers::CfgError;
 use crate::logs::{self, LogState, LVL_CRIT, LVL_DEBUG, LVL_EVENT, LVL_MAJOR, LVL_VERB};
 use crate::modules::{self, GlobalConfig, LmgrConfig, LogConfig, UpdtItem, UpdtParams};
@@ -346,6 +347,7 @@ fn cmd_differs(a: &Option<Vec<Vec<u8>>>, b: &Option<Vec<Vec<u8>>>) -> bool {
 /// fs_scan_cfg_reload
 fn fsscan_reload(c: FsScanConfig, cur: &mut Current, log: &LogState) {
     const TAG: &str = "FS_Scan_Config";
+    let numbers = cur.global.uid_gid_as_numbers;
     let Some(f) = cur.fsscan.as_mut() else { return };
     // parameters that can be modified dynamically
     for (name, sep, old, new) in [("min_scan_interval", "->", &mut f.min_scan_interval, c.min_scan_interval),
@@ -381,13 +383,163 @@ fn fsscan_reload(c: FsScanConfig, cur: &mut Current, log: &LogState) {
         logs::display(log, LVL_MAJOR, TAG,
             b"FS_Scan::nb_prealloc_tasks changed in config file, but cannot be modified dynamically");
     }
-    // update_ignore
-    if c.ignore.len() != f.ignore.len() {
-        logs::display(log, LVL_MAJOR, TAG, b"Ignore rules count changed in block 'FS_Scan' but cannot be modified \
-            dynamically: ignore update cancelled");
+    update_ignore(&mut f.ignore, &c.ignore, "FS_Scan", numbers, log);
+}
+
+/// update_ignore: the same number of rules, each with the same structure,
+/// or nothing changes; then each rule's values are updated
+fn update_ignore(old: &mut [scancfg::IgnoreItem], new: &[scancfg::IgnoreItem], block: &str, numbers: bool,
+                 log: &LogState) {
+    const TAG: &str = "FS_Scan_Config";
+    if old.len() != new.len() {
+        logs::display(log, LVL_MAJOR, TAG, format!("Ignore rules count changed in block '{block}' but cannot be \
+            modified dynamically: ignore update cancelled").as_bytes());
+        return;
     }
-    // TODO (stage 5b, reload step 4): the same number of rules: compare
-    // their structure, then update their numbers
+    // compare ignore boolean expression structure
+    for (i, (o, n)) in old.iter().zip(new).enumerate() {
+        if o.mask != n.mask || boolexpr_changed(&o.expr, &n.expr) {
+            logs::display(log, LVL_MAJOR, TAG, format!("Ignore expression #{i} changed in block '{block}'. Only \
+                numerical values can be modified dynamically. Skipping parameter update.").as_bytes());
+            return;
+        }
+    }
+    // if they are all the same, update/check their values
+    for (i, (o, n)) in old.iter_mut().zip(new).enumerate() {
+        if update_boolexpr(&mut o.expr, &n.expr, numbers, log) {
+            // BoolExpr2str into a 2048-byte buffer
+            let mut text = crate::boolexpr::to_str(&o.expr, numbers).unwrap_or_default();
+            text.truncate(2047);
+            logs::display(log, LVL_EVENT, TAG, &cat!(format!("Ignore expression #{i} in block '{block}' has been \
+                updated and is now: "), text));
+        }
+    }
+    // (the attribute masks are unchanged: the structures are the same)
+}
+
+/// compare_boolexpr: whether the structure of an expression changed (node
+/// types, boolean operators, criteria, and comparison operators but for
+/// xattrs); values may differ
+fn boolexpr_changed(a: &Node, b: &Node) -> bool {
+    match (a, b) {
+        (Node::Unary(o1, x1), Node::Unary(o2, x2)) => o1 != o2 || boolexpr_changed(x1, x2),
+        (Node::Binary(o1, a1, b1), Node::Binary(o2, a2, b2)) => {
+            o1 != o2 || boolexpr_changed(a1, a2) || boolexpr_changed(b1, b2)
+        }
+        (Node::Condition(t1), Node::Condition(t2)) => t1.crit != t2.crit || (t1.crit != Crit::Xattr && t1.op != t2.op),
+        (Node::Constant(_), Node::Constant(_)) => false,
+        _ => true,
+    }
+}
+
+/// update_boolexpr: the numerical values of `src` into `tgt` (same
+/// structure). True if a value changed.
+fn update_boolexpr(tgt: &mut Node, src: &Node, numbers: bool, log: &LogState) -> bool {
+    const TAG: &str = "ReloadExpr";
+    match (tgt, src) {
+        (Node::Constant(t), Node::Constant(s)) => {
+            if t != s {
+                // (C prints the new value first: fixed, old -> new)
+                logs::display(log, LVL_EVENT, TAG, format!("Value updated: {} -> {}", bool2str(*t), bool2str(*s))
+                    .as_bytes());
+                *t = *s;
+                true
+            } else {
+                false
+            }
+        }
+        (Node::Unary(_, a), Node::Unary(_, b)) => update_boolexpr(a, b, numbers, log),
+        (Node::Binary(_, a1, b1), Node::Binary(_, a2, b2)) => {
+            let rc = update_boolexpr(a1, a2, numbers, log);
+            update_boolexpr(b1, b2, numbers, log) || rc
+        }
+        (Node::Condition(t1), Node::Condition(t2)) => update_condition(t1, t2, numbers, log),
+        // compare_boolexpr returned 0: does not happen
+        _ => false,
+    }
+}
+
+/// update_boolexpr on one condition
+fn update_condition(t1: &mut Triplet, t2: &Triplet, numbers: bool, log: &LogState) -> bool {
+    const TAG: &str = "ReloadExpr";
+    let lustre = cfg!(feature = "lustre");
+    let crit = criteria2str(t1.crit);
+    let updated = |old: Vec<u8>, new: Vec<u8>| {
+        logs::display(log, LVL_EVENT, TAG, &cat!(b"Criteria value updated: (", crit, b" ", op2str(t1.op), b" ", old,
+            b") -> (", crit, b" ", op2str(t2.op), b" ", new, b")"));
+    };
+    match t1.crit {
+        Crit::Size => {
+            let (Value::Size(a), Value::Size(b)) = (&t1.val, &t2.val) else { return false };
+            if a == b {
+                return false;
+            }
+            updated(format_file_size(*a), format_file_size(*b));
+        }
+        // integer conditions (nlink and projid: C does not handle them,
+        // and aborts the daemon; fixed)
+        Crit::Depth | Crit::Dircount | Crit::Nlink => {}
+        Crit::Ost | Crit::Projid if lustre => {}
+        // duration conditions (rm_time: C aborts; fixed)
+        Crit::LastAccess | Crit::LastMod | Crit::LastMdchange | Crit::Creation | Crit::RmTime => {
+            let (Value::Duration(a), Value::Duration(b)) = (&t1.val, &t2.val) else { return false };
+            if a == b {
+                return false;
+            }
+            updated(format_duration_float(*a), format_duration_float(*b));
+        }
+        Crit::Type => {
+            let (Value::Type(a), Value::Type(b)) = (&t1.val, &t2.val) else { return false };
+            if a == b {
+                return false;
+            }
+            updated(type2str(*a).as_bytes().to_vec(), type2str(*b).as_bytes().to_vec());
+        }
+        // unmodifiable conditions
+        Crit::Tree | Crit::Path | Crit::Name | Crit::Iname | Crit::Fileclass | Crit::Owner | Crit::Group => {
+            if t1.val != t2.val {
+                logs::display(log, LVL_MAJOR, TAG, format!("Condition changed on attribute '{crit}' but this cannot \
+                    be modified dynamically").as_bytes());
+            }
+            let _ = numbers;
+            return false;
+        }
+        Crit::Pool if lustre => {
+            if t1.val != t2.val {
+                logs::display(log, LVL_MAJOR, TAG, format!("Condition changed on attribute '{crit}' but this cannot \
+                    be modified dynamically").as_bytes());
+            }
+            return false;
+        }
+        Crit::Xattr => {
+            if t1.val != t2.val || t1.attr_name != t2.attr_name {
+                logs::display(log, LVL_MAJOR, TAG, b"xattr condition changed, but it cannot be modified dynamically");
+            }
+            return false;
+        }
+        // a status or a status manager attribute: C logs "Unsupported
+        // attribute", then RBH_BUG aborts the daemon, at any reload (fixed:
+        // reported like the other conditions that cannot change)
+        _ => {
+            if t1.val != t2.val || t1.attr_name != t2.attr_name {
+                let what = if t1.crit == Crit::SmInfo { String::from_utf8_lossy(&t1.attr_name).into_owned() }
+                           else { crit.to_string() };
+                logs::display(log, LVL_MAJOR, TAG, format!("Condition changed on attribute '{what}' but this cannot \
+                    be modified dynamically").as_bytes());
+            }
+            return false;
+        }
+    }
+    if matches!(t1.crit, Crit::Depth | Crit::Dircount | Crit::Nlink | Crit::Ost | Crit::Projid) {
+        let (Value::Int(a), Value::Int(b)) = (&t1.val, &t2.val) else { return false };
+        if a == b {
+            return false;
+        }
+        logs::display(log, LVL_EVENT, TAG, format!("Criteria value updated: ({crit} {} {}) -> ({crit} {} {})",
+            op2str(t1.op), *a as i32, op2str(t2.op), *b as i32).as_bytes());
+    }
+    t1.val = t2.val.clone();
+    true
 }
 
 /// reload_policies
@@ -411,7 +563,7 @@ fn smi_reload(new: Vec<SmConfig>, cur: &mut Current) {
 // --- the values the running threads read ----------------------------------------
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering::Relaxed};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// The settings a reload changes while threads run, which C's threads
 /// read from the module globals each time: set by a daemon (`Live::init`)
@@ -430,6 +582,10 @@ pub struct Live {
     min_scan_interval: AtomicI64,
     max_scan_interval: AtomicI64,
     stats_interval: AtomicI64,
+    /// fs_scan_config.ignore_list: values a reload updated in place
+    ignore: RwLock<Arc<Vec<scancfg::IgnoreItem>>>,
+    /// the status managers' configurations (modeguard's masks)
+    smi: RwLock<Arc<Vec<SmConfig>>>,
 }
 
 static LIVE: OnceLock<Live> = OnceLock::new();
@@ -454,6 +610,8 @@ impl Live {
             min_scan_interval: AtomicI64::new(0),
             max_scan_interval: AtomicI64::new(0),
             stats_interval: AtomicI64::new(0),
+            ignore: RwLock::new(Arc::new(Vec::new())),
+            smi: RwLock::new(Arc::new(Vec::new())),
         });
         l.apply(cur);
         l
@@ -474,9 +632,21 @@ impl Live {
         if let Some(f) = &cur.fsscan {
             self.min_scan_interval.store(f.min_scan_interval, Relaxed);
             self.max_scan_interval.store(f.max_scan_interval, Relaxed);
+            *self.ignore.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(f.ignore.clone());
         }
         self.stats_interval.store(cur.log.stats_interval, Relaxed);
+        *self.smi.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(cur.smi.clone());
     }
+}
+
+/// The ignore rules as a reload left them (None: no daemon set them)
+pub fn ignore_rules() -> Option<Arc<Vec<scancfg::IgnoreItem>>> {
+    live().map(|l| l.ignore.read().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+/// The status managers' configurations as a reload left them
+pub fn sm_configs() -> Option<Arc<Vec<SmConfig>>> {
+    live().map(|l| l.smi.read().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
 /// A live setting, or the configuration's value when none is set
