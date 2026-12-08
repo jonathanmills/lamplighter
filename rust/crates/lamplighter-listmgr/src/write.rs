@@ -664,3 +664,63 @@ pub(crate) fn batch_insert_stripe_info(lmgr: &mut Lmgr, pks: &[String], validato
 fn stripe_validator(a: &AttrSet) -> i32 {
     if a.has(ATTR_INDEX_STRIPE_INFO) { a.stripe_info.validator } else { -1 }
 }
+
+/// ListMgr_ChangeId: an entry moves to a new id (a migrated entry's new
+/// FID), with all its rows and its children's names; the old rows win
+/// over rows the new id already has
+pub fn change_id(lmgr: &mut Lmgr, old: &EntryId, new: &EntryId) -> Result<(), i32> {
+    if old == new {
+        return Ok(());
+    }
+    let (oldpk, newpk) = (id2pk(old), id2pk(new));
+    let mut tables = vec![MAIN_TABLE, ANNEX_TABLE, DNAMES_TABLE];
+    if cfg!(feature = "lustre") {
+        tables.extend([STRIPE_INFO_TABLE, STRIPE_ITEMS_TABLE]);
+    }
+    'retry: loop {
+        let r = lmgr.begin();
+        match lmgr.step(r, "ListMgr_ChangeId", 205) {
+            Ok(()) => {}
+            Err((_, true)) => continue,
+            Err((rc, false)) => return Err(rc),
+        }
+        let mut reqs: Vec<(String, u32)> = Vec::new();
+        // the new rows go, if old ones exist (ENTRIES last: the others go
+        // by a join with its old row)
+        for t in tables.iter().rev() {
+            if *t == DNAMES_TABLE {
+                continue;
+            }
+            reqs.push((format!("DELETE N FROM {t} N JOIN {MAIN_TABLE} O ON O.id='{oldpk}' WHERE N.id='{newpk}'"), 219));
+        }
+        for t in &tables {
+            reqs.push((format!("UPDATE IGNORE {t} SET id='{newpk}' WHERE id='{oldpk}'"), 229));
+            reqs.push((format!("DELETE FROM {t} WHERE id='{oldpk}'"), 236));
+        }
+        // its children's names (MySQL assigns left to right: the key from
+        // the new parent id)
+        reqs.push((format!("UPDATE IGNORE {DNAMES_TABLE} SET parent_id='{newpk}',pkn={HNAME_DEF} WHERE \
+            parent_id='{oldpk}'"), 247));
+        reqs.push((format!("DELETE FROM {DNAMES_TABLE} WHERE parent_id='{oldpk}'"), 255));
+        for (q, line) in reqs {
+            let r = lmgr.conn.exec(q.as_bytes(), false, false).map(|_| ());
+            match lmgr.step(r, "ListMgr_ChangeId", line) {
+                Ok(()) => {}
+                Err((_, true)) => continue 'retry,
+                Err((rc, false)) => {
+                    lmgr.rollback();
+                    return Err(rc);
+                }
+            }
+        }
+        let r = lmgr.commit();
+        match lmgr.step(r, "ListMgr_ChangeId", 261) {
+            Ok(()) => {
+                lmgr.nbop[crate::lmgr::OPIDX_UPDATE] += 1;
+                return Ok(());
+            }
+            Err((_, true)) => continue,
+            Err((rc, false)) => return Err(rc),
+        }
+    }
+}

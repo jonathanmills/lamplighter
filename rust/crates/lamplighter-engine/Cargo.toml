@@ -13,6 +13,8 @@ publish = false
 lustre = ["lamplighter-listmgr/lustre", "lamplighter-config/lustre", "lamplighter-tools/lustre"]
 fid = ["lamplighter-listmgr/fid", "lamplighter-config/fid", "lamplighter-tools/fid"]
 changelogs = ["lamplighter-listmgr/changelogs", "lamplighter-config/changelogs", "lamplighter-tools/changelogs"]
+# Lustre/HSM (configure --enable-lhsm)
+lhsm = ["lamplighter-config/lhsm"]
 
 [dependencies]
 libc.workspace = true

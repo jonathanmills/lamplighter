@@ -26,6 +26,7 @@ const RELOAD_TAG: &str = "ReloadConfig";
 
 pub const MODULE_MASK_FS_SCAN: i32 = 0x01;
 pub const MODULE_MASK_ENTRY_PROCESSOR: i32 = 0x02;
+pub const MODULE_MASK_EVENT_HDLR: i32 = 0x04;
 
 /// terminate_sig, reload_sig, dump_sig (set by the signal handlers)
 static TERMINATE_SIG: AtomicI32 = AtomicI32::new(0);
@@ -47,6 +48,11 @@ pub struct Daemon {
     pub running_mask: AtomicI32,
     pub scanner: OnceLock<&'static Scanner<'static>>,
     pub entryproc: OnceLock<&'static EntryProcessor<'static>>,
+    /// the changelog readers (reader_info), and the filesystem's name
+    #[cfg(feature = "changelogs")]
+    pub readers: OnceLock<Vec<std::sync::Arc<lamplighter_engine::chglog::Reader>>>,
+    #[cfg(feature = "changelogs")]
+    pub fsname: Vec<u8>,
     /// the module globals a configuration reload updates
     pub cur: Mutex<Current>,
     /// the modules loaded (parsing_mask)
@@ -105,7 +111,16 @@ impl Daemon {
     /// running_mask2str
     fn running_mask2str(&self) -> String {
         let mask = self.running_mask.load(Ordering::SeqCst);
-        if mask & MODULE_MASK_FS_SCAN != 0 { "scan".into() } else { String::new() }
+        let mut s = String::new();
+        if mask & MODULE_MASK_FS_SCAN != 0 {
+            s.push_str("scan,");
+        }
+        if mask & MODULE_MASK_EVENT_HDLR != 0 {
+            s.push_str("log_reader,");
+        }
+        // (the final comma is removed)
+        s.pop();
+        s
     }
 
     /// dump_stats
@@ -123,6 +138,13 @@ impl Daemon {
             if let Some(sc) = self.scanner.get() {
                 sc.dump_stats();
                 sc.store_stats(lmgr);
+            }
+        }
+        #[cfg(feature = "changelogs")]
+        if mask & MODULE_MASK_EVENT_HDLR != 0 {
+            if let Some(r) = self.readers.get() {
+                lamplighter_engine::chglog::dump_stats(&self.log, r, &self.fsname);
+                lamplighter_engine::chglog::store_stats(lmgr, r);
             }
         }
         if mask & MODULE_MASK_ENTRY_PROCESSOR != 0 {
@@ -205,6 +227,19 @@ impl Daemon {
                 if guard.is_none() {
                     self.display(LVL_MAJOR, SIGHDL_TAG, format!("WARNING: Failed to get termination mutex: {}",
                         std::io::Error::from_raw_os_error(libc::ETIMEDOUT)).as_bytes());
+                }
+                // stop feeding with changelogs (the readers stop at their
+                // next record, and the main thread waits for them)
+                #[cfg(feature = "changelogs")]
+                if self.running_mask.load(Ordering::SeqCst) & MODULE_MASK_EVENT_HDLR != 0 {
+                    if let Some(r) = self.readers.get() {
+                        for r in r {
+                            r.force_stop.store(true, Ordering::SeqCst);
+                        }
+                        self.display(LVL_EVENT, "ChangeLog", b"Stop request has been sent to all ChangeLog reader \
+                            threads");
+                    }
+                    logs::flush_all();
                 }
                 // stop feeding from the scan
                 if self.running_mask.fetch_and(!MODULE_MASK_FS_SCAN, Ordering::SeqCst) & MODULE_MASK_FS_SCAN != 0 {

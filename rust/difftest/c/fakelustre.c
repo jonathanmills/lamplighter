@@ -56,7 +56,11 @@
  *       err=<errno>       (the call fails with it)
  *   numbers in C syntax (0x...), "-" an empty pool name. The layouts are
  *   built with Lustre's own structures (struct lov_user_md_v1, _v3,
- *   lov_comp_md_v1), so the Rust side's offsets are checked too.
+ *   lov_comp_md_v1), so the Rust side's offsets are checked too;
+ * - project ids: with $LL_FAKE_PROJIDS, a file of "<path below the mount>
+ *   <projid>|err=<errno>" lines, the FS_IOC_FSGETXATTR ioctl gives an
+ *   entry its line's project id (or fails with that errno), and 0 for an
+ *   entry not listed (whatever the real filesystem would say).
  */
 
 #define _GNU_SOURCE
@@ -76,6 +80,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <linux/fs.h>
 #include <endian.h>
 #include <linux/lustre/lustre_user.h>
 #include <linux/lustre/lustre_idl.h>
@@ -705,6 +710,42 @@ int llapi_file_get_stripe(const char *path, struct lov_user_md *lum)
     return rc == 1 ? -ENODATA : rc;
 }
 
+/* FS_IOC_FSGETXATTR: the project id $LL_FAKE_PROJIDS gives (1: not below
+ * the mount point) */
+static int fake_projid(int fd, struct fsxattr *fsx)
+{
+    const char *f = getenv("LL_FAKE_PROJIDS");
+    char link[64], path[4096], line[8192];
+    const char *rel;
+    ssize_t n;
+    FILE *fp;
+    int rc = 0;
+
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    n = readlink(link, path, sizeof(path) - 1);
+    if (n <= 0)
+        return 1;
+    path[n] = '\0';
+    if (!(rel = below(path)))
+        return 1;
+    memset(fsx, 0, sizeof(*fsx));
+    if (!(fp = fopen(f, "r")))
+        return -errno;
+    while (fgets(line, sizeof(line), fp)) {
+        char p[4096], v[64];
+
+        if (sscanf(line, "%4095s %63s", p, v) != 2 || strcmp(p, rel))
+            continue;
+        if (!strncmp(v, "err=", 4))
+            rc = -atoi(v + 4);
+        else
+            fsx->fsx_projid = strtoul(v, NULL, 0);
+        break;
+    }
+    fclose(fp);
+    return rc;
+}
+
 /* IOC_MDC_GETFILESTRIPE on a directory: the layout of the name in the
  * buffer */
 int ioctl(int fd, unsigned long req, ...)
@@ -716,6 +757,17 @@ int ioctl(int fd, unsigned long req, ...)
     va_start(ap, req);
     arg = va_arg(ap, void *);
     va_end(ap);
+    if (fake_on() && req == FS_IOC_FSGETXATTR && arg && getenv("LL_FAKE_PROJIDS")) {
+        int rc = fake_projid(fd, arg);
+
+        if (rc != 1) {
+            if (rc < 0) {
+                errno = -rc;
+                return -1;
+            }
+            return 0;
+        }
+    }
     if (fake_on() && req == IOC_MDC_GETFILESTRIPE && arg) {
         char link[64], dir[4096], path[8192];
         ssize_t n;

@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5c (doc/RUST-PLAN.md): the changelog reader, compared by its
+# result (scantest.py --lustre, a step's `changelog`): the records the
+# fake MDTs give for changes made to the tree (as Lustre logs them), read
+# with --readlog --once into a scanned database; then a rescan. The
+# databases, the logs and the clears must be the same.
+
+[[case]]
+name = "Changelog: creations, links, attributes, removals and renames"
+tree = "chglog1"
+prepare = """
+mkdir -p d1/d2 old && echo one > d1/f1 && echo two > d1/d2/f2 && echo three > old/f3
+echo four > d1/gone && echo five > d1/twice && ln d1/twice d1/twice2 && echo six > d1/target
+echo seven > d1/moved && mkdir old/empty
+"""
+replace = [["EntryProcessor {", """ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+    MDT { mdt_name = "MDT0001"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+# creations (files, a directory, a symlink, a hard link), a chmod, writes
+[[case.step]]
+run = """
+mkdir d1/new && echo eight > d1/new/f4 && ln -s ../f1 d1/new/sl && ln d1/f1 d1/f1link
+chmod 600 d1/d2/f2 && echo more >> d1/f1 && echo nine > old/f5
+"""
+changelog = """
+MDT0000 1 MKDIR 0x0 t={+d1/new} p={d1} new
+MDT0000 2 CREAT 0x0 t={+d1/new/f4} p={+d1/new} f4
+MDT0000 3 CLOSE 0x0 t={+d1/new/f4}
+MDT0000 4 SLINK 0x0 t={+d1/new/sl} p={+d1/new} sl
+MDT0000 5 HLINK 0x0 t={d1/f1} p={d1} f1link
+MDT0000 6 SATTR 0x0 t={d1/d2/f2}
+MDT0000 7 MTIME 0x0 t={d1/f1}
+MDT0001 1 CREAT 0x0 t={+old/f5} p={old} f5
+MDT0001 2 CLOSE 0x0 t={+old/f5}
+"""
+args = ["--readlog", "--once"]
+# removals (the last name, one of two names, a directory) and renames (to
+# a new name, over an existing file)
+[[case.step]]
+run = """
+rm d1/gone d1/twice2 && rmdir old/empty && mv d1/moved old/moved2 && mv d1/f1link d1/target
+"""
+changelog = """
+MDT0000 8 UNLNK 0x1 t={d1/gone} p={d1} gone
+MDT0000 9 UNLNK 0x0 t={d1/twice} p={d1} twice2
+MDT0001 3 RMDIR 0x1 t={old/empty} p={old} empty
+MDT0000 10 RENME 0x0 t=[0x0:0x0:0x0] p={old} moved2 s={d1/moved} sp={d1} moved
+MDT0000 11 RENME 0x1 t={d1/target} p={d1} target s={d1/f1} sp={d1} f1link
+"""
+args = ["--readlog", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+# the same, with every record and decision logged (DEBUG)
+[[case]]
+name = "Changelog at DEBUG: creations, links, attributes, removals and renames"
+tree = "chglog1d"
+prepare = """
+mkdir -p d1/d2 old && echo one > d1/f1 && echo two > d1/d2/f2 && echo three > old/f3
+echo four > d1/gone && echo five > d1/twice && ln d1/twice d1/twice2 && echo six > d1/target
+echo seven > d1/moved && mkdir old/empty
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["EntryProcessor {", """ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+    MDT { mdt_name = "MDT0001"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+# creations (files, a directory, a symlink, a hard link), a chmod, writes
+[[case.step]]
+run = """
+mkdir d1/new && echo eight > d1/new/f4 && ln -s ../f1 d1/new/sl && ln d1/f1 d1/f1link
+chmod 600 d1/d2/f2 && echo more >> d1/f1 && echo nine > old/f5
+"""
+changelog = """
+MDT0000 1 MKDIR 0x0 t={+d1/new} p={d1} new
+MDT0000 2 CREAT 0x0 t={+d1/new/f4} p={+d1/new} f4
+MDT0000 3 CLOSE 0x0 t={+d1/new/f4}
+MDT0000 4 SLINK 0x0 t={+d1/new/sl} p={+d1/new} sl
+MDT0000 5 HLINK 0x0 t={d1/f1} p={d1} f1link
+MDT0000 6 SATTR 0x0 t={d1/d2/f2}
+MDT0000 7 MTIME 0x0 t={d1/f1}
+MDT0001 1 CREAT 0x0 t={+old/f5} p={old} f5
+MDT0001 2 CLOSE 0x0 t={+old/f5}
+"""
+args = ["--readlog", "--once"]
+fixed = """for a record about an entry not in the database (an insertion), C \
+added an uninitialised attribute mask's status and sm_info words to what it \
+reads from the filesystem (EntryProc_ProcessLogRec: only tmp.std was set), \
+so it asked for the statuses of whichever status managers the stack's \
+garbage named (here alert's, which has no get_status: only the log shows \
+it). The changelog callbacks decide which statuses a record needs; the \
+Rust code asks for those only"""
+[case.step.fix_ref]
+log = [['^(EntryProc \| RECORD: (CREAT|MKDIR|SLINK) .* getstatus\()alert\)$', '\g<1>)']]
+# removals (the last name, one of two names, a directory) and renames (to
+# a new name, over an existing file)
+[[case.step]]
+run = """
+rm d1/gone d1/twice2 && rmdir old/empty && mv d1/moved old/moved2 && mv d1/f1link d1/target
+"""
+changelog = """
+MDT0000 8 UNLNK 0x1 t={d1/gone} p={d1} gone
+MDT0000 9 UNLNK 0x0 t={d1/twice} p={d1} twice2
+MDT0001 3 RMDIR 0x1 t={old/empty} p={old} empty
+MDT0000 10 RENME 0x0 t=[0x0:0x0:0x0] p={old} moved2 s={d1/moved} sp={d1} moved
+MDT0000 11 RENME 0x1 t={d1/target} p={d1} target s={d1/f1} sp={d1} f1link
+"""
+args = ["--readlog", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+# a project id the database lacks (NULL: the column's default is 0, so a
+# scan that cannot read one stores 0; a database written otherwise, by
+# hand or by an older tool, can lack it), on a record about a file of a
+# known type
+[[case]]
+name = "Changelog: a project id missing from the database"
+tree = "chglog2"
+prepare = """
+mkdir d && echo one > d/a && echo two > d/b
+"""
+projids = """
+d/a err=5
+d/b 7
+"""
+replace = [["fs_type = lustre;", "fs_type = lustre;\n    lustre_projid = yes;"], ["EntryProcessor {", """ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+FileClass proj42 {
+    definition { projid == 42 }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+echo more >> d/a
+for db in robinhood_scan_ref robinhood_scan_cand; do
+    mysql -h mariadb -u root -pdevroot -e "UPDATE ENTRIES SET projid=NULL WHERE type='file'" $db
+done
+"""
+projids = """
+d/a 42
+d/b 7
+"""
+changelog = """
+MDT0000 1 MTIME 0x0 t={d/a}
+"""
+args = ["--readlog", "--once"]
+fixed = """C's test for reading a project id the database lacks was "type is \
+file AND type is dir" (EntryProc_ProcessLogRec), never true for a known \
+type: the id was only read when the type was unknown, so d/a kept none and \
+missed its fileclass. The Rust code reads it for files and directories"""
+[case.step.fix_ref]
+database = [['^(\S+\troot\troot\t)NULL(\t9\t.*\t)\+small_files\+(\t.*)$', '\g<1>42\g<2>+proj42+small_files+\g<3>']]

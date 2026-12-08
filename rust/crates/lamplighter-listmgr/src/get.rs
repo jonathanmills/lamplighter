@@ -1008,3 +1008,37 @@ pub fn check_stripe(lmgr: &mut Lmgr, id: &EntryId, validator: i32) -> i32 {
     logs::display(&log, LVL_FULL, LISTMGR_TAG, format!("{fid}: ListMgr_CheckStripe returns with status={rc}").as_bytes());
     rc
 }
+
+/// ListMgr_Get_FID_from_Path: the id of the entry named `name` in the
+/// directory `parent`, from NAMES
+pub fn get_fid_from_path(lmgr: &mut Lmgr, parent: &EntryId, name: &[u8]) -> Result<EntryId, i32> {
+    let pk = id2pk(parent);
+    // (C escaped the name into a 2 * RBH_NAME_MAX + 1 buffer)
+    let name = &name[..name.len().min(255)];
+    let escaped = lmgr.conn.escape(name);
+    let req = cat!(format!("SELECT id FROM {DNAMES_TABLE} WHERE pkn=sha1(CONCAT('{pk}','/','").as_bytes(), escaped,
+        b"'))");
+    let log = lmgr.conn.log.clone();
+    loop {
+        let mut res = match lmgr.conn.exec(&req, true, false) {
+            Ok(r) => r.expect("a result"),
+            Err(rc) if lmgr.delayed_retry(rc, "ListMgr_Get_FID_from_Path", 488) => continue,
+            Err(rc) => return Err(rc),
+        };
+        let row = match res.next_record(&log, 1) {
+            Ok(r) => r,
+            Err(rc) if lmgr.delayed_retry(rc, "ListMgr_Get_FID_from_Path", 499) => continue,
+            Err(rc) => return Err(rc),
+        };
+        let Some(row) = row else { return Err(DB_END_OF_LIST) };
+        let v = row.into_iter().next().flatten().unwrap_or_default();
+        return match pk2id(&v) {
+            Some(id) => Ok(id),
+            None => {
+                logs::display(&log, LVL_MAJOR, LISTMGR_TAG, &cat!(b"Unexpected format for database key: '",
+                    lamplighter_config::cstr(&v), b"'"));
+                Err(DB_INVALID_ARG)
+            }
+        };
+    }
+}
