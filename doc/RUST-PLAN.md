@@ -351,6 +351,13 @@ Stage 5 is done in three steps:
   compares the Lustre builds of both engines (`scan-cases-lustre/`,
   reference v1.2.0): identical, or the correct result for two C bugs
   (below). Next: the changelog reader.
+- **5c.2a, the ChangeLog configuration (2026-12-08):** the `ChangeLog`
+  block (the MDTs and their reader ids, the batching and commit
+  parameters) and what a reload logs. Compared with the Lustre build's C
+  modules (`cfgload`, v1.0.0, whose `chglog_reader_config.c` is v1.2.0's)
+  on 26 edge cases and every template and test configuration, and fuzzed
+  (30,000 mutants): identical, or the correct result for one C bug
+  (below).
 
 ## Stage 1: how the parser was made identical
 
@@ -587,6 +594,12 @@ of 2026-12-07); each has a case that checks the correct result.
   without checking its generation. The Rust code asks by path, so the
   new layout is stored. (The FID still comes through GET_FID, as in C:
   the result is the same.)
+- **A changelog reader id of 16 to 31 bytes overflowed its buffer**
+  (stage 5c). C checked `reader_id` against `MDT_NAME_MAX` (32) instead of
+  `READER_ID_MAX` (16), and copied it past the end of its 16-byte buffer,
+  into the next MDT's name, which then overwrote it (the fuzzer shows
+  ids like `on_event_periodiMDT0001`). It is the error C's own message
+  describes, "Client id '...' is too long (max length=16)".
 
 ## Stage 5b: undefined behaviour in the C code
 

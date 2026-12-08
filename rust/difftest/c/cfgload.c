@@ -9,7 +9,8 @@
  * 2a (doc/RUST-PLAN.md). The Rust example `cfgload` prints the same.
  *
  * Usage: cfgload MODULES FILE    (MODULES: e.g. global,log,updt,lmgr,entryproc,fsscan,policies,smi;
- *                                  defs: policies up to their definitions)
+ *                                  defs: policies up to their definitions;
+ *                                  chglog: ChangeLog, builds with changelogs)
  * Output: "OK" and one line per module, or the error rbh_cfg_load would
  * return ("ERROR <message>", exit 1). Warnings go to stderr, through the
  * C logging code, as in the real programs.
@@ -35,6 +36,10 @@
 #include "status_manager.h"
 #include "fs_scan_main.h"
 #include "entry_proc_tools.h"
+#ifdef HAVE_CHANGELOGS
+#include "chglog_reader.h"
+extern chglog_reader_config_t cl_reader_config;
+#endif
 
 /* the standard pipeline, as the EntryProcessor module configures it */
 extern pipeline_stage_t std_pipeline[];
@@ -508,6 +513,26 @@ static void dump_module(const char *m)
             putchar(' ');
             dump_node(&fs_scan_config.ignore_list[i].bool_expr, NULL);
         }
+    } else if (!strcmp(m, "chglog")) {
+#ifdef HAVE_CHANGELOGS
+        unsigned int i;
+
+        printf(" force_polling=%d polling_interval=%lld batch_ack_count=%d queue_max_size=%d"
+               " queue_max_age=%lld queue_check_interval=%lld commit_update_max_delay=%lld"
+               " commit_update_max_delta=%lld mds_has_lu543=%d mds_has_lu1331=%d mdt_count=%u",
+               cl_reader_config.force_polling, (long long)cl_reader_config.polling_interval,
+               cl_reader_config.batch_ack_count, cl_reader_config.queue_max_size,
+               (long long)cl_reader_config.queue_max_age, (long long)cl_reader_config.queue_check_interval,
+               (long long)cl_reader_config.commit_update_max_delay,
+               (long long)cl_reader_config.commit_update_max_delta, cl_reader_config.mds_has_lu543,
+               cl_reader_config.mds_has_lu1331, cl_reader_config.mdt_count);
+        for (i = 0; i < cl_reader_config.mdt_count; i++) {
+            printf(" mdt=");
+            esc(cl_reader_config.mdt_def[i].mdt_name);
+            putchar(',');
+            esc(cl_reader_config.mdt_def[i].reader_id);
+        }
+#endif
     } else if (!strcmp(m, "defs")) {
         dump_defs(false);
         return;
@@ -565,6 +590,10 @@ static mod_cfg_funcs_t *handler(const char *m)
         return &entry_proc_cfg_hdlr;
     if (!strcmp(m, "fsscan"))
         return &fs_scan_cfg_hdlr;
+#ifdef HAVE_CHANGELOGS
+    if (!strcmp(m, "chglog"))
+        return &cl_reader_cfg_hdlr;
+#endif
     return NULL;
 }
 

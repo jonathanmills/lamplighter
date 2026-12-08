@@ -173,6 +173,12 @@ def fixed_divergence(data: bytes, path: str, cmd: list[str], c, r) -> str | None
         rl = [x for x in r[1].split(b"\n") if not x.startswith(b"smicfg")]
         if cl == rl and c[2] == r[2]:
             return "invalid modeguard mask"
+    # a changelog reader id of 16 to 31 bytes: Rust reports it too long; C
+    # never does, and copied it past its buffer (into the next MDT's name,
+    # which then overwrote it), then went on: OK, or a later block's error
+    m = re.search(rb"Client id '(.*)' is too long \(max length=16\)", r[1])
+    if r[0] == 1 and m and 16 <= len(m.group(1)) < 32 and b"Client id '" not in c[1]:
+        return "changelog reader id of 16 bytes or more"
     if re.search(rb"[A-Za-z0-9_.-]{128,}", data) and (
             b"Duplicate fileclass declaration" in r[1] or b"unknown fileclass" in c[1]
             or b"is undefined" in c[1] or b"already used by another rule" in r[1]):
