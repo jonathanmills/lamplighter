@@ -504,7 +504,12 @@ impl<'a> Ctx<'a> {
         }
         let mut status_need = 0u32;
         let mut action = ProcAction::None;
-        status::run_all_cl_cb(&self.log, self.schema.reg, &rec, &mut status_need, cl_cb_status_mask, &mut action);
+        let live = lamplighter_config::reload::sm_configs();
+        let cfgs = live.as_deref().unwrap_or(&self.sm_cfgs);
+        let path = self.fs.fid_path(&id);
+        let db = op.db_attrs.clone();
+        status::run_all_cl_cb(&self.log, self.schema.reg, cfgs, &rec, &id, &path, &db, &mut op.fs_attrs,
+            &mut status_need, cl_cb_status_mask, &mut action);
         op.fs_attr_need.status |= status_need;
         let deletion = self.pols.manage_deleted;
         match action {
@@ -552,7 +557,10 @@ impl<'a> Ctx<'a> {
             }
         }
         let id = op.entry_id.unwrap_or_default();
-        match status::match_all_softrm_filters(self.schema.reg) {
+        let mut merged = AttrSet::default();
+        lamplighter_listmgr::attrset::merge(self.schema, &mut merged, &op.fs_attrs, true);
+        lamplighter_listmgr::attrset::merge(self.schema, &mut merged, &op.db_attrs, false);
+        match status::match_all_softrm_filters(&self.log, self.schema.reg, &id, &merged) {
             ProcAction::None => {
                 self.cl_display(LVL_DEBUG, format!("{}: match_all_softrm_filters=none", id.to_str()).as_bytes());
             }

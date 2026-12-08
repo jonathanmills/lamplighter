@@ -592,7 +592,8 @@ impl<'a> Ctx<'a> {
                 let live = lamplighter_config::reload::sm_configs();
                 let cfg = live.as_deref().unwrap_or(&self.sm_cfgs).get(i)
                     .unwrap_or(&lamplighter_config::smcfg::SmConfig::None);
-                let rc = crate::status::get_status(&self.log, smi, cfg, &id, &merged, &mut new_attrs);
+                let rc = crate::status::get_status(&self.log, smi, cfg, &id, &path, &self.fs_path, &merged,
+                    &mut new_attrs);
                 if rc.abs() == libc::ENOENT || rc.abs() == libc::ESTALE {
                     self.display(LVL_DEBUG, &lamplighter_config::cat!(b"Entry ", path, b" no longer exists"));
                     // scan: entry will be garbage collected at the end of
@@ -737,9 +738,13 @@ impl<'a> Ctx<'a> {
     /// OP_TYPE_SOFT_REMOVE
     fn soft_remove(&self, lmgr: &mut Lmgr, id: &EntryId, attrs: &AttrSet) -> Result<(), i32> {
         let mut a = attrs.clone();
-        // (C logs "SoftRemove(<id>,<attrs>)" here at DEBUG, with print_attrs:
-        // it comes with the deletion policies, the only way here; stage 5c
-        // step 4, doc/RUST-PLAN.md)
+        if self.log.debug_level() >= LVL_DEBUG {
+            let m = AttrMask::std((1 << ATTR_INDEX_FULLPATH) | (1 << ATTR_INDEX_PARENT_ID) | (1 << ATTR_INDEX_NAME))
+                .or(&crate::status::softrm_mask(self.schema.reg));
+            let shown = lamplighter_listmgr::attrset::print_attrs_brief(self.schema, &a, &m, self.numbers);
+            self.display(LVL_DEBUG, &lamplighter_config::cat!(format!("SoftRemove({},", id.to_str()).as_bytes(),
+                shown, b")"));
+        }
         // FIXME in C: the remove time should come from the changelog
         a.mask.set_index(ATTR_INDEX_RM_TIME);
         a.rm_time = now() as u32;

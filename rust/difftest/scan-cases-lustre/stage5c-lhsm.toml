@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5c (doc/RUST-PLAN.md): the Lustre/HSM status manager (lhsm), on
+# the stand-in's HSM states ($LL_FAKE_HSM, scantest.py's `hsm`): the
+# statuses and their information (archive id, no_archive/no_release, the
+# UUID from an xattr) at a scan; then what changelog records do to them
+# (writes, HSM events, unlinks of archived files: SOFT_RM). At DEBUG, so
+# every record, decision and status read is compared.
+#
+# C dlopen()s its modules with RTLD_DEEPBIND, so lhsm's own calls (the
+# UUID's lgetxattr on .lustre/fid/<FID>) reach libc, not the stand-in:
+# each step makes those paths real (hard links, which the scan leaves out
+# with .lustre), as Lustre has them.
+
+[[case]]
+name = "lhsm: statuses at a scan, HSM records, unlinks"
+tree = "lhsm1"
+prepare = """
+mkdir sub && for f in new1 sync dirty rel arching lost noarch eio gone gone2 short; do echo $f > $f; done
+echo x > sub/inner && ln -s sync link
+setfattr -n user.lhsm_uuid -v 0123456789abcdef0123456789abcdef0123 sync
+setfattr -n user.lhsm_uuid -v tooshort short
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    ln "$f" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; done
+"""
+hsm = """
+sync 0x9 1
+dirty 0xb 1
+rel 0xd 2
+arching 0x1 1 10
+lost 0x40 1
+noarch 0x29 3
+eio err=5
+gone 0x9 1
+short 0x9 1
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["EntryProcessor {", """%include "/src/doc/templates/includes/lhsm.inc"
+lhsm_config {
+    uuid { xattr = "user.lhsm_uuid"; }
+}
+ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+# writes and HSM events (restore, archive end, dirty state, a failed
+# archive of a dirty file, a remove), a new file
+[[case.step]]
+run = """
+echo more >> sync && echo new > new2
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    ln "$f" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; done
+"""
+hsm = """
+sync 0xb 1
+dirty 0xb 1
+rel 0x9 2
+arching 0x9 1
+lost 0x40 1
+noarch 0x2b 3
+eio err=5
+gone 0x9 1
+short 0x9 1
+"""
+changelog = """
+MDT0000 1 CREAT 0x0 t={+new2} p={} new2
+MDT0000 2 CLOSE 0x0 t={+new2}
+MDT0000 3 MTIME 0x0 t={sync}
+MDT0000 4 HSM 0x80 t={rel}
+MDT0000 5 HSM 0x0 t={arching}
+MDT0000 6 HSM 0x680 t={noarch}
+MDT0000 7 HSM 0x405 t={dirty}
+MDT0000 8 HSM 0x200 t={lost}
+MDT0000 9 HSM 0x180 t={short}
+MDT0000 10 HSM 0x85 t={eio}
+"""
+args = ["--readlog", "--once"]
+fixed = """C's uninitialised status mask on a record about a new entry (see \
+stage5c-chglog.toml): here its garbage named lhsm and alert, so C read \
+new2's lhsm status from the filesystem, which the CREATE callback had set \
+('new': the same value, so only the log shows it). The Rust code reads \
+only the statuses the callbacks ask for"""
+[case.step.fix_ref]
+log = [['^(EntryProc \| RECORD: CREAT \S+ 0 new2 .* getstatus\()lhsm,alert\)$', '\g<1>)']]
+# unlinks: an archived file (SOFT_RM), a file never archived, a symlink
+# (outside the policies' scope), a directory's file
+[[case.step]]
+run = """
+rm gone gone2 link sub/inner
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    ln "$f" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; done
+"""
+changelog = """
+MDT0000 11 UNLNK 0x3 t={gone} p={} gone
+MDT0000 12 UNLNK 0x1 t={gone2} p={} gone2
+MDT0000 13 UNLNK 0x1 t={link} p={} link
+MDT0000 14 UNLNK 0x1 t={sub/inner} p={sub} inner
+"""
+args = ["--readlog", "--once"]
+[[case.step]]
+args = ["--scan", "--once"]

@@ -69,7 +69,7 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration and the changelog reader on the stand-in (2026-12-08); the lhsm and backup status managers next. Merged to `master` unfinished for 1.1 (test programs only) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17 (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
@@ -377,6 +377,48 @@ Stage 5 is done in three steps:
   bugs (below); and `chglogtest.py --cand` (the migrations, checked by
   their result): all 22 steps correct, and all fail with a reader that
   does nothing. The stand-in gained project ids (`$LL_FAKE_PROJIDS`).
+- **5c.3a, the Lustre/HSM status manager (2026-12-08):** lhsm's status
+  (from `llapi_hsm_state_get`: new, modified, archiving, retrieving,
+  synchro, released; the archive id, `no_archive`, `no_release`, and the
+  UUID from its xattr), its changelog callback (CREATE, HSM events,
+  writes, last unlinks: SOFT_RM when Lustre says the archive has a copy)
+  and its soft-removal filter, `smi_init_all`, and C's brief
+  `print_attrs` (the SoftRemove DEBUG line). The stand-in gives HSM
+  states (`$LL_FAKE_HSM`) at the `LL_IOC_HSM_STATE_GET` ioctl: C
+  `dlopen()`s its modules with `RTLD_DEEPBIND`, so lhsm's calls reach
+  liblustreapi and libc directly, past the preloaded functions; the
+  case makes the `.lustre/fid/<FID>` paths real (hard links) for the
+  UUID's `lgetxattr`. `scan-cases-lustre/stage5c-lhsm.toml`, at DEBUG
+  (statuses at a scan, ten kinds of records, unlinks into SOFT_RM, a
+  rescan): identical to C v1.2.0, or the correct result for the
+  uninitialised status mask (5c.2b).
+- **5c.3b, the backup status manager (2026-12-08):** backup (without
+  shook, built with Lustre and FIDs as configure does): the status from
+  the entry's copy in a POSIX backend (`<root>/<path>__<FID>`, compressed
+  or not; files by mtime and size, symlinks by target; a running
+  transfer; a copy of the wrong type moved to `.orphans`), its changelog
+  callback and soft-removal filter, and its init (`check_fs_info` on the
+  backend, now a function of its own). `stage5c-backup.toml`: each side
+  has its own backend (the status changes it), on a tmpfs, since the
+  stand-in reports the tree's mount as Lustre; identical to C v1.2.0, or
+  the correct result for the uninitialised status mask. C's backup
+  module reads libc's clock, not the test's (`RTLD_DEEPBIND`), so how
+  long ago a transfer was active is normalized (scantest's
+  `log_replace`), and no case times a transfer out (its age counts the
+  ctime, which a test cannot set back).
+- **5c.4, on a real Lustre (2026-12-08):** the Lustre build of the Rust
+  test daemon against the installed C 1.3.3 daemon on the test node's
+  Lustre 2.17 filesystem (4 MDTs, about 4,400 entries), each into its own
+  test database (the production daemon and its database untouched):
+  a scan and two rescans give identical databases (17,145 rows: FIDs,
+  names, layouts, modeguard statuses, accounting) and the same logs, at
+  DEBUG too. Changelogs: a reader id of their own (`cl3`, registered on
+  each MDT for the test, never the production reader's), three rounds of
+  changes (creations, hard and symbolic links, chmods, writes, renames,
+  one over a file, unlinks, directory removals): the same records, the
+  same decisions, identical databases, and the same clears (C read
+  without clearing, through a test shim, then Rust cleared `cl3` for
+  real); one difference, a C race (below). Next: the policy runs.
 
 ## Stage 1: how the parser was made identical
 
@@ -667,12 +709,20 @@ of 2026-12-07); each has a case that checks the correct result.
 - **`rm_record` recursed without end** (stage 5c): when the soft-removal
   filters say "remove from the database" (`PROC_ACT_RM_ALL`), C called
   `rm_record` again, which asked the filters again, until the stack ran
-  out. It needs a policy that manages deleted entries (lhsm, backup):
-  the Rust code removes the entry, and the case comes with those status
-  managers (step 4).
+  out. It needs a policy that manages deleted entries (lhsm, backup), a
+  last UNLINK that no changelog callback decides, and attributes to read
+  for it: with lhsm, its callback decides every last unlink (even one
+  outside its policies' scope, matched tolerantly without the type), so
+  no case reaches it. The Rust code removes the entry.
 - **A record of an unknown type was leaked** (stage 5c): C returned
   `EINVAL` without freeing it. Rust drops it. The stand-in cannot make
   one.
+- **The LU-1331 message raced** (stage 5c, seen on the test node): C's
+  reader threads (one per MDT) share `cl_reader_config` and check and
+  set its `mds_has_lu543`/`mds_has_lu1331` flags without a lock, so when
+  the first renames reach two MDTs' readers at once, both log "LU-1331 is
+  fixed in this version of Lustre." The Rust flags are behind a lock: the
+  line is logged once.
 - **`cl_reader_start` kept its database connection** when a changelog
   could not be opened (stage 5c). The Rust reader closes it.
 - **The lock taken twice by log_cfg_reload** (already noted for step 1):

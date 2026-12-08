@@ -109,7 +109,14 @@ reader starts after the last one it acknowledged. The clears are compared
 too: the last record each MDT was cleared to, and the refused clears.
 A case's `projids` (the lines of $LL_FAKE_PROJIDS: "<path> <projid>" or
 "<path> err=<errno>") give its entries' project ids (0 when not listed);
-a step's replace them from that step on.
+a step's replace them from that step on. `hsm` does the same for the
+files' HSM states ($LL_FAKE_HSM: "<path> <states> <archive id>
+[<action>]" or "<path> err=<errno>"; no state when not listed).
+
+A case's `log_replace` (a list of [regex, replacement]) is applied to
+both sides' logs: for what differs between the runs without being the
+engines' behaviour (the stand-in's limits, a path each side has its
+own); it says why in a comment.
 
 Usage: scantest.py --ref DIR --cand CMD [--only NAME] [--lustre --dbtest D] scan-cases/*.toml
   --cand: the candidate engine ("ref" runs the reference against itself,
@@ -272,7 +279,9 @@ def dump(side: str) -> list[str]:
         out += sorted(mysql("-e", f"SELECT * FROM {t}", db=db).splitlines())
     # (the changelog variables end with when the step was done: the real
     # clock's gettimeofday)
-    return CL_VARS.sub(r"\1:<time>", MS_VARS.sub(r"\1\t<ms>", "\n".join(out))).splitlines()
+    # (and each side's own directory: a backup backend there)
+    text = CL_VARS.sub(r"\1:<time>", MS_VARS.sub(r"\1\t<ms>", "\n".join(out)))
+    return text.replace(str(logs_dir(side)), "<logs>").splitlines()
 
 
 def normalize_log(text: str) -> list[str]:
@@ -336,6 +345,13 @@ def clears(side: str) -> list[str]:
         else:
             last[mdt] = max(last.get(mdt, 0), int(endrec))
     return [f"last clear: {m} {r}" for m, r in sorted(last.items())] + sorted(set(refused))
+
+
+def case_subst(case: dict, text: str) -> str:
+    """the case's `log_replace` substitutions"""
+    for pat, repl in case.get("log_replace", []):
+        text = re.sub(pat, repl, text, flags=re.M)
+    return text
 
 
 def freeze_atimes(tree: Path) -> None:
@@ -488,8 +504,10 @@ def main() -> int:
                     write_stripes(side, case)
                     LUSTRE_ENV[side] = {"LL_FAKE_LUSTRE": f"{tree}:lustre",
                                         "LL_FAKE_STRIPES": str(ENV / f"stripes-{side}"),
-                                        "LL_FAKE_PROJIDS": str(ENV / "projids")}
+                                        "LL_FAKE_PROJIDS": str(ENV / "projids"),
+                                        "LL_FAKE_HSM": str(ENV / "hsm")}
                 (ENV / "projids").write_text(case.get("projids", ""))
+                (ENV / "hsm").write_text(case.get("hsm", ""))
 
                 def edits(side, plain=edits):
                     return [["fs_type = tmpfs;", "fs_type = lustre;"]] + plain(side)
@@ -516,6 +534,8 @@ def main() -> int:
                             LUSTRE_ENV[side]["LL_FAKE_CLEARLOG"] = str(ENV / f"clears-{side}")
                 if "projids" in step:
                     (ENV / "projids").write_text(step["projids"])
+                if "hsm" in step:
+                    (ENV / "hsm").write_text(step["hsm"])
                 if "stripes" in step:
                     # (Lustre: the layouts from this step on)
                     for side in DBS:
@@ -537,7 +557,7 @@ def main() -> int:
                 if sig is None:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("stdout", normalize_log(r[1]), normalize_log(c[1])),
-                             ("log", normalize_log(r[2]), normalize_log(c[2])),
+                             ("log", normalize_log(case_subst(case, r[2])), normalize_log(case_subst(case, c[2]))),
                              ("clears", clears("ref"), clears("cand")),
                              ("log files", files_text(rfiles, normalize_log), files_text(cfiles, normalize_log)),
                              ("database", dump("ref"), dump("cand"))]
