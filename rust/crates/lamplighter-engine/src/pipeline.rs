@@ -21,7 +21,7 @@ use lamplighter_listmgr::fsinfo::EntryId;
 use lamplighter_listmgr::lmgr::Lmgr;
 use lamplighter_listmgr::matching;
 use lamplighter_listmgr::rc::*;
-use lamplighter_listmgr::schema::{is_read_only_field, Schema};
+use lamplighter_listmgr::schema::{is_read_only_field, Schema, POSIX_ATTR_MASK};
 use lamplighter_listmgr::{get, remove, write};
 use lamplighter_tools::lmgr_err2str;
 
@@ -46,6 +46,11 @@ pub enum DbOp {
     None,
     Insert,
     Update,
+    /// changelog records: a name removed, the entry removed, or moved to
+    /// SOFT_RM
+    RemoveOne,
+    RemoveLast,
+    SoftRemove,
 }
 
 /// The end-of-scan operation (RM_OLD_ENTRIES)
@@ -71,6 +76,12 @@ pub struct Op {
     pub db_op: Option<DbOp>,
     /// db_stripe_ok: the database's stripes are current (not written)
     pub db_stripe_ok: bool,
+    /// a changelog record's operation (extra_info, the callback)
+    #[cfg(feature = "changelogs")]
+    pub cl: Option<Box<crate::chglog::ClOp>>,
+    /// GET_INFO_DB found this operation's FID (an UNLINK's, by its parent
+    /// and name): register it first, and unblock the stage
+    pub unblock: bool,
     /// the end-of-scan operation (RM_OLD_ENTRIES, with its callback)
     pub gc: Option<GcOp>,
 }
@@ -83,11 +94,11 @@ pub enum Next {
     Remove,
 }
 
-fn and_not(a: &AttrMask, b: &AttrMask) -> AttrMask {
+pub(crate) fn and_not(a: &AttrMask, b: &AttrMask) -> AttrMask {
     AttrMask { std: a.std & !b.std, status: a.status & !b.status, sm_info: a.sm_info & !b.sm_info }
 }
 
-fn unset(m: &mut AttrMask, i: u32) {
+pub(crate) fn unset(m: &mut AttrMask, i: u32) {
     if i & ATTR_INDEX_FLG_STATUS != 0 {
         m.status &= !(1 << (i & !ATTR_INDEX_FLG_STATUS));
     } else if i & ATTR_INDEX_FLG_SMINFO != 0 {
@@ -97,7 +108,7 @@ fn unset(m: &mut AttrMask, i: u32) {
     }
 }
 
-fn is_null(m: &AttrMask) -> bool {
+pub(crate) fn is_null(m: &AttrMask) -> bool {
     m.std == 0 && m.status == 0 && m.sm_info == 0
 }
 
@@ -134,6 +145,8 @@ pub struct Ctx<'a> {
     pub is_lustre: bool,
     /// global_config.lustre_projid
     pub lustre_projid: bool,
+    /// global_config.last_access_only_atime (a reload changes it)
+    pub last_access_only_atime: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -141,7 +154,8 @@ impl<'a> Ctx<'a> {
     pub fn new(log: LogState, schema: &'a Schema<'a>, pols: &'a Policies, updt: &'a UpdtParams, ep: &'a EntryProcConfig,
                lmgr_cfg: &'a LmgrConfig, fs_path: Vec<u8>, root_id: EntryId, numbers: bool) -> Ctx<'a> {
         Ctx { log, schema, pols, updt, ep, lmgr_cfg, fs_path, root_id, numbers, sm_cfgs: Vec::new(),
-              match_classes: ep.match_classes, fs: Default::default(), is_lustre: false, lustre_projid: false }
+              match_classes: ep.match_classes, fs: Default::default(), is_lustre: false, lustre_projid: false,
+              last_access_only_atime: false }
     }
 
     fn display(&self, level: i32, msg: &[u8]) {
@@ -151,14 +165,19 @@ impl<'a> Ctx<'a> {
     /// A stage's function for one operation: where it goes next
     pub fn run_stage(&self, lmgr: &mut Lmgr, stage: usize, op: &mut Op) -> Next {
         match stage {
-            STAGE_GET_INFO_DB => if self.get_info_db(lmgr, op) { Next::Stage(STAGE_GET_INFO_FS) } else { Next::Remove },
-            STAGE_GET_INFO_FS => if self.get_info_fs(op) { Next::Stage(STAGE_PRE_APPLY) } else { Next::Remove },
+            STAGE_GET_INFO_DB => self.get_info_db(lmgr, op),
+            STAGE_GET_INFO_FS => self.get_info_fs(op),
             STAGE_PRE_APPLY => {
                 self.pre_apply(op);
                 Next::Stage(STAGE_DB_APPLY)
             }
             STAGE_DB_APPLY => {
                 self.db_apply(lmgr, op);
+                self.after_db_apply(op)
+            }
+            #[cfg(feature = "changelogs")]
+            STAGE_CHGLOG_CLR => {
+                self.chglog_clr(lmgr, op);
                 Next::Remove
             }
             STAGE_GET_FID => self.get_fid(op),
@@ -170,12 +189,30 @@ impl<'a> Ctx<'a> {
     /// DB_APPLY's batch function
     pub fn run_batch(&self, lmgr: &mut Lmgr, ops: &mut [Op]) -> Next {
         self.db_batch_apply(lmgr, ops);
+        self.after_db_apply(&ops[0])
+    }
+
+    /// After DB_APPLY: a changelog record's operation goes to CHGLOG_CLR
+    /// (its callback), others leave the pipeline
+    fn after_db_apply(&self, op: &Op) -> Next {
+        #[cfg(feature = "changelogs")]
+        if op.cl.is_some() {
+            return Next::Stage(STAGE_CHGLOG_CLR);
+        }
+        let _ = op;
         Next::Remove
+    }
+
+    /// skip_record: a changelog record is acknowledged, nothing written;
+    /// anything else leaves the pipeline
+    pub(crate) fn skip_record(&self, op: &Op) -> Next {
+        self.after_db_apply(op)
     }
 
     /// dbop_is_batchable
     pub fn dbop_is_batchable(&self, first: &Op, next: &Op, full_mask: &mut AttrMask) -> bool {
-        if first.db_op != next.db_op || first.db_op.is_none() {
+        // (only insertions, updates and no-ops are batched)
+        if !matches!(first.db_op, Some(DbOp::Insert | DbOp::Update | DbOp::None)) || first.db_op != next.db_op {
             return false;
         }
         if first.db_op == Some(DbOp::None) {
@@ -313,7 +350,7 @@ impl<'a> Ctx<'a> {
 
     /// check_fullpath (FID builds): a relative path from the database
     /// (under an unknown directory) means the path must be updated
-    fn check_fullpath(&self, op: &mut Op) {
+    pub(crate) fn check_fullpath(&self, op: &mut Op) {
         let id = op.entry_id.unwrap_or_default();
         let (attrs, need) = (&mut op.db_attrs, &mut op.fs_attr_need);
         if !attrs.has(ATTR_INDEX_FULLPATH) || attrs.fullpath.first() == Some(&b'/') {
@@ -362,17 +399,21 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn get_info_db(&self, lmgr: &mut Lmgr, op: &mut Op) -> bool {
+    fn get_info_db(&self, lmgr: &mut Lmgr, op: &mut Op) -> Next {
         if op.entry_id == Some(self.root_id) {
             self.display(LVL_DEBUG, b"Ignoring record for root directory");
-            return false;
+            return Next::Remove;
         }
         if self.is_lustre_special(op) {
-            return false;
+            return Next::Remove;
+        }
+        #[cfg(feature = "changelogs")]
+        if op.cl.is_some() {
+            return self.get_info_db_cl(lmgr, op);
         }
         if !op.fs_attrs.has(ATTR_INDEX_FULLPATH) {
             self.display(LVL_CRIT, b"Error: missing info from FS scan");
-            return false;
+            return Next::Remove;
         }
         self.scan2dbneed(op);
         let id = op.entry_id.unwrap_or_default();
@@ -447,19 +488,47 @@ impl<'a> Ctx<'a> {
             }
         }
         self.check_fullpath(op);
-        true
+        Next::Stage(STAGE_GET_INFO_FS)
     }
 
     /// EntryProc_get_info_fs: whether the entry goes on
-    fn get_info_fs(&self, op: &mut Op) -> bool {
+    fn get_info_fs(&self, op: &mut Op) -> Next {
         #[cfg(feature = "fid")]
         let path = self.fs.fid_path(&op.entry_id.unwrap_or_default());
         #[cfg(not(feature = "fid"))]
         let Some(path) = fs_or_db(op, ATTR_INDEX_FULLPATH).map(|a| a.fullpath.clone()) else {
             self.display(LVL_CRIT, b"Entry path is needed for retrieving file info");
-            return false;
+            return Next::Remove;
         };
+        {
+            let need = &op.fs_attr_need;
+            let b = |x: bool| x as u32;
+            let mut names = Vec::new();
+            for (i, smi) in self.schema.reg.instances.iter().enumerate() {
+                if need.status & (1 << i) != 0 {
+                    if !names.is_empty() {
+                        names.push(b',');
+                    }
+                    names.extend_from_slice(&smi.instance_name);
+                }
+            }
+            let projid = if cfg!(feature = "lustre") {
+                format!(", Getprojid={}", b(need.has_std(ATTR_INDEX_PROJID)))
+            } else {
+                String::new()
+            };
+            self.display(LVL_FULL, &lamplighter_config::cat!(format!("{}: Getattr={}, Getpath={}, Readlink={}, \
+                Getstatus(", op.entry_id.unwrap_or_default().to_str(), b(need.std & POSIX_ATTR_MASK != 0),
+                b(need.std & ((1 << ATTR_INDEX_FULLPATH) | (1 << ATTR_INDEX_NAME) | (1 << ATTR_INDEX_PARENT_ID)
+                    | (1 << ATTR_INDEX_DEPTH)) != 0), b(need.has_std(ATTR_INDEX_LINK))).as_bytes(), names,
+                format!("), Getstripe={}{projid}", b(need.has_std(ATTR_INDEX_STRIPE_INFO)
+                    || need.has_std(ATTR_INDEX_STRIPE_ITEMS))).as_bytes()));
+        }
         op.fs_attr_need = and_not(&op.fs_attr_need, &op.fs_attrs.mask);
+        #[cfg(feature = "changelogs")]
+        if let Some(next) = self.get_info_fs_cl(op, &path) {
+            return next;
+        }
         if setting::detect_fake_mtime(self.ep.detect_fake_mtime) && fs_or_db(op, ATTR_INDEX_CREATION_TIME).is_some()
             && op.fs_attrs.has(ATTR_INDEX_LAST_MOD) {
             self.check_and_warn_fake_mtime(op);
@@ -528,7 +597,7 @@ impl<'a> Ctx<'a> {
                     self.display(LVL_DEBUG, &lamplighter_config::cat!(b"Entry ", path, b" no longer exists"));
                     // scan: entry will be garbage collected at the end of
                     // the scan
-                    return false;
+                    return self.skip_record(op);
                 } else if rc != 0 {
                     self.display(LVL_MAJOR, &lamplighter_config::cat!(b"Failed to get status for ", path, b" (",
                         smi.sm.name.as_bytes(), format!(" status manager): error {rc}").as_bytes()));
@@ -557,14 +626,14 @@ impl<'a> Ctx<'a> {
         }
         // FIXME in C: some special files should not be inserted at all
         if self.is_lustre_special(op) {
-            return false;
+            return self.skip_record(op);
         }
         if setting::match_classes(self.match_classes) {
             let db = op.db_attrs.clone();
             matching::match_classes(&self.log, self.schema, self.pols, &self.fs_path, self.numbers, &id,
                 &mut op.fs_attrs, Some(&db));
         }
-        true
+        Next::Stage(STAGE_PRE_APPLY)
     }
 
     /// time2human_helper
@@ -611,13 +680,32 @@ impl<'a> Ctx<'a> {
         if op.db_op != Some(DbOp::Insert) {
             unset(&mut op.fs_attrs.mask, ATTR_INDEX_CREATION_TIME);
         }
+        // nlink: not the filesystem's for a changelog record
+        #[cfg(feature = "changelogs")]
+        let is_cl = if let Some(cl) = op.cl.as_ref() {
+            if cl.rec.type_ == crate::chglog::CL_CREATE {
+                op.fs_attrs.mask.set_index(ATTR_INDEX_NLINK);
+                op.fs_attrs.nlink = 1;
+            } else if cl.rec.type_ == crate::chglog::CL_HARDLINK && op.db_attrs.has(ATTR_INDEX_NLINK) {
+                op.fs_attrs.mask.set_index(ATTR_INDEX_NLINK);
+                op.fs_attrs.nlink = op.db_attrs.nlink + 1;
+            }
+            true
+        } else {
+            false
+        };
+        #[cfg(not(feature = "changelogs"))]
+        let is_cl = false;
         if op.db_op == Some(DbOp::Update) {
             let diff = what_diff(self.schema, &op.fs_attrs, &op.db_attrs, self.numbers);
             let mut keep = AttrMask::std((1 << ATTR_INDEX_PARENT_ID) | (1 << ATTR_INDEX_NAME));
             if diff.std & ((1 << ATTR_INDEX_PARENT_ID) | (1 << ATTR_INDEX_NAME)) != 0 {
                 keep.std |= 1 << ATTR_INDEX_FULLPATH;
             }
-            keep.std |= (1 << ATTR_INDEX_MD_UPDATE) | (1 << ATTR_INDEX_PATH_UPDATE);
+            // (a scan keeps them, so that they are not cleaned at its end)
+            if !is_cl {
+                keep.std |= (1 << ATTR_INDEX_MD_UPDATE) | (1 << ATTR_INDEX_PATH_UPDATE);
+            }
             // diff | keep | ~db_mask
             let tmp = diff.or(&keep);
             let db = op.db_attrs.mask;
@@ -646,6 +734,18 @@ impl<'a> Ctx<'a> {
     }
 
     /// EntryProc_db_apply
+    /// OP_TYPE_SOFT_REMOVE
+    fn soft_remove(&self, lmgr: &mut Lmgr, id: &EntryId, attrs: &AttrSet) -> Result<(), i32> {
+        let mut a = attrs.clone();
+        // (C logs "SoftRemove(<id>,<attrs>)" here at DEBUG, with print_attrs:
+        // it comes with the deletion policies, the only way here; stage 5c
+        // step 4, doc/RUST-PLAN.md)
+        // FIXME in C: the remove time should come from the changelog
+        a.mask.set_index(ATTR_INDEX_RM_TIME);
+        a.rm_time = now() as u32;
+        remove::soft_remove(lmgr, self.schema, id, &a, self.numbers)
+    }
+
     fn db_apply(&self, lmgr: &mut Lmgr, op: &Op) {
         let id = op.entry_id.unwrap_or_default();
         let r = match op.db_op {
@@ -657,6 +757,15 @@ impl<'a> Ctx<'a> {
                 self.display(LVL_FULL, format!("Update({})", id.to_str()).as_bytes());
                 write::update(lmgr, self.schema, &id, &op.fs_attrs, self.numbers)
             }
+            Some(DbOp::RemoveOne) => {
+                self.display(LVL_FULL, format!("RemoveOne({})", id.to_str()).as_bytes());
+                write::remove(lmgr, &id, Some(&op.fs_attrs), false)
+            }
+            Some(DbOp::RemoveLast) => {
+                self.display(LVL_FULL, format!("RemoveLast({})", id.to_str()).as_bytes());
+                write::remove(lmgr, &id, Some(&op.fs_attrs), true)
+            }
+            Some(DbOp::SoftRemove) => self.soft_remove(lmgr, &id, &op.fs_attrs),
             _ => {
                 self.display(LVL_FULL, format!("NoOp({})", id.to_str()).as_bytes());
                 Ok(())
@@ -673,6 +782,10 @@ impl<'a> Ctx<'a> {
         let attrs: Vec<AttrSet> = ops.iter().map(|o| o.fs_attrs.clone()).collect();
         let n = ops.len();
         let r = match ops[0].db_op {
+            Some(other @ (DbOp::RemoveOne | DbOp::RemoveLast | DbOp::SoftRemove)) => {
+                self.display(LVL_CRIT, format!("Unexpected operation for batch op: {}", other as i32).as_bytes());
+                Err(-1)
+            }
             Some(DbOp::Insert) => {
                 self.display(LVL_FULL, format!("BatchInsert({n} ops: {}...)", ids[0].to_str()).as_bytes());
                 write::batch_insert(lmgr, self.schema, &ids, &attrs, false, self.numbers)
@@ -741,7 +854,7 @@ fn readlink(path: &[u8]) -> Result<Vec<u8>, i32> {
 }
 
 /// AttrMask helpers this module needs
-trait HasStd {
+pub(crate) trait HasStd {
     fn has_std(&self, i: u32) -> bool;
 }
 

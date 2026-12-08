@@ -30,13 +30,16 @@ use crate::daemon::{self, Daemon, MODULE_MASK_ENTRY_PROCESSOR, MODULE_MASK_FS_SC
 const MAIN_TAG: &str = "Main";
 
 fn usage() -> ! {
-    eprintln!("usage: lamplighter --scan[=DIR] --once [--no-gc] [-L LOGFILE] -f FILE");
+    eprintln!("usage: lamplighter {{--scan[=DIR] [--no-gc] | --readlog[=MDT_INDEX]}} --once [-L LOGFILE] -f FILE");
     std::process::exit(2);
 }
 
 pub fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.as_bytes().to_vec()).collect();
     let (mut scan, mut once, mut nogc) = (false, false, false);
+    // --readlog[=mdt_index] (-1: all MDTs)
+    let mut readlog = false;
+    let mut mdtidx = -1i32;
     let mut partial: Option<Vec<u8>> = None;
     let mut config: Option<Vec<u8>> = None;
     // -L, --log-file: force_log_file
@@ -61,6 +64,21 @@ pub fn main() {
                 p.pop();
             }
             partial = Some(p);
+        } else if a == b"--readlog" || a == b"-r" || a.starts_with(b"--readlog=") {
+            if !cfg!(feature = "changelogs") {
+                eprintln!("-r | --read-log option is only supported in Lustre v2.x versions.");
+                std::process::exit(libc::ENOTSUP);
+            }
+            readlog = true;
+            if let Some(v) = a.strip_prefix(b"--readlog=") {
+                // str2int: a non-negative decimal number
+                mdtidx = std::str::from_utf8(v).ok().filter(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
+                    .and_then(|v| v.parse().ok()).unwrap_or(-1);
+                if mdtidx == -1 {
+                    eprintln!("Invalid argument to --read-log: expected numerical value for <mdt_index>.");
+                    std::process::exit(libc::EINVAL);
+                }
+            }
         } else if a == b"--once" || a == b"-O" {
             once = true;
         } else if a == b"--no-gc" {
@@ -80,12 +98,13 @@ pub fn main() {
         }
         i += 1;
     }
-    let (Some(config), true, true) = (config, scan, once) else { usage() };
+    let (Some(config), true, true) = (config, scan != readlog, once) else { usage() };
     let boot_time = lamplighter_engine::now();
 
     // the modules a scan loads (action2parsing_mask)
     const WANTED: &[&str] = &["global", "log", "updt", "lmgr", "entryproc", "fsscan", "policies", "smi"];
-    let wanted = WANTED;
+    const WANTED_CL: &[&str] = &["global", "log", "updt", "lmgr", "entryproc", "chglog", "policies", "smi"];
+    let wanted = if readlog { WANTED_CL } else { WANTED };
     let loaded: &'static _ = match load(&config, wanted) {
         Ok(l) => Box::leak(Box::new(l)),
         Err(e) => {
@@ -112,7 +131,7 @@ pub fn main() {
     let g = loaded.global.as_ref().expect("General");
     let lmgr_cfg = loaded.lmgr.as_ref().expect("ListManager");
     let ep = loaded.entryproc.as_ref().expect("EntryProcessor");
-    let fsscan = loaded.fsscan.as_ref().expect("FS_Scan");
+    let fsscan = loaded.fsscan.as_ref();
     let pols = loaded.policies.as_ref().expect("policies");
     let updt = loaded.updt.as_ref().expect("db_update_params");
 
@@ -136,11 +155,15 @@ pub fn main() {
         running_mask: Default::default(), scanner: OnceLock::new(), entryproc: OnceLock::new(),
         cur: Mutex::new(Current {
             global: g.clone(), log: logcfg.clone(), updt: updt.clone(), lmgr: lmgr_cfg.clone(),
-            entryproc: Some(ep.clone()), fsscan: Some(fsscan.clone()), policies: pols.clone(),
+            entryproc: Some(ep.clone()), fsscan: fsscan.cloned(), policies: pols.clone(),
             smi: loaded.smi.clone().unwrap_or_default(), registry: loaded.registry.clone(),
             forced_level: false, forced_log_file,
         }),
-        wanted: WANTED,
+        wanted,
+        #[cfg(feature = "changelogs")]
+        readers: OnceLock::new(),
+        #[cfg(feature = "changelogs")]
+        fsname: fs.fsname.clone(),
     }));
     // (smi_init_all: no status manager here has an init function)
     d.start_signal_thread();
@@ -166,6 +189,7 @@ pub fn main() {
     ctx.fs = fs.clone();
     ctx.is_lustre = g.fs_type == b"lustre";
     ctx.lustre_projid = g.lustre_projid;
+    ctx.last_access_only_atime = g.last_access_only_atime;
     let entryproc: &'static EntryProcessor = Box::leak(Box::new(EntryProcessor::new(ctx)));
     let _ = d.entryproc.set(entryproc);
     // the settings the threads read, which a reload changes (fileclass
@@ -179,6 +203,13 @@ pub fn main() {
         lamplighter_config::reload::Live::init(&cur);
     }
     logs::display(&log, LVL_VERB, MAIN_TAG, b"EntryProcessor successfully initialized");
+    if readlog {
+        #[cfg(feature = "changelogs")]
+        readlog_once(d, &log, loaded, &fs, entryproc, mdtidx, g.fs_type == b"lustre");
+        #[cfg(not(feature = "changelogs"))]
+        unreachable!("--readlog without changelogs {mdtidx}");
+    }
+    let fsscan = fsscan.expect("FS_Scan");
 
     // FSScan_Start
     if let Some(p) = &partial {
@@ -214,5 +245,61 @@ pub fn main() {
         d.running_mask.store(0, Ordering::SeqCst);
     });
     logs::display(&log, LVL_MAJOR, MAIN_TAG, b"All tasks done! Exiting.");
+    std::process::exit(0);
+}
+
+/// --readlog --once: the changelog readers until the end of the records,
+/// then the pipeline is flushed and the last records are acknowledged
+#[cfg(feature = "changelogs")]
+fn readlog_once(d: &'static Daemon, log: &logs::LogState, loaded: &'static lamplighter_config::load::Loaded,
+                fs: &FsInfo, entryproc: &'static EntryProcessor<'static>, mdtidx: i32, is_lustre: bool) -> ! {
+    use daemon::MODULE_MASK_EVENT_HDLR;
+    use lamplighter_engine::chglog;
+    let lmgr_cfg = loaded.lmgr.as_ref().expect("ListManager");
+    // only for Lustre filesystems
+    let enabled = is_lustre;
+    if !enabled {
+        logs::display(log, LVL_MAJOR, MAIN_TAG, b"Disabling ChangeLogs for this non-lustre filesystem");
+    }
+    std::thread::scope(|s| {
+        entryproc.start(s);
+        if enabled && daemon::terminate_sig() == 0 {
+            let cfg = loaded.chglog.clone().expect("ChangeLog");
+            let (_shared, threads) = match chglog::start(log, cfg, true, mdtidx, &fs.fsname, lmgr_cfg, true) {
+                Ok(r) => r,
+                Err(rc) => {
+                    logs::display(log, LVL_CRIT, MAIN_TAG, format!("Error {rc} initializing ChangeLog Reader")
+                        .as_bytes());
+                    std::process::exit(rc);
+                }
+            };
+            let _ = d.readers.set(threads.iter().map(|t| t.reader.clone()).collect());
+            logs::display(log, LVL_VERB, MAIN_TAG, b"ChangeLog Reader successfully initialized");
+            logs::flush_all();
+            d.running_mask.store(MODULE_MASK_EVENT_HDLR | MODULE_MASK_ENTRY_PROCESSOR, Ordering::SeqCst);
+            // cl_reader_wait
+            let handles: Vec<_> = threads.into_iter().map(|t| s.spawn(move || t.run(entryproc))).collect();
+            let mut threads: Vec<_> = handles.into_iter().map(|h| h.join().expect("changelog reader")).collect();
+            logs::display(log, LVL_MAJOR, MAIN_TAG, b"Event Processing finished");
+            if daemon::terminate_sig() != 0 {
+                daemon::wait_shutdown();
+            }
+            // the pipeline must be flushed
+            entryproc.terminate(true);
+            // cl_reader_done: acknowledge the last records
+            for t in threads.iter_mut() {
+                t.done();
+            }
+            let readers = d.readers.get().expect("readers");
+            chglog::dump_stats(log, readers, &fs.fsname);
+            if let Ok(mut l) = lamplighter_listmgr::lmgr::Lmgr::init_access(lmgr_cfg, log) {
+                chglog::store_stats(&mut l, readers);
+            }
+        } else {
+            entryproc.terminate(true);
+        }
+        d.running_mask.store(0, Ordering::SeqCst);
+    });
+    logs::display(log, LVL_MAJOR, MAIN_TAG, b"All tasks done! Exiting.");
     std::process::exit(0);
 }

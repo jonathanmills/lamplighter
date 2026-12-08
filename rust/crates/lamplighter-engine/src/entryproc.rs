@@ -614,6 +614,19 @@ impl<'a> EntryProcessor<'a> {
             pl.total_time += elapsed;
         }
         let remove = next == Next::Remove;
+        let mut ops = ops;
+        for (&idx, op) in list.iter().zip(ops.iter_mut()) {
+            // an UNLINK whose FID came from the database: the id is
+            // registered at the head of its constraint list, and the stage
+            // it blocked (FORCE_SEQ) goes on (EntryProcessor_Unblock)
+            if std::mem::take(&mut op.unblock) {
+                if op.entry_id.is_some() && st.slots[idx].as_ref().is_some_and(|s| s.id.is_none()) {
+                    st.slots[idx].as_mut().expect("slot").id = op.entry_id;
+                    self.id_register(&mut st, idx, true);
+                }
+                st.flags[crate::pipeline::STAGE_GET_INFO_DB] &= !STAGE_FLAG_FORCE_SEQ;
+            }
+        }
         for (&idx, op) in list.iter().zip(ops) {
             if let Next::Stage(n) = next {
                 let s = st.slots[idx].as_mut().expect("slot");

@@ -164,7 +164,7 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
     for crate in lamplighter-common lamplighter-config lamplighter-listmgr lamplighter-tools lamplighter-engine; do
         features="$features $crate/lustre $crate/fid $crate/changelogs"
     done
-    features="$features lamplighter-config/lhsm"
+    features="$features lamplighter-config/lhsm lamplighter-engine/lhsm"
     echo "building the Rust candidates, Lustre build"
     (cd "$cur/rust" && \
      LAMPLIGHTER_VERSION="$version" LAMPLIGHTER_RELEASE="$release" \
@@ -198,9 +198,12 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
         --dbtest /build/difftest-c-lustre/dbtest-engine \
         --cand "${SCAN_CANDIDATE:-$target-lustre/release/examples/lamplighter}" "$here"/scan-cases-lustre/*.toml
 
-    # The C daemon's changelog processing (not a Rust comparison: the Rust
-    # changelog reader is stage 5c): the current engine, Lustre build, on
-    # replayed changelog records (migrations to another MDT)
+    # The daemon's changelog processing, checked by its result on replayed
+    # changelog records (migrations to another MDT): the current C engine,
+    # Lustre build, then the Rust daemon (stage 5c), which reads the records
+    # and rescans after C's first scan
     bash "$here/build_current_lustre.sh" "$src"
     python3.12 "$here/chglogtest.py" --engine /build/current-lustre
+    python3.12 "$here/chglogtest.py" --engine /build/current-lustre \
+        --cand "${SCAN_CANDIDATE:-$target-lustre/release/examples/lamplighter}"
 fi

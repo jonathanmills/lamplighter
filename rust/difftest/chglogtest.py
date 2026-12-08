@@ -34,9 +34,11 @@ name under the stripe FID is an alias: 1.1.1's first MIGRT fix wrote one).
 A control case creates a striped directory (`lfs mkdir -c 2`) through
 MKDIR and CREAT records, whose p= is the master FID.
 
-Usage: chglogtest.py --engine DIR [--only NAME]
+Usage: chglogtest.py --engine DIR [--cand BIN] [--only NAME]
   DIR: a C build with Lustre and changelogs (src/robinhood/lamplighter),
   e.g. build_current_lustre.sh's /build/current-lustre
+  BIN: the Rust daemon (stage 5c: examples/lamplighter, Lustre build), which
+  then reads the records and rescans; the first scan stays C's (--alter-db)
 """
 
 import argparse
@@ -226,8 +228,8 @@ def tree_fids(new: dict[str, str]) -> dict[str, str]:
     return fids
 
 
-def run(engine: str, args: list[str], env: dict[str, str]) -> str:
-    p = subprocess.run([f"{engine}/src/robinhood/lamplighter", "-f", str(TOP / "conf")] + args,
+def run(binary: str, args: list[str], env: dict[str, str]) -> str:
+    p = subprocess.run([binary, "-f", str(TOP / "conf")] + args,
                        capture_output=True, text=True, errors="replace", cwd="/tmp", env=env, timeout=300)
     if p.returncode:
         raise SystemExit(f"lamplighter {' '.join(args)} exited with {p.returncode}:\n{p.stderr[-2000:]}")
@@ -307,8 +309,11 @@ def check_clears(case: dict, log: str) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", required=True)
+    ap.add_argument("--cand")
     ap.add_argument("--only")
     a = ap.parse_args()
+    c_bin = f"{a.engine}/src/robinhood/lamplighter"
+    bin_ = a.cand or c_bin
     failed, total = [], 0
     for case in CASES:
         if a.only and a.only not in case["name"]:
@@ -333,7 +338,7 @@ def main() -> int:
         env = dict(os.environ, LD_PRELOAD=FAKE, LL_FAKE_LUSTRE=f"{FS}:testfs", LL_FAKE_FIDMAP=str(TOP / "fidmap"),
                    LL_FAKE_CHANGELOG=str(TOP / "changelog"), LD_LIBRARY_PATH=f"{a.engine}/src/modules/.libs",
                    LL_FAKE_CLEARLOG=str(TOP / "clears"), LL_FAKE_CLEARED=str(TOP / "cleared"))
-        run(a.engine, ["--scan", "--once", "--alter-db"], env)
+        run(c_bin, ["--scan", "--once", "--alter-db"], env)
         # something only the database knows (a scan would not set it)
         sql(f"UPDATE ENTRIES SET creation_time={KNOWN}")
         created = {rel: str(KNOWN) for rel in tree_fids({}) if rel}
@@ -352,7 +357,7 @@ def main() -> int:
             total += 1
             name = f"{case['name']} [{step}]"
             (TOP / "clears").write_text("")
-            log = run(a.engine, args, env)
+            log = run(bin_, args, env)
             retries = sum("Retryable DB error" in line for line in log.splitlines())
             bad = check(after, created)
             if step == "--readlog":
@@ -369,7 +374,7 @@ def main() -> int:
             else:
                 print(f"  PASS  {name}" + (f"  ({retries} database retries)" if retries else ""))
             time.sleep(1.1)
-    print(f"chglogtest: {total - len(failed)} of {total} steps correct")
+    print(f"chglogtest{' (Rust)' if a.cand else ''}: {total - len(failed)} of {total} steps correct")
     return 1 if failed or not total else 0
 
 

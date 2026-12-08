@@ -412,3 +412,73 @@ pub fn stripe_by_path(log: &LogState, path: &[u8])
     }
     Err(rc)
 }
+
+/// Lustre_GetNameParent: the parent FID and name of link `linkno` in the
+/// link EA of `path`; -ENODATA beyond the last link. (C read the header
+/// and entries without checking they were in what lgetxattr returned:
+/// they are checked, -EPROTO.)
+#[cfg(feature = "fid")]
+pub fn name_parent(log: &LogState, path: &[u8], linkno: u32, namelen: usize) -> Result<(EntryId, Vec<u8>), i32> {
+    const HEADER: usize = 24;
+    const ENTRY: usize = 18;
+    let c = CString::new(lamplighter_config::cstr(path)).map_err(|_| -libc::EINVAL)?;
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: a C string, our buffer
+    let n = unsafe { libc::lgetxattr(c.as_ptr(), c"trusted.link".as_ptr(), buf.as_mut_ptr() as *mut c_void, buf.len()) };
+    if n < 0 {
+        return Err(-std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+    }
+    let buf = &buf[..n as usize];
+    let reccount = u32_at(buf, 4).ok_or(-libc::EPROTO)?;
+    if linkno >= reccount {
+        return Err(-libc::ENODATA);
+    }
+    let mut at = HEADER;
+    let reclen = |at: usize| -> Result<usize, i32> {
+        let b = buf.get(at..at + 2).ok_or(-libc::EPROTO)?;
+        Ok(((b[0] as usize) << 8) | b[1] as usize)
+    };
+    for _ in 0..linkno {
+        at += reclen(at)?;
+    }
+    let len = reclen(at)?;
+    let e = buf.get(at..at + len.max(ENTRY)).ok_or(-libc::EPROTO)?;
+    let be = |o: usize, n: usize| e[o..o + n].iter().fold(0u64, |v, &b| (v << 8) | b as u64);
+    let pfid = EntryId { seq: be(2, 8), oid: be(10, 4) as u32, ver: be(14, 4) as u32 };
+    if !(pfid.seq >= 0x2_0000_0000 && pfid.ver == 0 || (12..=0xffff_ffff).contains(&pfid.seq)
+        || (0x1_0000_0000..=0x1_ffff_ffff).contains(&pfid.seq) || (pfid.seq > 0 && pfid.seq <= 11)) {
+        logs::display(log, LVL_MAJOR, "Lustre_GetNameParent", format!("insane fid: {}", pfid.to_str()).as_bytes());
+        return Err(-libc::EPROTO);
+    }
+    let len = len.saturating_sub(ENTRY);
+    if len >= namelen {
+        return Err(-libc::ERANGE);
+    }
+    // (strncpy: up to a NUL)
+    Ok((pfid, lamplighter_config::cstr(&e[ENTRY..ENTRY + len]).to_vec()))
+}
+
+/// Lustre_GetMasterFid: the FID by which a striped directory is known
+/// (its path's), for a FID that may be one of its stripes; cached
+#[cfg(feature = "fid")]
+pub fn master_fid(log: &LogState, mount_point: &[u8], fid: &EntryId) -> Result<EntryId, i32> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    const MASTER_FID_CACHE_MAX: usize = 65536;
+    static CACHE: Mutex<Option<HashMap<EntryId, EntryId>>> = Mutex::new(None);
+    if let Some(m) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(fid) {
+        return Ok(*m);
+    }
+    let (rc, path) = full_path(log, mount_point, fid);
+    if rc != 0 {
+        return Err(rc);
+    }
+    let master = path2fid(log, &path)?;
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let c = g.get_or_insert_with(HashMap::new);
+    if c.len() >= MASTER_FID_CACHE_MAX {
+        c.clear();
+    }
+    c.insert(*fid, master);
+    Ok(master)
+}

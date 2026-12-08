@@ -69,7 +69,7 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan on the stand-in (2026-12-08), the changelog reader next. Merged to `master` unfinished for 1.1 (test programs only) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration and the changelog reader on the stand-in (2026-12-08); the lhsm and backup status managers next. Merged to `master` unfinished for 1.1 (test programs only) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
@@ -358,6 +358,25 @@ Stage 5 is done in three steps:
   on 26 edge cases and every template and test configuration, and fuzzed
   (30,000 mutants): identical, or the correct result for one C bug
   (below).
+- **5c.2b, the changelog reader and its records in the pipeline
+  (2026-12-08):** one reader thread per MDT (`--readlog[=<index>]
+  --once` in the test daemon), with C's queue: records held for
+  `queue_max_age`, duplicates dropped, renames split into an UNLINK of
+  the target and a RENAME, acknowledgements batched and stored in
+  `VARS` (`CL_*`). In the pipeline, a record decides what is read from
+  the database and the filesystem (by FID), the removal of a name or of
+  the entry, the move of a migrated entry to its new FID with its rows
+  and its children's names, and the status managers' changelog
+  callbacks (modeguard's; lhsm's and backup's come with their status
+  managers, step 4). Tested two ways: `scantest.py --lustre` steps with
+  a `changelog` (records the stand-in replays, made from the tree's FIDs
+  before and after the step's change; creations, hard and symbolic
+  links, attribute changes, removals, renames over a file; at MAJOR and
+  at DEBUG, where every record and decision is logged) against C v1.2.0:
+  identical, databases, logs and clears, or the correct result for two C
+  bugs (below); and `chglogtest.py --cand` (the migrations, checked by
+  their result): all 22 steps correct, and all fail with a reader that
+  does nothing. The stand-in gained project ids (`$LL_FAKE_PROJIDS`).
 
 ## Stage 1: how the parser was made identical
 
@@ -600,6 +619,20 @@ of 2026-12-07); each has a case that checks the correct result.
   into the next MDT's name, which then overwrote it (the fuzzer shows
   ids like `on_event_periodiMDT0001`). It is the error C's own message
   describes, "Client id '...' is too long (max length=16)".
+- **New entries asked for random statuses** (stage 5c). For a changelog
+  record about an entry not in the database, C added an uninitialised
+  attribute mask's `status` and `sm_info` words to what it reads from
+  the filesystem (`EntryProc_ProcessLogRec`: only `tmp.std` was set), so
+  it read the statuses of whichever status managers the stack's garbage
+  named. The changelog callbacks decide which statuses a record needs,
+  and the Rust code reads those only. (On the stand-in the garbage named
+  the alerter, which has no `get_status`: only the DEBUG log shows it.)
+- **A missing project id was never read from a record** (stage 5c). C's
+  test for reading a project id the database lacks was "the type is
+  file *and* the type is dir", never true for a known type: the id was
+  read only when the type was unknown, and the entry missed the
+  fileclasses that use it. The Rust code reads it for files and
+  directories, as C's comment says.
 
 ## Stage 5b: undefined behaviour in the C code
 
@@ -626,6 +659,22 @@ of 2026-12-07); each has a case that checks the correct result.
   `fstat(fileno(NULL))` or, at the next check, `fclose(NULL)` crashes.
   The Rust code logs to stderr, as C does for a stream with no file, and
   tries again at the next check. Not tested.
+- **The fake UNLINK of a rename's target had garbage flags** (stage 5c):
+  `insert_flags` was never initialised before `create_fake_unlink_record`
+  ORed into it, so random queue flags went with the record (how it is
+  freed, whether it may be merged). Rust starts from none. Not testable:
+  the stack decides.
+- **`rm_record` recursed without end** (stage 5c): when the soft-removal
+  filters say "remove from the database" (`PROC_ACT_RM_ALL`), C called
+  `rm_record` again, which asked the filters again, until the stack ran
+  out. It needs a policy that manages deleted entries (lhsm, backup):
+  the Rust code removes the entry, and the case comes with those status
+  managers (step 4).
+- **A record of an unknown type was leaked** (stage 5c): C returned
+  `EINVAL` without freeing it. Rust drops it. The stand-in cannot make
+  one.
+- **`cl_reader_start` kept its database connection** when a changelog
+  could not be opened (stage 5c). The Rust reader closes it.
 - **The lock taken twice by log_cfg_reload** (already noted for step 1):
   the second write lock fails, and the reload leaves the log's lock held
   until the signal thread's next line; other threads that log wait for

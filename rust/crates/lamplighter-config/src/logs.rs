@@ -581,6 +581,11 @@ pub fn report(state: &LogState, msg: &[u8]) {
     g.s[Which::Report as usize].flush();
 }
 
+/// Whether a changelogs_file is set
+pub fn has_changelogs_file() -> bool {
+    !streams().names[Which::Changelogs as usize].is_empty()
+}
+
 /// DisplayChangelogs(msg): nothing when no changelogs_file is set
 pub fn changelogs(state: &LogState, msg: &[u8]) {
     let mut g = streams();

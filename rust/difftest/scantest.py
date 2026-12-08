@@ -99,6 +99,18 @@ which C is right). `fix_ref` may also correct the reference's
 `database` dump (its lines in order, tables headed "== <table>").
 The schema is the Lustre reference's (--dbtest).
 
+Changelogs (stage 5c, Lustre mode): a step's `changelog` is the records
+the fake MDTs give (c/fakelustre.c's $LL_FAKE_CHANGELOG lines: "<MDT>
+<index> <type> <flags> t=<FID> [p=<FID> <name> [s=<FID> sp=<FID>
+<sname>]]"), for `--readlog`. "{path}" in a record is the FID that path
+(below the tree) had before the step's `run`, "{+path}" the one it has
+after it ("{}" the tree's root). Indexes go on from step to step: the
+reader starts after the last one it acknowledged. The clears are compared
+too: the last record each MDT was cleared to, and the refused clears.
+A case's `projids` (the lines of $LL_FAKE_PROJIDS: "<path> <projid>" or
+"<path> err=<errno>") give its entries' project ids (0 when not listed);
+a step's replace them from that step on.
+
 Usage: scantest.py --ref DIR --cand CMD [--only NAME] [--lustre --dbtest D] scan-cases/*.toml
   --cand: the candidate engine ("ref" runs the reference against itself,
   which checks that the comparison is deterministic)
@@ -141,6 +153,8 @@ DURATION = re.compile(r"Duration = [0-9.]+s")
 DECIMAL = re.compile(r" *\d+\.\d+")
 BATCHED = re.compile(r" [0-9.]+% batched \(avg batch size: [0-9.]+\)$")
 MS_VARS = re.compile(r"^(LastScan(Avg|Cur)MsPerEntry)\t.*$", re.M)
+PARENT_FD = re.compile(r"<parent_fd=\d+>")
+CL_VARS = re.compile(r"^(CL_Last\w+\t\d+:\d+\.\d+):\d+\.\d+$", re.M)
 # EntryProcessor_Terminate logs how many threads still run each time one
 # ends, if it is still waiting then: how many lines, and their counts,
 # depend on the threads' timing; and a worker logs its end after telling
@@ -256,7 +270,9 @@ def dump(side: str) -> list[str]:
     for t in mysql("-e", "SHOW TABLES", db=db).split():
         out.append(f"== {t}")
         out += sorted(mysql("-e", f"SELECT * FROM {t}", db=db).splitlines())
-    return MS_VARS.sub(r"\1\t<ms>", "\n".join(out)).splitlines()
+    # (the changelog variables end with when the step was done: the real
+    # clock's gettimeofday)
+    return CL_VARS.sub(r"\1:<time>", MS_VARS.sub(r"\1\t<ms>", "\n".join(out))).splitlines()
 
 
 def normalize_log(text: str) -> list[str]:
@@ -275,8 +291,51 @@ def normalize_log(text: str) -> list[str]:
             # there at the time, which threads decide: timing too
             line = DECIMAL.sub(" <n>", BATCHED.sub("", line))
         line = TRUNCATED.sub(r"\1\2", line)
+        # (a descriptor's number: what the process has open)
+        line = PARENT_FD.sub("<parent_fd=<n>>", line)
         lines.append(line)
     return sorted(lines)
+
+
+FAKE_SEQ = 0x200000400
+
+
+def tree_fids(tree: Path) -> dict[str, str]:
+    """path below the tree ("" for the root) -> its FID, as
+    c/fakelustre.c gives it"""
+    fids = {"": f"[0x{FAKE_SEQ:x}:0x{os.lstat(tree).st_ino:x}:0x0]"}
+    for root, dirs, files in os.walk(tree):
+        for n in dirs + files:
+            path = os.path.join(root, n)
+            fids[os.path.relpath(path, tree)] = f"[0x{FAKE_SEQ:x}:0x{os.lstat(path).st_ino:x}:0x0]"
+    return fids
+
+
+def write_changelog(text: str, before: dict[str, str], after: dict[str, str]) -> None:
+    def fid(m: re.Match) -> str:
+        key = m.group(1)
+        table, key = (after, key[1:]) if key.startswith("+") else (before, key)
+        if key not in table:
+            raise SystemExit(f"changelog: no FID for {{{m.group(1)}}}")
+        return table[key]
+    lines = [re.sub(r"\{([^{}]*)\}", fid, line.strip()) for line in text.strip().splitlines() if line.strip()]
+    (ENV / "changelog").write_text("".join(line + "\n" for line in lines))
+
+
+def clears(side: str) -> list[str]:
+    """the last clear of each MDT, and the refused ones (the thread that
+    cleared and the batching of clears are timing)"""
+    path = ENV / f"clears-{side}"
+    if not path.exists():
+        return []
+    last, refused = {}, []
+    for line in path.read_text().splitlines():
+        mdt, reader, endrec, _thread, rc = line.split()
+        if rc != "0":
+            refused.append(f"refused: {mdt} {reader} {endrec} rc={rc}")
+        else:
+            last[mdt] = max(last.get(mdt, 0), int(endrec))
+    return [f"last clear: {m} {r}" for m, r in sorted(last.items())] + sorted(set(refused))
 
 
 def freeze_atimes(tree: Path) -> None:
@@ -428,7 +487,9 @@ def main() -> int:
                 for side in DBS:
                     write_stripes(side, case)
                     LUSTRE_ENV[side] = {"LL_FAKE_LUSTRE": f"{tree}:lustre",
-                                        "LL_FAKE_STRIPES": str(ENV / f"stripes-{side}")}
+                                        "LL_FAKE_STRIPES": str(ENV / f"stripes-{side}"),
+                                        "LL_FAKE_PROJIDS": str(ENV / "projids")}
+                (ENV / "projids").write_text(case.get("projids", ""))
 
                 def edits(side, plain=edits):
                     return [["fs_type = tmpfs;", "fs_type = lustre;"]] + plain(side)
@@ -439,9 +500,22 @@ def main() -> int:
             for k, step in enumerate(case["step"]):
                 total += 1
                 name = f"{case['name']} [step {k + 1}]"
+                before = tree_fids(tree) if a.lustre and step.get("changelog") else {}
                 if step.get("run"):
                     subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
                     freeze_atimes(tree)
+                if a.lustre:
+                    for side in DBS:
+                        for k2 in ("LL_FAKE_CHANGELOG", "LL_FAKE_CLEARLOG"):
+                            LUSTRE_ENV[side].pop(k2, None)
+                        (ENV / f"clears-{side}").unlink(missing_ok=True)
+                    if step.get("changelog"):
+                        write_changelog(step["changelog"], before, tree_fids(tree))
+                        for side in DBS:
+                            LUSTRE_ENV[side]["LL_FAKE_CHANGELOG"] = str(ENV / "changelog")
+                            LUSTRE_ENV[side]["LL_FAKE_CLEARLOG"] = str(ENV / f"clears-{side}")
+                if "projids" in step:
+                    (ENV / "projids").write_text(step["projids"])
                 if "stripes" in step:
                     # (Lustre: the layouts from this step on)
                     for side in DBS:
@@ -464,6 +538,7 @@ def main() -> int:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("stdout", normalize_log(r[1]), normalize_log(c[1])),
                              ("log", normalize_log(r[2]), normalize_log(c[2])),
+                             ("clears", clears("ref"), clears("cand")),
                              ("log files", files_text(rfiles, normalize_log), files_text(cfiles, normalize_log)),
                              ("database", dump("ref"), dump("cand"))]
                 else:
@@ -489,7 +564,7 @@ def main() -> int:
                 if (expect or fix_ref) and not (step.get("fixed") or case.get("fixed")):
                     raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
                 names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles",
-                         "stdout": "stdout", "variables": "vars", "database": "database"}
+                         "stdout": "stdout", "variables": "vars", "database": "database", "clears": "clears"}
 
                 def corrected(what, x):
                     key = names.get(what)
