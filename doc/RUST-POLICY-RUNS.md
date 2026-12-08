@@ -226,8 +226,9 @@ next starts. The first three cannot change a file.
    (`policy_module_stop`, wait); reload of the run parameters; policy
    statistics in the dumps.
 8. **6h, the test node.** Dry runs on a copy of the test filesystem's
-   database (never `lamplighter_testfs`), compared with C; then real
-   actions only inside `/testfs/lamplighter-rusttest`, with policies whose
+   database (never the production database itself), compared with C;
+   then real actions only inside a test directory of that filesystem
+   (`<fs>/lamplighter-rusttest`), with policies whose
    scope is that directory, C on one copy of a tree and Rust on another.
 9. **6i, ship.** The Rust `lamplighter` replaces the C binary, after the
    soak (question 5).
