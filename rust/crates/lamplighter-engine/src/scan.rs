@@ -12,6 +12,8 @@
 //! seen (RM_OLD_ENTRIES).
 
 use std::ffi::CString;
+
+use lamplighter_config::reload::setting;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -264,7 +266,8 @@ impl<'a> Scanner<'a> {
                 st.usage_max = f;
             }
         }
-        let (min, max) = (self.cfg.min_scan_interval as f64, self.cfg.max_scan_interval as f64);
+        let (min, max) = (setting::min_scan_interval(self.cfg.min_scan_interval) as f64,
+                          setting::max_scan_interval(self.cfg.max_scan_interval) as f64);
         st.scan_interval = (min + (100.0 - st.usage_max) * 0.01 * (max - min)) as i64;
         let interval = st.scan_interval;
         drop(st);
@@ -560,7 +563,7 @@ impl<'a> Scanner<'a> {
             if is_root {
                 return -1;
             }
-            if self.g.stay_in_fs {
+            if setting::stay_in_fs(self.g.stay_in_fs) {
                 self.display(LVL_CRIT, &cat!(path, format!(" (0x{entry_dev:08X}) is in a filesystem different from root \
                     (0x{root_dev:08X}), entry ignored").as_bytes()));
                 return -1;
@@ -581,12 +584,14 @@ impl<'a> Scanner<'a> {
         a.fullpath = path.to_vec();
         a.mask.set_index(ATTR_INDEX_DEPTH);
         a.depth = depth;
-        stat2attrs(st, &mut a, self.numbers, self.g.last_access_only_atime);
+        stat2attrs(st, &mut a, self.numbers, setting::last_access_only_atime(self.g.last_access_only_atime));
         let id = EntryId { fs_key: self.fs_key, inode: st.st_ino };
         let ctx = MatchCtx { log: &self.log, uid_gid_as_numbers: self.numbers, smi: None, no_warning: false,
                              fs_path: &self.g.fs_path, reg: Some(schema.reg) };
         let mut rc = Match::NoMatch;
-        for item in &self.cfg.ignore {
+        // the rules as a reload updated them (fs_scan_config, read live)
+        let live = lamplighter_config::reload::ignore_rules();
+        for item in live.as_deref().unwrap_or(&self.cfg.ignore) {
             match matching::entry_matches(&ctx, &id, &a, &item.expr) {
                 Match::Match => return true,
                 Match::MissingAttr => {
@@ -718,7 +723,7 @@ impl<'a> Scanner<'a> {
         a.invalid = false;
         a.mask.set_index(ATTR_INDEX_DEPTH);
         a.depth = task.depth;
-        stat2attrs(&st, &mut a, self.numbers, self.g.last_access_only_atime);
+        stat2attrs(&st, &mut a, self.numbers, setting::last_access_only_atime(self.g.last_access_only_atime));
         a.mask.set_index(ATTR_INDEX_MD_UPDATE);
         a.md_update = t;
         a.mask.set_index(ATTR_INDEX_PATH_UPDATE);
@@ -865,7 +870,7 @@ impl<'a> Scanner<'a> {
             a.depth = task.depth - 1;
             a.mask.set_index(ATTR_INDEX_DIRCOUNT);
             a.dircount = *nb_entries;
-            stat2attrs(&dir_md, &mut a, self.numbers, self.g.last_access_only_atime);
+            stat2attrs(&dir_md, &mut a, self.numbers, setting::last_access_only_atime(self.g.last_access_only_atime));
             a.mask.set_index(ATTR_INDEX_MD_UPDATE);
             a.mask.set_index(ATTR_INDEX_PATH_UPDATE);
             a.md_update = t;

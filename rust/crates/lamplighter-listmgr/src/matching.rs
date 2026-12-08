@@ -597,7 +597,7 @@ pub fn add_matching_scopes_mask(log: &LogState, s: &crate::schema::Schema, pols:
         let ctx = MatchCtx { log, uid_gid_as_numbers: numbers, smi: Some(smi), no_warning: tolerant, fs_path,
                              reg: Some(s.reg) };
         let m = entry_matches(&ctx, id, attrs, &p.scope);
-        if log.debug_level >= lamplighter_config::logs::LVL_FULL {
+        if log.debug_level() >= lamplighter_config::logs::LVL_FULL {
             let name = String::from_utf8_lossy(lamplighter_config::cstr(&p.name)).into_owned();
             let msg = match m {
                 Match::Match => format!("entry {} matches scope for policy {name}", id.to_str()),

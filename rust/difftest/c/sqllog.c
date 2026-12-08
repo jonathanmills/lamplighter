@@ -18,6 +18,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <time.h>
 
 typedef struct st_mysql MYSQL;
@@ -50,6 +51,34 @@ int mysql_real_query(MYSQL *mysql, const char *q, unsigned long length)
     return real(mysql, q, length);
 }
 
+/* With $LL_TIME_OFFSET_FILE set (and no $LL_FAKE_TIME), time() runs on the
+ * real clock plus the number of seconds that file holds, read again
+ * whenever the file changes (its change time, to the nanosecond): the
+ * side-by-side tests move a running engine's clock forward (its check of
+ * the log file names every 300 s of time()), and the next time() sees it. */
+static time_t time_offset(void)
+{
+    static struct timespec seen;
+    static time_t offset;
+    const char *path = getenv("LL_TIME_OFFSET_FILE");
+    struct stat st;
+    FILE *f;
+    long long v;
+
+    if (path == NULL || stat(path, &st) != 0)
+        return offset;
+    if (st.st_ctim.tv_sec != seen.tv_sec || st.st_ctim.tv_nsec != seen.tv_nsec) {
+        seen = st.st_ctim;
+        f = fopen(path, "r");
+        if (f != NULL) {
+            if (fscanf(f, "%lld", &v) == 1)
+                offset = (time_t)v;
+            fclose(f);
+        }
+    }
+    return offset;
+}
+
 time_t time(time_t *t)
 {
     static time_t (*real)(time_t *);
@@ -64,5 +93,85 @@ time_t time(time_t *t)
     }
     if (real == NULL)
         real = (time_t (*)(time_t *))dlsym(RTLD_NEXT, "time");
-    return real(t);
+    now = real(NULL);
+    now += time_offset();
+    if (t != NULL)
+        *t = now;
+    return now;
+}
+
+/*
+ * With $LL_SYSLOG set, syslog() and friends append to that file instead of
+ * sending to the system's log: one line per message, "<priority> ident:
+ * message" (the ident from openlog, its LOG_PID option shown as "[pid]"),
+ * so the side-by-side tests can compare what each side sends to syslog.
+ */
+#include <stdarg.h>
+#include <syslog.h>
+
+static const char *syslog_ident = "";
+static int syslog_option;
+
+void openlog(const char *ident, int option, int facility)
+{
+    static void (*real)(const char *, int, int);
+
+    syslog_ident = ident ? ident : "";
+    syslog_option = option;
+    if (getenv("LL_SYSLOG") != NULL)
+        return;
+    if (real == NULL)
+        real = (void (*)(const char *, int, int))dlsym(RTLD_NEXT, "openlog");
+    real(ident, option, facility);
+}
+
+static void fake_vsyslog(const char *path, int priority, const char *format, va_list ap)
+{
+    FILE *f = fopen(path, "a");
+
+    if (f == NULL)
+        return;
+    fprintf(f, "<%d> %s%s: ", priority, syslog_ident, (syslog_option & LOG_PID) ? "[pid]" : "");
+    vfprintf(f, format, ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+void vsyslog(int priority, const char *format, va_list ap)
+{
+    static void (*real)(int, const char *, va_list);
+    const char *path = getenv("LL_SYSLOG");
+
+    if (path != NULL) {
+        fake_vsyslog(path, priority, format, ap);
+        return;
+    }
+    if (real == NULL)
+        real = (void (*)(int, const char *, va_list))dlsym(RTLD_NEXT, "vsyslog");
+    real(priority, format, ap);
+}
+
+void syslog(int priority, const char *format, ...)
+{
+    va_list ap;
+
+    va_start(ap, format);
+    vsyslog(priority, format, ap);
+    va_end(ap);
+}
+
+void __vsyslog_chk(int priority, int flag, const char *format, va_list ap)
+{
+    (void)flag;
+    vsyslog(priority, format, ap);
+}
+
+void __syslog_chk(int priority, int flag, const char *format, ...)
+{
+    va_list ap;
+
+    (void)flag;
+    va_start(ap, format);
+    vsyslog(priority, format, ap);
+    va_end(ap);
 }

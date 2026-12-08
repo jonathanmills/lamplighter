@@ -24,8 +24,24 @@ come from redesign that Rust makes less risky.
 
 - **Prove it, then replace it.** Each Rust piece runs side by side with
   the C code it replaces, on the same input, and must give the same
-  output. The C reference is built from the `v1.0.0` tag, so it stays
-  fixed and reproducible.
+  output. The C reference is built from a release tag, so it stays
+  fixed and reproducible: `v1.0.0` for the configuration and the tools
+  (stages 1 to 4, whose C sources left `master` after it), `v1.2.0` for
+  the engine (stage 5 on: the list manager's writes, the scan, the
+  pipeline and the changelog reader), so that the engine is proven
+  against the fixes from the first real-Lustre runs (MDT migrations,
+  changelog clears), not against the bugs they fixed. **Decided
+  2026-12-07 (maintainer).**
+- **C's bugs are fixed, not copied** (decided 2026-12-07, maintainer).
+  Where C's behaviour is defined but wrong, the Rust code does what is
+  correct, and the side-by-side case states the correct result instead of
+  C's (`fixed`, with `expect` or `fix_ref`, in `difftest.py` and
+  `scantest.py`); everything else is still compared
+  with C. What existing sites rely on is not a bug and stays: the
+  configuration's syntax and meaning (for example `and` and `or` without
+  precedence), output formats, the database schema. The C engine itself
+  is not patched: the fixes reach sites when the Rust binary replaces the
+  C one. Each fix is listed under "C bugs fixed in the Rust code" below.
 - **The Rust binary simply replaces the C one** once its comparison
   tests pass. The C source can then leave `master`; it stays in the
   history and at `v1.0.0`.
@@ -53,15 +69,20 @@ come from redesign that Rust makes less risky.
 | 3 | `rust/3-lux-find` | `lux-find` (filters, output formats) | reads the database only | done (merged): the Rust `lux-find` replaces the C one |
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
-| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (paused 2026-12-06): 5a done; 5b done on POSIX except the SIGHUP reload; 5c and the FID parts wait for Lustre. Merged to `master` unfinished for 1.1 (test programs only); the branch is behind `master` (see below) |
+| 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c and the FID parts wait for Lustre. Merged to `master` unfinished for 1.1 (test programs only) |
 | last | | Policy runs and their actions | deletes data | |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
-**To resume (2026-12-06):** 1.2.0 shipped no Rust changes beyond the
-`lux-du -s` fix. Merge `master` into `rust/5-scan` (33 commits behind,
-including 1.2.0), run `webui/devenv/devenv.sh rust-test`, then continue
-with the configuration reload on SIGHUP (the last POSIX piece of 5b).
+**Resumed (2026-12-07):** `master` (1.2.0, and the `lux-report` rename
+for 1.3.0) is merged into `rust/5-scan`, the engine's reference is now
+v1.2.0 (see the rules), and `rust-test` is green. 5b.6 is done (step 3,
+the log streams, also fixes the shipped `lux-report`, which logged to
+stderr where the C `lamplighter-report` wrote to the configured
+`log_file`), so 5b is done on POSIX. Next: the Lustre parts of stage 5
+(GET_FID, the backup and lhsm status managers' scan-time code, then 5c,
+the changelog reader), on the Lustre stand-in first (`fakelustre.c`,
+`chglogtest.py`), then on the test node.
 
 Stages 5 and later need a real Lustre test system (not a production
 site), and a review by the maintainer of anything that deletes data.
@@ -228,11 +249,87 @@ Stage 5 is done in three steps:
   stats_interval); a termination signal also stops the list manager's
   retries. Compared at the DEBUG and VERB levels, and with signals sent
   during a scan of /data: identical (49 of 49 steps).
-  Not translated yet: the configuration reload on SIGHUP (rbh_cfg_reload,
-  each module's reload rules); the Rust daemon logs C's two messages,
-  then that the configuration is unchanged. 5b is otherwise done on
-  POSIX: what remains of stage 5 needs Lustre (the backup and lhsm
-  status managers, GET_FID, the changelog reader).
+  5b.6, the configuration reload on SIGHUP (rbh_cfg_reload, each
+  module's reload rules), in steps (decided 2026-12-02): (1) the re-read
+  and every module's messages, (2) the values that change applied to the
+  running threads, (3) a new log file, (4) the ignore rules and the
+  modeguard masks. Compared with a new kind of step (`reload`): during a
+  slow scan the configuration file is changed, SIGHUP is sent, and the
+  reload's log lines are compared (`scan-cases/stage5b-reload.toml`).
+  Step 1 (done): the file is read again, module by module as at start-up
+  (a module that fails is reported and skipped, a file that does not
+  parse changes nothing), and each module's rule reports what changed:
+  updated, or "changed in config file, but cannot be modified
+  dynamically". The log state (level, process and host names) is now
+  shared by every thread, as C's log_config is, so a new level applies at
+  once, to the rest of the reload too. Identical to C on 8 cases, and the
+  reference against itself, run after run. Two C behaviours to keep:
+  log_cfg_reload takes the log file's lock twice (the second fails, and
+  the signal thread's next line releases it: nothing hangs), and a new
+  log file is only announced: C switches to it at its next check of the
+  file names (every 300 s, regular files only). A policy added by a
+  reload is read into a copy of the status manager instances: C would
+  add an instance to the running program, with no column for it in the
+  database; not compared.
+  Step 2 (done): the values a reload changes reach the running threads,
+  which read them each time as C's do from its module globals (the scan
+  intervals and `stay_in_fs`, atime-only access times, fake mtime
+  detection, fileclass matching and the fileclass update policy,
+  `max_batch_size`, the database retry intervals, the statistics
+  interval). Compared two ways: new scan intervals, then a statistics
+  dump that computes the scan interval from them; and whole scans run
+  with the new values, the reload done while the engine waits for the
+  database (a step's `open_db`: the harness holds the database port
+  closed through the first connection's retries, then opens it). The
+  scans' results are compared by queries without timestamps. Identical
+  to C, and a candidate that ignores the new values fails 4 of the 5
+  steps (fileclass matching, atime-only access times, fake mtimes, the
+  scan intervals). Not shown by a scan, so not compared beyond their
+  messages: the fileclass update policy (C matches every entry during a
+  scan whatever it is), `max_batch_size` (how much is batched is
+  timing), `stay_in_fs` (it needs a mount inside the tree), and the
+  retry intervals (they apply after a connection is lost).
+  Step 3 (done): the log streams (rbh_logs.c), which the Rust code did
+  not have: every line went to stderr, as before InitializeLogs.
+  InitializeLogs now opens the log, the report, the alerts and (changelog
+  builds) the changelog dump, each stdout, stderr, syslog or a file;
+  lines carry the program and host names; files are buffered and flushed
+  as C's stdio files are (at exit too); stdout is one buffer with the
+  tools' output; and every 300 s of time() a file whose name is gone or
+  names another inode is opened again, which is also how a reloaded
+  `log_file` takes effect. The daemon's `-L` and its rule for a terminal
+  (log to stderr) came with it. The tools use it too: `lux-report` now
+  logs where the configuration says, as C's `lamplighter-report` does
+  (1.1.0 to 1.3.0 logged to stderr), and `lux-du` and `lux-find` set the
+  log, report and alert files to stderr first, as C does. Compared on the
+  tools (`cases/logs.toml`, 11 cases: files, levels, the program and host
+  names, stdout with a report, a file that cannot be opened, CRIT lines
+  before exit, syslog through c/sqllog.c) and on scans
+  (`scan-cases/stage5b-logs.toml`: logging to files, `-L`, a log file
+  renamed while the daemon runs, with and without a new file in its
+  place, and a reload that names a new file; the clock moved 301 s with
+  c/sqllog.c's `LL_TIME_OFFSET_FILE`). Identical to C, 84 of 84 runs; a
+  candidate that never checks the file names fails the 3 cases that need
+  it, and one whose reload does not pass the new name on fails the
+  reload case.
+  Step 4 (done): the ignore rules and modeguard's masks. update_ignore
+  compares the new rules with the current ones: another number of rules
+  cancels the update, a rule whose structure changed (node types,
+  boolean or comparison operators, criteria) skips it, and otherwise each
+  rule's values are updated in place (sizes, depths, dircounts,
+  durations, types), with C's messages; names, paths, trees, fileclasses,
+  owners, groups and xattrs are reported as not modifiable and keep their
+  values. Modeguard takes its new masks whole and logs nothing. The scan
+  threads read the rules, and the pipeline the masks, as the reload left
+  them. Compared on 8 cases reloading before a scan (a size; depths,
+  durations and types; a name with a size in one rule; a rule added; an
+  operator changed; an owner, a tree and an xattr; nlink, below; the
+  masks), by what the scan wrote and the reload's lines: identical to C,
+  and a candidate whose scan keeps the old rules fails 3 of them, one
+  whose pipeline keeps the old masks fails the masks case.
+  5b is done on POSIX: what remains of
+  stage 5 needs Lustre (the backup and lhsm status managers, GET_FID, the
+  changelog reader).
 - **5c, the changelog reader:** needs a real Lustre filesystem (decided
   2026-12-01, stage 3L). Until then, only what the stand-in can drive.
   Since 1.1.1 the stand-in (`c/fakelustre.c`) replays changelog records
@@ -325,9 +422,6 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   root, C builds the filters again for the bulk request, and the
   expression gets its conditions a second time; the SQL repeats them. The
   Rust code does the same, so the queries are byte for byte C's.
-- **`-exec` output lines lose their last byte.** cb_redirect_all drops the
-  last byte of each line it relays: the newline, or the last character of
-  a final line that has none. The Rust code does the same.
 - **Lustre builds** have `-ost`, `-pool`, `-projid`, `-lsost`, `%Ro` and
   `%Rp`, and FID arguments resolved to paths (stage 3L). In a POSIX build
   `%Ro` and `%Rp` print nothing, as in a POSIX C build.
@@ -406,9 +500,51 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
   line comes out before the process exits (it logs after telling the
   flush it is done, in C and in Rust).
 
-- **A command's error lines lose their last byte** (cb_stderr_to_log):
-  the newline, or, for a last line with none, its last character
-  ("last" is logged as "las").
+- **`lux-du` and `lux-find` set the log, report and alert files to
+  stderr**, not `changelogs_file`: a Lustre build still opens (creates)
+  that one.
+- **Syslog lines are neither cut nor cleaned**: C hands the format and
+  its arguments to vsyslog, with the tag in front; only lines written to
+  a file or a terminal are cut at 2048 bytes and cleaned.
+- **The text of an updated rule** is BoolExpr2str's: `name  =~  "*.tmp"`
+  with op2str's spaces around `=~`, cut at 2047 bytes.
+
+## C bugs fixed in the Rust code
+
+Behaviour C defines but gets wrong, corrected in the Rust code (the rule
+of 2026-12-07); each has a case that checks the correct result.
+
+- **A command's last output line, when it has no newline, lost its last
+  character** (cb_redirect_all, cb_stderr_to_log cut the last byte of
+  every line, assuming it was the newline): `lux-find -exec` printed
+  `noeo` for `noeol`, and a completion command's error `last` was logged
+  as `las`. Now only a newline is removed. (`cases/stage3.toml`, the
+  completion command cases.)
+- **An ignore rule on `nlink` (or `rm_time`, `projid`, a status, a status
+  manager attribute) made the daemon abort at any SIGHUP**, changed or
+  not: update_boolexpr had no case for them, logged "Unsupported
+  attribute" and hit RBH_BUG (abort). Now `nlink`, `rm_time` and `projid`
+  update like the other numbers, and the others are reported as
+  conditions that cannot change. (The reload case on nlink.)
+- **`projid` conditions could not be printed** (print_condition had no
+  case for them, so BoolExpr2str failed); they print as integers.
+- **A boolean constant's update was logged backwards** ("Value updated:
+  <new> -> <old>"); now old -> new.
+- **CRIT lines were not flushed at once**: the log was flushed after
+  every line of level MAJOR *or more verbose* (`level >= LVL_MAJOR`), so
+  the most severe lines waited in the buffer while debug lines did not.
+  Now CRIT and MAJOR lines are flushed at once, as C's comment intends.
+  (A unit test in logs.rs.)
+- **A reloaded `log_file` (and report, alert, changelog file) only took
+  effect for a regular file, up to 5 minutes later**: C recorded the name
+  and reopened a regular file at its next check of the names; a stream on
+  stderr, stdout or syslog never switched, an alert or changelog file
+  first set by a reload was never opened, and a reload to `stderr` from a
+  file would have opened a file named `stderr`. Now the stream switches
+  at the reload, to whatever the name designates. (The reload case from
+  stderr to a log file.)
+- **Every log line's thread number was 1** in the Rust code, where C
+  numbers each thread as it first logs; now numbered as C does.
 
 ## Stage 5b: undefined behaviour in the C code
 
@@ -430,6 +566,15 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **Status manager placeholders with no entry** (`{<policy>.status}`
   and the like in `completion_command`): C looks the value up in a NULL
   attribute set and crashes. Rust substitutes an empty value. Not tested.
+- **A log file that cannot be opened again** at the check of the file
+  names (its directory removed): C's `f_log` becomes NULL, then
+  `fstat(fileno(NULL))` or, at the next check, `fclose(NULL)` crashes.
+  The Rust code logs to stderr, as C does for a stream with no file, and
+  tries again at the next check. Not tested.
+- **The lock taken twice by log_cfg_reload** (already noted for step 1):
+  the second write lock fails, and the reload leaves the log's lock held
+  until the signal thread's next line; other threads that log wait for
+  it. The Rust streams have one lock, taken per line.
 
 ## Stage 3L: the Lustre build, without a Lustre filesystem
 

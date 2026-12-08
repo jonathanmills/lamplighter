@@ -945,9 +945,15 @@ fn run(bin: &str, out: &mut Out) -> i32 {
     };
     let mut log = loaded.log_state.clone();
     if forced.is_none() {
-        log.debug_level = LVL_MAJOR;
+        log.set_debug_level(LVL_MAJOR);
     }
-    log.initialize(bin.as_bytes());
+    // C sets the log, report and alert files to stderr before
+    // InitializeLogs (changelogs_file stays as configured)
+    let mut logcfg = loaded.log.clone().unwrap_or_default();
+    logcfg.log_file = b"stderr".to_vec();
+    logcfg.report_file = b"stderr".to_vec();
+    logcfg.alert_file = b"stderr".to_vec();
+    log.initialize(bin.as_bytes(), &logcfg);
     let g = loaded.global.clone().expect("the General module");
     let lmgr_cfg = loaded.lmgr.clone().expect("the ListManager module");
     let numbers = g.uid_gid_as_numbers;

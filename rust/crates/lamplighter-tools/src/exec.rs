@@ -273,22 +273,14 @@ pub fn execute_shell_command(log: &LogState, cmd: &[Vec<u8>], out: &mut Out) -> 
 }
 
 /// cb_stderr_to_log(level): a command's error lines in the log, at
-/// `level` (its standard output is dropped). As in C, the last byte of a
-/// line is cut: its newline, or its last character when it has none.
+/// `level` (its standard output is dropped), without their newline. (C
+/// cuts the last byte whatever it is: a last line with no newline lost its
+/// last character. Fixed.)
 pub fn cb_stderr_to_log(log: &LogState, level: i32, stream: i32, line: &[u8]) {
-    if stream != libc::STDERR_FILENO || log.debug_level < level {
+    if stream != libc::STDERR_FILENO || log.debug_level() < level {
         return;
     }
-    let len = line.iter().position(|&c| c == 0).unwrap_or(line.len());
-    let mut l = &line[..len];
-    if len >= line.len() {
-        if len > 0 {
-            l = &l[..len - 1];
-        }
-    } else if len > 0 && l[len - 1] == b'\n' {
-        l = &l[..len - 1];
-    }
-    logs::display(log, level, EXEC_TAG, l);
+    logs::display(log, level, EXEC_TAG, crate::chomp(line));
 }
 
 /// execute_shell_command: run a command, each line of its output passed

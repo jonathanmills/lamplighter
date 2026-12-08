@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# The log streams (rbh_logs.c: InitializeLogs, DisplayLog, the files a
+# tool opens; doc/RUST-PLAN.md, 5b.6 step 3) in the read-only tools,
+# against the C tools of the reference. Each side gets its own copy of
+# difftest.conf ({lconf}) whose Log block names files in its own empty
+# directory ({logs}); the files are compared after the run, as well as
+# stdout, stderr and the exit code.
+#
+# lux-report logs where the configuration says (C's lamplighter-report
+# does not force stderr); lux-du and lux-find set the log, report and
+# alert files to stderr, so they create none of them.
+
+[[case]]
+name = "logs: lux-report -i, log, report and alerts in files"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-i"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-i"]
+argv0 = "lux-report"
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/log;"],
+           ["report_file = stderr;", "report_file = {logs}/report;"],
+           ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+logfiles = ["log", "report", "alerts"]
+
+[[case]]
+name = "logs: lux-report -l DEBUG -i, log in a file"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+argv0 = "lux-report"
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/log;"]]
+logfiles = ["log"]
+
+[[case]]
+name = "logs: lux-report -l FULL --fs-info, program and host names in the lines"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-l", "FULL", "--fs-info"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-l", "FULL", "--fs-info"]
+argv0 = "lux-report"
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/log; log_procname = yes; log_hostname = yes;"]]
+logfiles = ["log"]
+
+[[case]]
+name = "logs: lux-report -l DEBUG -i, log on stdout (C's order with the report)"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+argv0 = "lux-report"
+stderr = true
+replace = [["log_file = stderr;", "log_file = stdout;"]]
+
+[[case]]
+name = "logs: lux-report, log names in upper case (STDERR, STDOUT)"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+argv0 = "lux-report"
+stderr = true
+replace = [["log_file = stderr;", "log_file = STDERR;"], ["report_file = stderr;", "report_file = STDOUT;"]]
+
+[[case]]
+name = "logs: lux-report, a log file that cannot be opened (stderr instead)"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+argv0 = "lux-report"
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/no/such/dir/log;"],
+           ["report_file = stderr;", "report_file = {logs}/report;"]]
+logfiles = ["report"]
+
+[[case]]
+name = "logs: lux-report, the database refuses (CRIT lines in the log file, then exit)"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-i"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-i"]
+argv0 = "lux-report"
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/log;"],
+           ["db = robinhood_difftest;", "db = robinhood_no_such_db;"]]
+logfiles = ["log"]
+
+[[case]]
+name = "logs: lux-report, a log file that already has lines (appended to)"
+reference = ["sh", "-c", "echo 'an earlier line' > {logs}/log && exec -a lux-report {ref}/src/robinhood/lamplighter-report -f {lconf} -l DEBUG -i"]
+candidate = ["sh", "-c", "echo 'an earlier line' > {logs}/log && exec -a lux-report {rust}/lux-report -f {lconf} -l DEBUG -i"]
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/log;"]]
+logfiles = ["log"]
+
+[[case]]
+name = "logs: lux-du -l DEBUG, log, report and alerts forced to stderr (no files)"
+reference = ["{ref}/src/robinhood/lux-du", "-f", "{lconf}", "-l", "DEBUG", "-s", "/data/home"]
+candidate = ["{rust}/lux-du", "-f", "{lconf}", "-l", "DEBUG", "-s", "/data/home"]
+argv0 = "lux-du"
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/log;"],
+           ["report_file = stderr;", "report_file = {logs}/report;"],
+           ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+logfiles = ["log", "report", "alerts"]
+
+[[case]]
+name = "logs: lux-find -l DEBUG, log, report and alerts forced to stderr (no files)"
+reference = ["{ref}/src/robinhood/lux-find", "-f", "{lconf}", "-l", "DEBUG", "/data/home", "-type", "d"]
+candidate = ["{rust}/lux-find", "-f", "{lconf}", "-l", "DEBUG", "/data/home", "-type", "d"]
+argv0 = "lux-find"
+stderr = true
+replace = [["log_file = stderr;", "log_file = {logs}/log;"],
+           ["report_file = stderr;", "report_file = {logs}/report;"],
+           ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+logfiles = ["log", "report", "alerts"]
+
+# syslog: c/sqllog.c (preloaded with sql = true) writes what each side sends
+# to syslog into {logs}/syslog: priority, ident (the program name, LOG_PID)
+# and the line ("tag | message", neither cut nor cleaned)
+[[case]]
+name = "logs: lux-report -l DEBUG -i, log to syslog (facility and priority from syslog_facility)"
+reference = ["{ref}/src/robinhood/lamplighter-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+candidate = ["{rust}/lux-report", "-f", "{lconf}", "-l", "DEBUG", "-i"]
+argv0 = "lux-report"
+stderr = true
+sql = true
+env = { LL_SYSLOG = "{logs}/syslog" }
+replace = [["log_file = stderr;", "log_file = syslog; syslog_facility = daemon.notice;"],
+           ["report_file = stderr;", "report_file = SysLog;"]]
+logfiles = ["syslog"]

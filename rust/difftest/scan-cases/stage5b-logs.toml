@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 5b.6 step 3 (doc/RUST-PLAN.md): the daemon's log streams. Scans
+# that log to files in each side's {logs} directory, the files compared
+# after each step; the daemon's -L; a log file renamed while the daemon
+# runs (log rotation: C opens the name again at its next check, every 300
+# s of time()); and a reload that names a new log file (C switches to it
+# at that same check). The clock is moved forward 301 s (`clock`) to
+# reach the check without waiting.
+
+[[case]]
+name = "logs: a scan logging to files"
+tree = "logs-files"
+prepare = "mkdir -p a/b && for i in 1 2 3; do echo $i > a/f$i; echo $i > a/b/g$i; done"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["log_file = stderr;", "log_file = {logs}/log;"],
+           ["report_file = stderr;", "report_file = {logs}/report;"],
+           ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+logfiles = ["log", "report", "alerts"]
+[[case.step]]
+run = "rm a/f1 && echo 4 > a/f4"
+args = ["--scan", "--once"]
+logfiles = ["log", "report", "alerts"]
+
+[[case]]
+name = "logs: -L names the log file (the configuration's is not used)"
+tree = "logs-forced"
+prepare = "mkdir -p a && echo 1 > a/f1"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["log_file = stderr;", "log_file = {logs}/configured;"]]
+[[case.step]]
+args = ["--scan", "--once", "-L", "{logs}/forced"]
+logfiles = ["forced", "configured"]
+
+[[case]]
+name = "logs: a log file that cannot be opened (stderr instead)"
+tree = "logs-noopen"
+prepare = "mkdir -p a && echo 1 > a/f1"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["log_file = stderr;", "log_file = {logs}/no/such/dir/log;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+# On the real clock, the engine waiting for the database (its connection
+# retries, the gate closed): the log file is renamed, the clock moves 301
+# s, and the gate opens. The scan's lines go to a new file under the old
+# name; what was logged before stays in the renamed one. Compared: the
+# lines `keep` selects in each file (the retries' count is timing).
+[[case]]
+name = "logs: the log file renamed while the daemon runs (rotation)"
+tree = "logs-rotate"
+prepare = "mkdir -p a && for i in 1 2 3; do echo $i > a/f$i; done"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["log_file = stderr;", "log_file = {logs}/log;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+then = [{ shell = "mv log log.1", when = "Failed to connect" },
+        { clock = 301, after = 0 },
+        { open_db = true, after = 0 }]
+keep = ["^(FS_Scan|EntryProc|Main) \\|", "^ListMgr \\| Failed to connect.*Retrying"]
+logfiles = ["log", "log.1"]
+
+[[case]]
+name = "logs: the log file renamed, a new one already made (another inode)"
+tree = "logs-rotate2"
+prepare = "mkdir -p a && for i in 1 2 3; do echo $i > a/f$i; done"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["log_file = stderr;", "log_file = {logs}/log;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+then = [{ shell = "mv log log.1 && echo 'made by logrotate' > log", when = "Failed to connect" },
+        { clock = 301, after = 0 },
+        { open_db = true, after = 0 }]
+keep = ["^(FS_Scan|EntryProc|Main) \\|", "^ListMgr \\| Failed to connect.*Retrying", "made by logrotate"]
+logfiles = ["log", "log.1"]
+
+# A reload names a new log file: C only records the name (and logs that it
+# changed); the switch happens at the next check of the file names.
+[[case]]
+name = "logs: a reload names a new log file"
+tree = "logs-reload"
+prepare = "mkdir -p a && for i in 1 2 3; do echo $i > a/f$i; done"
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"],
+           ["log_file = stderr;", "log_file = {logs}/log;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+signal = "HUP"
+when = "Failed to connect"
+reload = [["log_file = {logs}/log;", "log_file = {logs}/log2;"]]
+then = [{ clock = 301, when = "log_file modified" },
+        { open_db = true, after = 0 }]
+# (not the connection retries: the Rust code switches files at the
+# reload, C at its next check, so a retry in between lands in different
+# files; how many there are is timing anyway)
+keep = ["^(FS_Scan|EntryProc|Main|ReloadConfig|LogConfig) \\|"]
+logfiles = ["log", "log2"]

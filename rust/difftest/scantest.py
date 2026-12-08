@@ -26,6 +26,44 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     vars = ["LastScanStatus"]   # variables in `vars` are compared
     rc = 0                 # the reference's expected exit code (default 0,
                            # or 128 + the signal)
+    then = [{ signal = "USR1", after = 2.0 }, { open_db = true, when = "updated" }]
+                           # optional: more signals, in order; `open_db`
+                           # opens the database gate instead (below);
+                           # `when` (a regex): first wait for a log line
+                           # that matches it (both sides log it; stderr
+                           # and the files in {logs} are watched); the
+                           # step's own signal takes a `when` too.
+                           # Other actions: `clock = 301` moves time()
+                           # forward (from now on, in seconds), `shell =
+                           # "mv log log.1"` runs in {logs}; `pause = 0.5`
+                           # waits that long after the `when`
+    logfiles = ["log"]     # optional: files in {logs} whose contents are
+                           # compared after the step (normalized as the
+                           # log; on the real clock, the lines `keep` selects)
+    queries = ["SELECT fileclass, COUNT(*) FROM ENTRIES GROUP BY fileclass"]
+                           # optional, on the real clock: queries whose
+                           # results are compared (timestamps vary there)
+    fixed = "..."          # a C bug the Rust code fixes (doc/RUST-PLAN.md):
+    expect = { rc = 0, log = ["..."], queries = ["..."] }
+                           # then the candidate's parts named here (rc,
+                           # log, queries, logfiles, stdout, vars) are
+                           # compared with this correct result, not with
+                           # C's; the other parts are still compared with C
+    fix_ref = { log = [["^ExecCmd \\| las$", "ExecCmd | last"]] }
+                           # or: C's part, with these substitutions made
+                           # on each line (regex, replacement), is the
+                           # correct result (for a fix that changes a line)
+
+A step with an `open_db` reaches the database through a port that
+refuses connections until `open_db` opens it (then forwards to MariaDB):
+the engine waits in its first connection's retries (three, a second
+apart), with its signal thread running, so a reload sent then is done
+before the scan starts and the whole scan runs with its values. The gate
+opens on the line the reload logs for the value it changes (`when`), and
+SIGHUP is sent on the engine's first failed connection (the step's
+`when`): after it has read its configuration. Fixed delays failed on a
+busy machine: an engine slow to start read the edited file at start-up
+(the reload then changed nothing), or C gave up its retries (exit 6).
 
 The steps run in lockstep: each step changes the tree once, then both
 sides scan it, so both see the same files with the same inode numbers
@@ -37,6 +75,9 @@ after a change updates their access time: the side that scans second
 would see a later one. So after `prepare` and after each `run`, their
 access times are set a day ahead of the real clock, which relatime does
 not touch (files are only stat'ed: they keep their times).
+{logs} in a case's `replace` (and a step's `reload`) is each side's own
+directory, emptied when the case starts: log files go there.
+
 Normalized: log prefixes, the database names and configuration files,
 the scan durations, where a line too long was cut (it depends on the
 prefix), the timing columns of the pipeline statistics and how much was
@@ -50,6 +91,7 @@ Usage: scantest.py --ref DIR --cand CMD [--only NAME] scan-cases/*.toml
 """
 
 import argparse
+import signal as signal_mod
 import difflib
 import os
 import re
@@ -65,6 +107,14 @@ TREES = Path("/build/scantree")
 ENV = Path("/build/difftest-env/scan")
 SQL_SHIM = "/build/difftest-c/sqllog.so"
 FAKE_TIME = 1796000000
+
+
+def logs_dir(side: str) -> Path:
+    return ENV / f"logs-{side}"
+
+
+def clock_file(side: str) -> Path:
+    return ENV / f"clock-{side}"
 
 LOG_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [^ \[\n]*\[\d+/\d+\] ", re.M)
 TMP_TABLE = re.compile(r"TMP_TABLE_\d+_\d+")
@@ -94,19 +144,71 @@ def mysql(*args: str, db: str | None = None) -> str:
     return p.stdout
 
 
-def conf_for(side: str, tree: Path | None, replace: list[list[str]]) -> Path:
+GATE_PORT = 3399
+
+
+class DbGate:
+    """A port that refuses connections until opened, then forwards each
+    one to MariaDB (db_gate cases)"""
+
+    def __init__(self) -> None:
+        self.server = None
+
+    def open(self) -> None:
+        import socket
+        import threading
+        srv = socket.create_server(("127.0.0.1", GATE_PORT), reuse_port=True)
+        self.server = srv
+
+        def pipe(a, b):
+            try:
+                while data := a.recv(65536):
+                    b.sendall(data)
+            except OSError:
+                pass
+            finally:
+                for s in (a, b):
+                    try:
+                        s.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        def serve():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                m = socket.create_connection(("mariadb", 3306))
+                threading.Thread(target=pipe, args=(c, m), daemon=True).start()
+                threading.Thread(target=pipe, args=(m, c), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    def close(self) -> None:
+        if self.server is not None:
+            self.server.close()
+            self.server = None
+
+
+GATE = DbGate()
+
+
+def conf_for(side: str, tree: Path | None, replace: list[list[str]], gate: bool = False) -> Path:
     """difftest.conf, on this side's database (and tree), with the case's
-    replacements"""
+    replacements (and through the database gate)"""
     text = (HERE / "difftest.conf").read_text()
+    if gate:
+        text = text.replace("server = mariadb;", f"server = 127.0.0.1;\n        port = {GATE_PORT};")
     for old, new in replace:
         if old not in text:
             raise SystemExit(f"replace: {old!r} is not in difftest.conf")
-        text = text.replace(old, new)
+        text = text.replace(old, new.replace("{logs}", str(logs_dir(side))))
     text = text.replace("db = robinhood_difftest;", f"db = {DBS[side]};")
     if tree is not None:
         text = text.replace("fs_path = /data;", f"fs_path = {tree};\n    check_mounted = no;")
     ENV.mkdir(parents=True, exist_ok=True)
-    path = ENV / f"{side}.conf"
+    path = ENV / f"{side}{'-gated' if gate else ''}.conf"
     path.write_text(text)
     return path
 
@@ -133,7 +235,8 @@ def normalize_log(text: str) -> list[str]:
     text = LOG_PREFIX.sub("", text)
     text = TMP_TABLE.sub("TMP_TABLE_<pid>", text)
     for side, db in DBS.items():
-        text = text.replace(db, "<db>").replace(str(ENV / f"{side}.conf"), "<conf>")
+        text = text.replace(db, "<db>").replace(str(ENV / f"{side}-gated.conf"), "<conf>") \
+            .replace(str(ENV / f"{side}.conf"), "<conf>").replace(str(logs_dir(side)), "<logs>")
     text = DURATION.sub("Duration = <s>", text)
     lines = []
     for line in text.splitlines():
@@ -155,26 +258,94 @@ def freeze_atimes(tree: Path) -> None:
                     f"@{ahead}", "{}", "+"], cwd=tree, check=True)
 
 
-def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int,
-        signal: tuple[int, float] | None = None) -> tuple[int, str, str]:
-    """Run an engine. With `signal` (number, delay), on the real clock: the
-    signal is sent after the delay (the daemons poll for signals every
-    second of time(), which the fixed clock stops)."""
+def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: str,
+        actions: list[dict] | None = None) -> tuple[int, str, str]:
+    """Run an engine. With `actions` (signals, `open_db`, `clock`, `shell`,
+    each after its delay and its `when`), on the real clock: each is done
+    after its delay, counted from the previous one (the daemons poll for
+    signals every second of time(), which the fixed clock stops). With
+    `reload` edits, the configuration file is changed just before that
+    action (for SIGHUP), and restored once the engine ends. `open_db` opens
+    the database gate; it is closed again when the engine ends. With
+    `when`, the action waits for a log line that matches it, on stderr or
+    in a file of {logs} (or for the engine to end, or 10 seconds). `clock`
+    moves this side's time() forward (c/sqllog.c reads the offset from
+    $LL_TIME_OFFSET_FILE)."""
     env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs")
     env.pop("LL_SQL_LOG", None)
-    if signal is None:
+    env.pop("LL_TIME_OFFSET_FILE", None)
+    args = [x.replace("{logs}", str(logs_dir(side))) for x in args]
+    if not actions:
         env["LL_FAKE_TIME"] = str(now)
         p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
                            timeout=600, cwd="/tmp")
         return p.returncode, p.stdout, p.stderr
+    import threading
     import time
     env.pop("LL_FAKE_TIME", None)
+    clock_file(side).write_text("0\n")
+    env["LL_TIME_OFFSET_FILE"] = str(clock_file(side))
+    original = conf.read_text()
     p = subprocess.Popen(cmd + args + ["-f", str(conf)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          errors="replace", env=env, cwd="/tmp")
-    time.sleep(signal[1])
-    p.send_signal(signal[0])
-    out, err = p.communicate(timeout=600)
-    return p.returncode, out, err
+    # stdout and stderr read as they come, so `when` can watch the log
+    bufs: dict[str, list[str]] = {"out": [], "err": []}
+    readers = [threading.Thread(target=lambda f=f, b=b: b.extend(iter(f.readline, "")), daemon=True)
+               for f, b in ((p.stdout, bufs["out"]), (p.stderr, bufs["err"]))]
+    for t in readers:
+        t.start()
+
+    def logged() -> str:
+        files = [f.read_text(errors="replace") for f in sorted(logs_dir(side).glob("*")) if f.is_file()]
+        return "".join(bufs["err"]) + "".join(files)
+
+    try:
+        text = original
+        for x in actions:
+            time.sleep(x.get("after", 0.0 if "when" in x else 1.0))
+            if x.get("when") is not None:
+                pat, limit = re.compile(x["when"]), time.monotonic() + 10
+                while not pat.search(logged()) and p.poll() is None and time.monotonic() < limit:
+                    time.sleep(0.05)
+            # `pause`: a wait after the `when` (for a change that logs nothing)
+            time.sleep(x.get("pause", 0))
+            edits = x.get("reload") or []
+            for old, new in edits:
+                old = old.replace("{logs}", str(logs_dir(side)))
+                if old not in text:
+                    p.kill()
+                    raise SystemExit(f"reload: {old!r} is not in the configuration")
+                text = text.replace(old, new.replace("{logs}", str(logs_dir(side))))
+            if edits:
+                conf.write_text(text)
+            if "signal" in x:
+                p.send_signal(getattr(signal_mod, "SIG" + x["signal"]))
+            elif x.get("open_db"):
+                GATE.open()
+            elif "clock" in x:
+                clock_file(side).write_text(f"{int(x['clock'])}\n")
+            elif "shell" in x:
+                subprocess.run(["bash", "-ec", x["shell"]], cwd=logs_dir(side), check=True)
+        p.wait(timeout=600)
+        for t in readers:
+            t.join()
+    finally:
+        GATE.close()
+        conf.write_text(original)
+    return p.returncode, "".join(bufs["out"]), "".join(bufs["err"])
+
+
+def files_text(files: dict[str, str | None], norm) -> list[str]:
+    """A step's log files, for comparison: each one's name, then its lines"""
+    out = []
+    for n, text in files.items():
+        out.append(f"== {n}" + (" (missing)" if text is None else ""))
+        out += norm(text or "")
+    return out
+
+
+def query(side: str, sql: str) -> list[str]:
+    return sorted(mysql("-e", sql, db=DBS[side]).splitlines())
 
 
 def var(side: str, name: str) -> str:
@@ -202,9 +373,13 @@ def main() -> int:
                 tree.mkdir(parents=True)
                 subprocess.run(["bash", "-ec", case.get("prepare", "")], cwd=tree, check=True)
                 freeze_atimes(tree)
+            for side in DBS:
+                shutil.rmtree(logs_dir(side), ignore_errors=True)
+                logs_dir(side).mkdir(parents=True)
             confs = {side: conf_for(side, tree, case.get("replace", [])) for side in DBS}
             for side in DBS:
                 fresh_db(a.ref, side, confs[side])
+            gated = {side: conf_for(side, tree, case.get("replace", []), gate=True) for side in DBS}
             for k, step in enumerate(case["step"]):
                 total += 1
                 name = f"{case['name']} [step {k + 1}]"
@@ -212,16 +387,24 @@ def main() -> int:
                     subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
                     freeze_atimes(tree)
                 now = FAKE_TIME + 1000 * k
-                sig = None
-                if "signal" in step:
-                    import signal as signals
-                    sig = (getattr(signals, "SIG" + step["signal"]), step.get("after", 1.0))
-                r = run(ref_cmd, confs["ref"], step["args"], a.ref, now, sig)
-                c = run(cand_cmd, confs["cand"], step["args"], a.ref, now, sig)
+                # the signals, in order: the step's own (`signal`, `after`,
+                # `reload`), then those of `then` (a list of the same keys)
+                sends = [{k: step[k] for k in ("signal", "after", "reload", "when") if k in step}] \
+                    if "signal" in step else []
+                sends += step.get("then", [])
+                sig = sends or None
+                cf = gated if any(x.get("open_db") for x in sends) else confs
+                r = run(ref_cmd, cf["ref"], step["args"], a.ref, now, "ref", sig)
+                rfiles = {n: (logs_dir("ref") / n).read_text(errors="replace") if (logs_dir("ref") / n).exists()
+                          else None for n in step.get("logfiles", [])}
+                c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, "cand", sig)
+                cfiles = {n: (logs_dir("cand") / n).read_text(errors="replace") if (logs_dir("cand") / n).exists()
+                          else None for n in step.get("logfiles", [])}
                 if sig is None:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("stdout", normalize_log(r[1]), normalize_log(c[1])),
                              ("log", normalize_log(r[2]), normalize_log(c[2])),
+                             ("log files", files_text(rfiles, normalize_log), files_text(cfiles, normalize_log)),
                              ("database", dump("ref"), dump("cand"))]
                 else:
                     # on the real clock, and stopped where the signal finds
@@ -232,15 +415,54 @@ def main() -> int:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("log", sel(r[2]), sel(c[2])),
                              ("variables", [f"{v}={var('ref', v)}" for v in step.get("vars", [])],
-                              [f"{v}={var('cand', v)}" for v in step.get("vars", [])])]
+                              [f"{v}={var('cand', v)}" for v in step.get("vars", [])]),
+                             ("queries", [l for q in step.get("queries", []) for l in [f"> {q}"] + query("ref", q)],
+                              [l for q in step.get("queries", []) for l in [f"> {q}"] + query("cand", q)]),
+                             ("log files", files_text(rfiles, sel), files_text(cfiles, sel))]
+                if os.environ.get("SCANTEST_SHOW") and sig is not None:
+                    # the reference's selected lines (to check what a case provokes)
+                    for line in parts[1][1] + parts[3][1]:
+                        print(f"        | {line}")
+                # a C bug the Rust code fixes (`fixed`): the parts `expect`
+                # names are compared with the correct result instead of C's
+                expect, fix_ref = step.get("expect", {}), step.get("fix_ref", {})
+                if (expect or fix_ref) and not step.get("fixed"):
+                    raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
+                names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles",
+                         "stdout": "stdout", "variables": "vars"}
+
+                def corrected(what, x):
+                    key = names.get(what)
+                    if key in expect:
+                        v = expect[key]
+                        return [str(e) for e in (v if isinstance(v, list) else [v])]
+                    if key in fix_ref:
+                        out = []
+                        for line in x:
+                            for pat, repl in fix_ref[key]:
+                                line = re.sub(pat, repl, line)
+                            out.append(line)
+                        # the reference's parts are sorted (but the log files'
+                        # sections, which keep their headers in place)
+                        return out if key == "logfiles" else sorted(out)
+                    return x
+
+                parts = [(what, corrected(what, x), y) for what, x, y in parts]
                 bad = [(what, x, y) for what, x, y in parts if x != y]
                 # the reference must do what the step expects (both sides
                 # failing alike, on a broken setup, is not a pass)
-                want = step.get("rc", 128 + sig[0] if sig else 0)
-                if r[0] != want:
+                # (SIGHUP and SIGUSR1 do not end the program)
+                ends = [getattr(signal_mod, "SIG" + x["signal"]) for x in sends
+                        if "signal" in x and x["signal"] not in ("HUP", "USR1")]
+                want = step.get("rc", 128 + ends[-1] if ends else 0)
+                if r[0] != want and "rc" not in expect:
                     bad.append(("reference exit code (expected)", [str(want)], [str(r[0])]))
                 if not bad:
-                    print(f"  PASS  {name}  ({len(parts[-1][1])} {'rows' if sig is None else 'values'})")
+                    if sig is None:
+                        print(f"  PASS  {name}  ({len(parts[-1][1])} rows)")
+                    else:
+                        print(f"  PASS  {name}  ({len(parts[1][1])} log lines, {len(parts[2][1])} values, "
+                              f"{len(parts[3][1])} query lines)")
                     continue
                 failed.append(name)
                 print(f"  FAIL  {name}")

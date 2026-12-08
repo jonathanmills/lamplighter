@@ -25,18 +25,20 @@ use lamplighter_config::policies::Policies;
 use lamplighter_config::smi::Registry;
 use lamplighter_listmgr::fsinfo::{EntryId, FsInfo};
 
-/// Standard output, buffered as C's stdio is when it is not a terminal.
-pub struct Out(pub std::io::BufWriter<std::io::Stdout>);
+/// Standard output, buffered as C's stdio buffers it: the one buffer a
+/// log on stdout shares (lamplighter_config::logs::stdout_write), so their
+/// lines come out in C's order. Flushed at exit.
+pub struct Out(());
 
 impl Out {
     pub fn new() -> Out {
-        Out(std::io::BufWriter::new(std::io::stdout()))
+        Out(())
     }
     pub fn write(&mut self, b: &[u8]) {
-        let _ = self.0.write_all(b);
+        lamplighter_config::logs::stdout_write(b);
     }
     pub fn flush(&mut self) {
-        let _ = self.0.flush();
+        lamplighter_config::logs::stdout_flush();
     }
 }
 
@@ -401,20 +403,18 @@ impl Getopt {
     }
 }
 
-/// cb_redirect_all, for a line read from a command's output (C's
-/// arithmetic: the last byte of a line is dropped, its '\n' usually; the
-/// line ends at a NUL byte).
+/// A line read from a command's output, up to a NUL byte, without its
+/// newline (if it has one)
+pub fn chomp(line: &[u8]) -> &[u8] {
+    let l = &line[..line.iter().position(|&c| c == 0).unwrap_or(line.len())];
+    l.strip_suffix(b"\n").unwrap_or(l)
+}
+
+/// cb_redirect_all, for a line read from a command's output: the line,
+/// ending in one newline. (C cuts the last byte whatever it is: a last
+/// line with no newline lost its last character. Fixed.)
 pub fn redirect_line(line: &[u8]) -> Vec<u8> {
-    let size = line.len();
-    let len = line.iter().position(|&c| c == 0).unwrap_or(size);
-    let mut l = line[..len].to_vec();
-    if len >= size {
-        if len > 0 {
-            l.truncate(len - 1);
-        }
-    } else if len > 0 && l[len - 1] == b'\n' {
-        l.truncate(len - 1);
-    }
+    let mut l = chomp(line).to_vec();
     l.push(b'\n');
     l
 }

@@ -286,7 +286,7 @@ fn locate(file: &[u8]) -> Option<Vec<u8>> {
 // --- status manager instances ------------------------------------------------------
 
 /// sm_instance_t
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Smi {
     pub instance_name: Vec<u8>,
     pub db_field: Vec<u8>,
@@ -320,7 +320,7 @@ impl Smi {
 }
 
 /// struct _sm_attr_info
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SmAttrInfo {
     pub db_attr_name: Vec<u8>,
     pub user_attr_name: Vec<u8>,
@@ -330,7 +330,7 @@ pub struct SmAttrInfo {
 
 /// The process-wide state of rbh_modules.c and status_manager.c: loaded
 /// modules, status manager instances, their attributes.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Registry {
     loaded: Vec<&'static Module>,
     pub instances: Vec<Smi>,

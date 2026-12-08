@@ -157,8 +157,12 @@ replace = [["nb_threads_scan = 4;", "nb_threads_scan = 4; completion_command = \
            ["debug_level = MAJOR;", "debug_level = EVENT;"]]
 [[case.step]]
 args = ["--scan", "--once"]
+fixed = "C cuts the last byte of a command's error line, its newline or, on a last line with none, its last character"
+fix_ref = { log = [["^ExecCmd \\| las$", "ExecCmd | last"]] }
 [[case.step]]
 args = ["--scan=/build/scantree/completion/d", "--once"]
+fixed = "C cuts the last byte of a command's error line, its newline or, on a last line with none, its last character"
+fix_ref = { log = [["^ExecCmd \\| las$", "ExecCmd | last"]] }
 
 [[case]]
 name = "completion command: an entry path"

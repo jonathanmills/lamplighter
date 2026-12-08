@@ -33,6 +33,7 @@ pub mod logs;
 pub mod modules;
 mod parser;
 pub mod policies;
+pub mod reload;
 pub mod scancfg;
 pub mod smcfg;
 pub mod smi;
