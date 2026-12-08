@@ -493,7 +493,7 @@ fn run(bin: &str, out: &mut Out) -> i32 {
     if changed {
         let _ = std::io::stderr().write_all(&cat!(b"Using config file '", config, b"'.\n"));
     }
-    let loaded = match load_with(&config, ALWAYS, &LoadOptions { forced_level: forced, lenient: true }) {
+    let loaded = match load_with(&config, ALWAYS, &LoadOptions { forced_level: forced, lenient: true, ..Default::default() }) {
         Ok(l) => l,
         Err(e) => {
             let _ = std::io::stderr().write_all(&cat!(b"Error reading configuration file '", config, b"': ", e.0, b"\n"));

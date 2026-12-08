@@ -398,11 +398,13 @@ fn main() {
                 };
                 let _ = out.write_all(&[format!("getvar rc={r} value=").as_bytes(), &esc(&v), b"\n"].concat());
             }
-            b"tagcreate" if n == 3 => {
+            b"tagcreate" | b"tagreset" if n == 3 => {
                 let Some(mut filter) = parse_filter(reg, &log, numbers, f[2]) else { bad() };
                 let name = String::from_utf8_lossy(f[1]).into_owned();
                 let fl = if filter.is_empty() { None } else { Some(&mut filter) };
-                let _ = writeln!(out, "tagcreate rc={}", rc(tags::create_tag(l, s, &name, fl, false, numbers)));
+                let reset = f[0] == b"tagreset";
+                let _ = writeln!(out, "{} rc={}", String::from_utf8_lossy(f[0]),
+                                 rc(tags::create_tag(l, s, &name, fl, reset, numbers)));
             }
             b"tagdestroy" if n == 2 => {
                 let name = String::from_utf8_lossy(f[1]).into_owned();

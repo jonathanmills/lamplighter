@@ -32,6 +32,9 @@ files = ["{src}/doc/templates/**/*.conf", "{here}/config-cases/*.conf", "{here}/
 # (add_matching_scopes_mask, tolerant or not) as the pipeline uses them,
 # on attribute sets built to reach every kind of condition, with missing
 # attributes too. The clock is fixed for time conditions.
+fixed = "C makes a comment on a last line without a newline a syntax error (flex's `$` needs the newline)"
+fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }
+
 [[case]]
 name = "matching: fileclasses and scopes"
 reference = ["{cwr}", "{here}/config-cases/match/match.conf"]

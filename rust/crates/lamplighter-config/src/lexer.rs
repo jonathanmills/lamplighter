@@ -9,13 +9,15 @@
 //!   current start condition is tried; the longest match wins, and on a
 //!   tie the rule listed first in conf_lex.l. Rules for a trailing `$`
 //!   (end of line) count the newline in that comparison but leave it in
-//!   the input, and do not match at the end of a file without a newline.
+//!   the input, and do not match at the end of a file without a newline
+//!   (but comments: see `comment`).
 //! - **Start conditions** are inclusive (`%START`): rules without a
 //!   condition (spaces, newlines, the "unexpected" error) apply in every
 //!   state, after the state's own rules on ties.
 //! - **`-i`:** keywords and `%include` match case-insensitively.
-//! - **C strings:** values are copied the way the C code copies them
-//!   (`rh_strncpy` to 1023 bytes, stopping at a NUL byte).
+//! - **C strings:** values stop at a NUL byte. (C also cut them at 1023
+//!   bytes, silently: `rh_strncpy` into a 1024-byte buffer. Fixed: a value
+//!   keeps its length.)
 //! - **`%include`:** nesting limit, environment variables, relative paths,
 //!   loop detection and line numbers, as in the C scanner.
 
@@ -158,13 +160,18 @@ fn identifier(rest: &[u8]) -> Option<usize> {
     }
 }
 
-/// `#.*$` or `//.*$`: (text length, length including the newline).
+/// `#.*$` or `//.*$`: (text length, length including the newline). A
+/// comment on the last line runs to the end of the file. (flex's `$`
+/// needs a newline: C made a comment on a last line without one a syntax
+/// error. Fixed.)
 fn comment(rest: &[u8], start: &[u8]) -> Option<(usize, usize)> {
     if !rest.starts_with(start) {
         return None;
     }
-    let n = rest.iter().position(|&c| c == b'\n')?; // `$`: needs the newline
-    Some((n, n + 1))
+    Some(match rest.iter().position(|&c| c == b'\n') {
+        Some(n) => (n, n + 1),
+        None => (rest.len(), rest.len()),
+    })
 }
 
 /// The rules of conf_lex.l, in file order. Each yields
@@ -282,7 +289,7 @@ impl Lexer {
     }
 
     fn val(&self, token: Token, v: &[u8]) -> Result<Option<Lexeme>, Fatal> {
-        Ok(Some(Lexeme { token, value: strncpy(v, MAXSTRLEN) }))
+        Ok(Some(Lexeme { token, value: cstr(v).to_vec() }))
     }
 
     /// The next token (yylex). `Ok(token)`, or `Err` for a fatal error.
@@ -535,7 +542,7 @@ impl Lexer {
     pub fn resolve_var(&mut self, var: &[u8]) -> Vec<u8> {
         let name = cstr(var).get(1..).unwrap_or(&[]);
         match getenv(name) {
-            Some(v) => strncpy(&v, MAXSTRLEN),
+            Some(v) => cstr(&v).to_vec(),
             None => {
                 let mut w = b"WARNING: environment variable ".to_vec();
                 w.extend_from_slice(name);

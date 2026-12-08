@@ -4,8 +4,9 @@
 // (Copyright (C) 2004-2009 CEA/DAM, CeCILL-C).
 
 //! The syntax tree of a configuration file, as Robinhood's C parser builds
-//! it (`generic_item` in analyze.h). Names and values are bytes: the C
-//! parser works on bytes, cuts them at 1023 bytes, and so does this one.
+//! it (`generic_item` in analyze.h). Names and values are bytes, as in the
+//! C parser. (C also cut them at 1023 bytes; this one keeps their length.
+//! `cut_values` does what C did, for the side-by-side tests only.)
 
 /// A comparison operator in a condition (`operator_t`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,61 @@ pub enum Item {
     Affect { name: Vec<u8>, value: Vec<u8>, args: Option<Vec<Vec<u8>>>, line: u32 },
     BoolExpr { expr: BoolExpr, line: u32 },
     Set { set: SetExpr, line: u32 },
+}
+
+/// Every name, value, argument and set member cut to `max` bytes, as C's
+/// parser cut them (1023). Only the side-by-side tests use it, to compare
+/// with C an input with longer values (doc/RUST-PLAN.md, "C bugs fixed in
+/// the Rust code").
+pub fn cut_values(items: &mut [Item], max: usize) {
+    fn cut(v: &mut Vec<u8>, max: usize) {
+        v.truncate(max);
+    }
+    fn args(a: &mut Option<Vec<Vec<u8>>>, max: usize) {
+        for v in a.iter_mut().flatten() {
+            cut(v, max);
+        }
+    }
+    fn bool_expr(e: &mut BoolExpr, max: usize) {
+        match e {
+            BoolExpr::Condition { name, value, args: a, .. } => {
+                cut(name, max);
+                cut(value, max);
+                args(a, max);
+            }
+            BoolExpr::Not(a) => bool_expr(a, max),
+            BoolExpr::And(a, b) | BoolExpr::Or(a, b) => {
+                bool_expr(a, max);
+                bool_expr(b, max);
+            }
+        }
+    }
+    fn set_expr(e: &mut SetExpr, max: usize) {
+        match e {
+            SetExpr::Singleton(n) => cut(n, max),
+            SetExpr::Not(a) => set_expr(a, max),
+            SetExpr::Union(a, b) | SetExpr::Inter(a, b) => {
+                set_expr(a, max);
+                set_expr(b, max);
+            }
+        }
+    }
+    for item in items {
+        match item {
+            Item::Block { name, id, content, .. } => {
+                cut(name, max);
+                cut(id, max);
+                cut_values(content, max);
+            }
+            Item::Affect { name, value, args: a, .. } => {
+                cut(name, max);
+                cut(value, max);
+                args(a, max);
+            }
+            Item::BoolExpr { expr, .. } => bool_expr(expr, max),
+            Item::Set { set, .. } => set_expr(set, max),
+        }
+    }
 }
 
 fn esc(out: &mut Vec<u8>, s: &[u8]) {

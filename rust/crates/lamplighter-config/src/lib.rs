@@ -152,10 +152,26 @@ mod tests {
     }
 
     #[test]
-    fn comment_without_final_newline_is_an_error() {
-        // `#.*$` needs the newline: at end of file the comment does not match
-        assert!(parse("General { x = 1; }\n# last line").is_err());
+    fn comment_on_the_last_line_without_a_newline() {
+        // a comment runs to the end of the file (C's `#.*$` needed the
+        // newline, and made this a syntax error: fixed)
+        assert!(parse("General { x = 1; }\n# last line").is_ok());
+        assert!(parse("General { x = 1; }\n// last line").is_ok());
         assert!(parse("General { x = 1; }\n# last line\n").is_ok());
+        // in an unclosed block, the error is the end of the file
+        assert!(parse("General { x = 1;\n# last line").is_err());
+    }
+
+    #[test]
+    fn long_values_keep_their_length() {
+        // (C cut them at 1023 bytes: fixed)
+        let v = "v".repeat(1100);
+        let t = parse(&format!("General {{ x = {v}; y = \"{v}\"; }}\n")).unwrap();
+        let Item::Block { content, .. } = &t[0] else { panic!() };
+        for item in content {
+            let Item::Affect { value, .. } = item else { panic!() };
+            assert_eq!(value.len(), 1100);
+        }
     }
 }
 

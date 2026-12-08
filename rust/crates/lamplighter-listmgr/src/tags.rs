@@ -19,10 +19,10 @@ use lamplighter_config::cat;
 /// PK_TYPE (PK_LEN and DB_FID_LEN are both 64)
 const PK_TYPE: &str = "VARBINARY(64)";
 
-/// begin, one query, commit, with C's retries; `rollback` on a failed
-/// query (ListMgr_TagEntry leaves its transaction open instead).
-fn one_query_tx(lmgr: &mut Lmgr, func: &'static str, lines: (u32, u32, u32), req: &[u8], rollback: bool)
-    -> Result<(), i32> {
+/// begin, one query, commit, with C's retries; a rollback on a failed
+/// query. (ListMgr_TagEntry left its transaction open instead, so later
+/// writes of the session joined it. Fixed.)
+fn one_query_tx(lmgr: &mut Lmgr, func: &'static str, lines: (u32, u32, u32), req: &[u8]) -> Result<(), i32> {
     loop {
         let r = lmgr.begin();
         match lmgr.step(r, func, lines.0) {
@@ -35,9 +35,7 @@ fn one_query_tx(lmgr: &mut Lmgr, func: &'static str, lines: (u32, u32, u32), req
             Ok(()) => {}
             Err((_, true)) => continue,
             Err((rc, false)) => {
-                if rollback {
-                    lmgr.rollback();
-                }
+                lmgr.rollback();
                 return Err(rc);
             }
         }
@@ -51,10 +49,14 @@ fn one_query_tx(lmgr: &mut Lmgr, func: &'static str, lines: (u32, u32, u32), req
 }
 
 /// ListMgr_CreateTag: TAG_<name> with the ids of the entries matching
-/// `filter` (all entries without one). `reset` is not implemented in C
-/// either: an existing table is an error.
-pub fn create_tag(lmgr: &mut Lmgr, s: &crate::schema::Schema, name: &str, filter: Option<&mut Filter>, _reset: bool,
+/// `filter` (all entries without one). With `reset`, an existing table is
+/// replaced; without, it is an error. (C ignored `reset`, a TODO: an
+/// existing table was always an error. Fixed.)
+pub fn create_tag(lmgr: &mut Lmgr, s: &crate::schema::Schema, name: &str, filter: Option<&mut Filter>, reset: bool,
                   numbers: bool) -> Result<(), i32> {
+    if reset {
+        destroy_tag(lmgr, name)?;
+    }
     let mut req = format!("CREATE TABLE TAG_{name} (id {PK_TYPE} PRIMARY KEY) AS ").into_bytes();
     match filter {
         Some(f) if !f.is_empty() => {
@@ -79,7 +81,7 @@ pub fn create_tag(lmgr: &mut Lmgr, s: &crate::schema::Schema, name: &str, filter
         }
         _ => req.extend_from_slice(format!("SELECT id FROM {MAIN_TABLE}").as_bytes()),
     }
-    one_query_tx(lmgr, "ListMgr_CreateTag", (83, 90, 98), &req, true)
+    one_query_tx(lmgr, "ListMgr_CreateTag", (83, 90, 98), &req)
 }
 
 /// ListMgr_DestroyTag (db_drop_component)
@@ -87,11 +89,10 @@ pub fn destroy_tag(lmgr: &mut Lmgr, name: &str) -> Result<(), i32> {
     lmgr.conn.exec(format!("DROP TABLE IF EXISTS TAG_{name} ").as_bytes(), false, false).map(|_| ())
 }
 
-/// ListMgr_TagEntry: remove the entry from TAG_<name>. On a failed query
-/// the C code returns without a rollback, leaving its transaction open.
+/// ListMgr_TagEntry: remove the entry from TAG_<name>
 pub fn tag_entry(lmgr: &mut Lmgr, name: &str, id: &EntryId) -> Result<(), i32> {
     let req = format!("DELETE FROM TAG_{name} WHERE id='{}'", id2pk(id));
-    one_query_tx(lmgr, "ListMgr_TagEntry", (136, 147, 153), req.as_bytes(), false)
+    one_query_tx(lmgr, "ListMgr_TagEntry", (136, 147, 153), req.as_bytes())
 }
 
 /// ListMgr_ListUntagged: the entries left in TAG_<name>, with the

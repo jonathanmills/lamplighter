@@ -347,10 +347,15 @@ That matters, because the C parser has behaviour a rewrite would miss:
   `a and b or c` means `a and (b or c)`.
 - **The scanner is case-insensitive** (`flex -i`): `NOT` and `%INCLUDE`
   are keywords too.
-- **A comment on the last line of a file without a final newline is a
-  syntax error.**
-- **`$VAR/x` stays literal**, while `$VAR` alone is expanded.
-- **Values are cut at 1023 bytes and at NUL bytes.**
+- **`$VAR/x` stays literal**, while `$VAR` alone is expanded. Kept as
+  compatibility: a command such as `"echo $HOME/x"` may mean the shell's
+  variable, and expanding it at load time would change what existing
+  configurations do.
+- **Values stop at a NUL byte.**
+
+Two C behaviours were bugs, fixed since (2026-12-08, "C bugs fixed in the
+Rust code"): a comment on the last line of a file without a final newline
+was a syntax error, and values were cut at 1023 bytes.
 
 The design:
 - **The scanner** emulates flex's rule selection: longest match, ties to
@@ -380,21 +385,8 @@ by the Rust tools.
 
 ## Stage 2a: C behaviour kept on purpose
 
-Behaviour that looks wrong but is defined, so the Rust code keeps it:
-- **A fileclass that names itself** (`FileClass a { definition { a } }`)
-  is accepted and matches nothing: C copies its own still-empty definition
-  (a constant false).
-- **`modeguard_config` masks**: an invalid octal value (`set_mask = "77x"`)
-  is reported, but the digits read before the error are kept (077).
-- **Within one rule**, a fileclass can be named twice as a target; only
-  other rules are checked.
-- **Two status managers without attributes** (two `basic` or `modeguard`
-  policies, with no instance holding attributes before them): the second
-  one fails with `Could not load status manager '...'`. C grows its
-  attribute array with `realloc(ptr, 0)`, which glibc defines as freeing
-  it and returning NULL. Found by the fuzzer.
-- **Names longer than 127 bytes** (fileclasses, rules) are cut to 127 for
-  storage but compared in full, so such duplicates are not detected.
+None left: the five entries this section had were bugs, fixed since
+(2026-12-08, "C bugs fixed in the Rust code").
 
 ## Stage 2b: C behaviour kept on purpose
 
@@ -406,9 +398,10 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 - **The report-only schema checks change nothing.** ListMgr_Init in
   report-only mode only warns about what `lamplighter --alter-db` would
   change; the Rust list manager has no code that alters the schema.
-- **An `ENUM` column's values are not compared.** The C type check
-  truncates both types to `enu` (`drop_parenthesis_for` skips 3
-  characters for any pattern), so a status column with other values passes.
+- **An `ENUM` column's values are not compared.** Not a bug: the type
+  check strips the parenthesized part of `INT(...)` and `ENUM(...)` on
+  purpose. Its offset of 3 is right for `INT(` only, so both ENUM types
+  become `enu` instead of `ENUM`: the same answer.
 - **Lustre builds** also check the `STRIPE_INFO` and `STRIPE_ITEMS` tables
   (stage 3L).
 
@@ -438,33 +431,8 @@ Behaviour that looks wrong but is defined, so the Rust code keeps it:
 
 ## Stage 5a: C behaviour kept on purpose
 
-- **A soft removal without a filter fails.** ListMgr_MassSoftRemove with
-  no filter builds `INSERT IGNORE INTO SOFT_RM(id,fullpath,...` and sends
-  it unfinished; MariaDB rejects it and the transaction is rolled back, so
-  nothing is removed. The Rust code sends the same query.
-- **A soft removal by path with another condition fails.** With a
-  condition on `fullpath` and one on `ENTRIES`, the temporary table's
-  query ends with `HAVING rmcnt=tot OR fullpath is NULL`, but its path
-  column is `this_path(...)` with no `AS fullpath`: MariaDB answers
-  "Unknown column 'fullpath'". A condition on names only (the path and
-  `path_update`, as a partial scan has) just deletes the names.
-- **ListMgr_SoftRemove_Discard removes nothing in a POSIX build.** It
-  names the entry `<fs_key>/<inode>` (DFID_NOBRACE: hexadecimal and
-  decimal), while POSIX keys are `<fs_key>:<inode>` in hexadecimal.
 - **Soft removals take the clock from `time()`** when no removal time is
   given; the cases fix it (`LL_FAKE_TIME`).
-- **ListMgr_TagEntry leaves its transaction open when it fails** (no
-  rollback, unlike the other writes): with transactions, later writes of
-  the session join it.
-- **ListMgr_CreateTag ignores `reset`** (a TODO in C): an existing tag
-  table is an error, and the transaction is rolled back.
-- **ListMgr_GetNext reuses the caller's attribute set** when it skips an
-  entry that disappeared: the next entry is read with the mask the failed
-  read left (often none). The Rust iterator did not until stage 5a; the
-  read-only tools' cases never skip an entry, and stay identical.
-- **A variable is at most 511 bytes** (twice its length plus one must fit
-  the 1024-byte escape buffer), and a stored value of 1024 bytes or more
-  cannot be read back (`DB_BUFFER_TOO_SMALL`).
 
 ## Stage 5b: C behaviour kept on purpose
 
@@ -546,6 +514,50 @@ of 2026-12-07); each has a case that checks the correct result.
 - **`lux-find` with the root as its only argument had every condition
   twice in its SQL**: C built the filters again for the bulk request and
   appended to the first expression. Built once, from the options.
+- **A soft removal without a filter always failed**: C sent
+  `INSERT IGNORE INTO SOFT_RM(id,fullpath,...` with no `SELECT`, MariaDB
+  rejected it and the transaction was rolled back. Every entry now goes to
+  `SOFT_RM` as in a full scan's removal (its absolute path, the removal
+  callback), then the tables are emptied.
+- **A soft removal by path with another condition always failed**: the
+  temporary table's path column had no name, and its `HAVING fullpath is
+  NULL` drew "Unknown column 'fullpath'". The column is `AS fullpath`. (A
+  partial scan of a filesystem whose policies keep removed entries, such
+  as Lustre HSM, takes this path.)
+- **ListMgr_SoftRemove_Discard removed nothing in a POSIX build**: it
+  named the entry `<fs_key>/<inode>`, never a POSIX key. It uses the key.
+- **ListMgr_TagEntry left its transaction open when it failed**, so later
+  writes of the session joined it; it rolls back like the other writes.
+- **ListMgr_CreateTag ignored `reset`** (a TODO in C): an existing tag
+  table was always an error. With `reset` it is replaced.
+- **ListMgr_GetNext read the entry after a vanished one with no
+  attributes**: it reused the caller's attribute set, with the mask the
+  failed read left. Each entry is read with the iterator's mask.
+- **A variable was limited to 511 bytes when stored, 1023 when read** (a
+  1024-byte buffer), so a filesystem path longer than 511 bytes could not
+  be recorded; `VARS.value` is `TEXT`: up to 65,535 bytes.
+- **A comment on the last line of a file without a final newline was a
+  syntax error** (flex's `#.*$` needs the newline); it runs to the end of
+  the file. The cases run C on a copy of the file with the newline added
+  (`fix_input`), and so does the fuzzer.
+- **Configuration values were cut at 1023 bytes, silently** (1024-byte
+  buffers in the scanner and the parser, and for `$VAR` values); they keep
+  their length. The fuzzer checks that Rust on the input with those values
+  cut is C.
+- **A fileclass that names itself** (`FileClass a { definition { a } }`)
+  was accepted and matched nothing (C copied its own still-empty
+  definition); it is an error, "FileClass 'a' refers to itself".
+- **An invalid `modeguard_config` mask** (`set_mask = "77x"`) was
+  reported, then the digits read before the error applied (077); the
+  default stays, as C's "not set" message says.
+- **A fileclass named twice as a target of one rule** was accepted (only
+  the other rules were checked); it is an error, as for two rules.
+- **A second status manager without attributes** (two `basic` policies,
+  say) could not be loaded: C grew its attribute array with
+  `realloc(ptr, 0)`, which frees it and returns NULL. Found by the fuzzer.
+- **Fileclass and rule names longer than 127 bytes** were stored cut to
+  127 but compared in full: duplicates went undetected, and such a class
+  could not be named as a target. Names compare as stored.
 - **`--class-info` and `--project-info` ignored `-F`** (C passed no
   options to that report). They take it now; it changes no output, since
   these groupings never read the accounting table.

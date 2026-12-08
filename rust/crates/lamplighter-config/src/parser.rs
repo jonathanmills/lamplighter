@@ -9,7 +9,7 @@
 //! lookahead token exactly when Bison does, every item gets the line
 //! number the C parser gives it, and errors read exactly the same.
 
-use crate::lexer::{cstr, snprintf, Fatal, Lexer, MAXSTRLEN};
+use crate::lexer::{cstr, snprintf, Fatal, Lexer};
 use crate::tables::*;
 use crate::tree::{BoolExpr, Item, Op, SetExpr};
 
@@ -220,8 +220,10 @@ fn yyerror(lx: &Lexer, s: &[u8]) -> Vec<u8> {
     out
 }
 
+/// (names and values keep their length, up to a NUL byte: C copied them
+/// into 1024-byte buffers, cutting a longer value silently. Fixed.)
 fn key_value(name: Vec<u8>, op: Op, value: Vec<u8>, line: u32) -> Item {
-    let s = |v: Vec<u8>| crate::lexer::strncpy(&v, MAXSTRLEN);
+    let s = |v: Vec<u8>| cstr(&v).to_vec();
     Item::BoolExpr { expr: BoolExpr::Condition { name: s(name), op, value: s(value), args: None }, line }
 }
 
@@ -279,7 +281,7 @@ fn action(rule: i32, mut rhs: Vec<Sv>, lx: &mut Lexer) -> Sv {
         }
         // affect: IDENTIFIER AFFECT value
         14 => {
-            let s = |v: Vec<u8>| crate::lexer::strncpy(&v, MAXSTRLEN);
+            let s = |v: Vec<u8>| cstr(&v).to_vec();
             Sv::Item(Item::Affect { name: s(take(0).str()), value: s(take(2).str()), args: None, line })
         }
         // extended_affect: affect ( arglist ) ; | affect ;
@@ -353,7 +355,7 @@ fn action(rule: i32, mut rhs: Vec<Sv>, lx: &mut Lexer) -> Sv {
             _ => Sv::None,
         },
         // set: IDENTIFIER
-        38 => Sv::Item(Item::Set { set: SetExpr::Singleton(crate::lexer::strncpy(&take(0).str(), MAXSTRLEN)), line }),
+        38 => Sv::Item(Item::Set { set: SetExpr::Singleton(cstr(&take(0).str()).to_vec()), line }),
         // subblock: name id { listitems } | name id { expression } |
         //           name { listitems } | name { expression } | name { set }
         39..=43 => {

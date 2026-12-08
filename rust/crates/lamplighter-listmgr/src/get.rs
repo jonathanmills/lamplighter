@@ -735,11 +735,12 @@ impl Iter {
     /// ListMgr_GetNext: the next entry and its attributes (None at the end)
     pub fn next(&mut self, lmgr: &mut Lmgr, s: &Schema, numbers: bool) -> Result<Option<(EntryId, AttrSet)>, i32> {
         let log = lmgr.conn.log.clone();
-        // one attribute set for the whole call, as C's caller passes one: an
-        // entry that disappeared leaves its mask as the failed read left it,
-        // and the next entry is read with that mask
-        let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
+        // each entry is read with the iterator's mask. (C reused the
+        // caller's attribute set: after an entry that disappeared, the next
+        // one was read with the mask the failed read left, often none, and
+        // came back without its attributes. Fixed.)
         loop {
+            let mut a = AttrSet { mask: self.mask, ..AttrSet::default() };
             let Some(row) = self.res.next_record(&log, 3)? else { return Ok(None) };
             let Some(pk) = row.first().cloned().flatten() else { return Err(DB_REQUEST_FAILED) };
             let Some(id) = pk2id(&pk) else {
