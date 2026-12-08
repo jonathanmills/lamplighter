@@ -20,6 +20,13 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
                         # matching file, with {file} in the commands
     args = ["..."]      # optional: arguments appended to both commands
+    replace = [["log_file = stderr;", "log_file = {logs}/log;"]]
+                        # optional: a copy of difftest.conf with these
+                        # edits, one per side, as {lconf}; {logs} is that
+                        # side's own empty directory (made afresh each run)
+    logfiles = ["log", "report"]   # optional: files in {logs} whose
+                        # contents are compared (normalized as the logs;
+                        # a missing file is a difference)
 
 Placeholders: {ref} the C reference build, {cur} the current C build,
 {rust} cargo's release directory, {conf} the harness's engine config,
@@ -27,10 +34,10 @@ Placeholders: {ref} the C reference build, {cur} the current C build,
 {cload} the C cfgload (c/cfgload.c, the reference configuration modules),
 {cdb} the C dbtest (c/dbtest.c, the reference list manager),
 {cwr} the C wrtest (c/wrtest.c, the reference list manager's writes),
-{src} the repository, {here} this directory.
+{src} the repository, {here} this directory, {logs} and {lconf} (above).
 Log line prefixes (date, time, [pid/thread]) and the names of temporary
 tables (TMP_TABLE_<pid>_<thread>) are normalized, since they differ
-between any two runs. Each side gets LD_LIBRARY_PATH for the
+between any two runs, and so is each side's {logs} directory. Each side gets LD_LIBRARY_PATH for the
 engine modules of the build its command comes from: the current build's
 for its own tools, the reference's for everything else (the C harnesses,
 which load the reference's modules, and the Rust candidates, which look
@@ -82,9 +89,39 @@ def run(cmd: list[str], env_lib: str | None, extra_env: dict[str, str], sql: boo
     return p.returncode, p.stdout, p.stderr, queries
 
 
+LOGS = "/tmp/difftest-logs"
+
+
 def normalize(text: str, sort: bool) -> list[str]:
+    text = re.sub(LOGS + r"/(ref|cand)\b", "<logs>", text)
     lines = TMP_TABLE.sub("TMP_TABLE_<pid>", LOG_PREFIX.sub("<log> ", text)).splitlines()
     return sorted(lines) if sort else lines
+
+
+def prepare_logs(side: str, conf: str, replace: list[list[str]]) -> str:
+    """{logs} for this side, empty, and {lconf}: difftest.conf with the
+    case's edits ({logs} in them is this side's directory)."""
+    import shutil
+    d = Path(LOGS) / side
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    text = Path(conf).read_text()
+    for old, new in replace:
+        if old not in text:
+            raise SystemExit(f"replace: {old!r} is not in {conf}")
+        text = text.replace(old, new.replace("{logs}", str(d)))
+    (d / "difftest.conf").write_text(text)
+    return str(d)
+
+
+def read_logfiles(d: str, names: list[str]) -> list[str]:
+    out = []
+    for n in names:
+        f = Path(d) / n
+        out.append(f"== {n}" + ("" if f.exists() else " (missing)"))
+        if f.exists():
+            out += normalize(f.read_text(errors="replace"), False)
+    return out
 
 
 def main() -> int:
@@ -106,7 +143,12 @@ def main() -> int:
              "src": a.src, "here": str(Path(__file__).resolve().parent)}
 
     def expand(cmd, file=None):
-        return [part.format(**subst, file=file or "") for part in cmd]
+        return [part.format(**subst, logs="{logs}", lconf="{lconf}", file=file or "") for part in cmd]
+
+    def expand_keep(cmd, file=None):
+        # {logs} and {lconf} are each side's, filled in when it runs
+        keep = {"logs": "{logs}", "lconf": "{lconf}"}
+        return [part.format(**subst, **keep, file=file or "") for part in cmd]
 
     def libs(cmd):
         if cmd[0].startswith(a.cur + "/"):
@@ -135,10 +177,26 @@ def main() -> int:
             ref, cand = expand(case["reference"], file), expand(case["candidate"], file)
             ref += expand(case.get("args", []), file)
             cand += expand(case.get("args", []), file)
-            env = {k: v.format(**subst, file=file or "") for k, v in case.get("env", {}).items()}
+            env = {k: v.format(**subst, logs="{logs}", lconf="{lconf}", file=file or "")
+                   for k, v in case.get("env", {}).items()}
             sql = case.get("sql", False)
             argv0 = case.get("argv0")
-            r, c = run(ref, libs(ref), env, sql, argv0), run(cand, libs(cand), env, sql, argv0)
+            logfiles = case.get("logfiles", [])
+            if "replace" in case or logfiles:
+                # each side its own {logs} and {lconf}, made just before it runs
+                def side_cmd(cmd, side):
+                    d = prepare_logs(side, a.conf, case.get("replace", []))
+                    fill = lambda x: x.replace("{logs}", d).replace("{lconf}", d + "/difftest.conf")
+                    return [fill(x) for x in cmd], {k: fill(v) for k, v in env.items()}, d
+                rcmd, renv, rdir = side_cmd(expand_keep(case["reference"], file) + expand_keep(case.get("args", []), file), "ref")
+                r = run(rcmd, libs(rcmd), renv, sql, argv0)
+                rlogs = read_logfiles(rdir, logfiles)
+                ccmd, cenv, cdir = side_cmd(expand_keep(case["candidate"], file) + expand_keep(case.get("args", []), file), "cand")
+                c = run(ccmd, libs(ccmd), cenv, sql, argv0)
+                clogs = read_logfiles(cdir, logfiles)
+            else:
+                r, c = run(ref, libs(ref), env, sql, argv0), run(cand, libs(cand), env, sql, argv0)
+                rlogs = clogs = []
             sort, with_err = case.get("sort", False), case.get("stderr", False)
             parts = [("exit code", [str(r[0])], [str(c[0])]),
                      ("stdout", normalize(r[1], sort), normalize(c[1], sort))]
@@ -146,6 +204,8 @@ def main() -> int:
                 parts.append(("stderr", normalize(r[2], sort), normalize(c[2], sort)))
             if sql:
                 parts.append(("SQL", normalize(r[3], False), normalize(c[3], False)))
+            if logfiles:
+                parts.append(("log files", rlogs, clogs))
             bad = [(what, x, y) for what, x, y in parts if x != y]
             if not bad:
                 if not a.quiet:

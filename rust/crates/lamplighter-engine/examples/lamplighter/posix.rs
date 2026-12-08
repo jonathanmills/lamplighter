@@ -87,7 +87,7 @@ pub fn main() {
         }
     };
     let mut log = loaded.log_state.clone();
-    log.initialize(b"lamplighter");
+    log.initialize(b"lamplighter", loaded.log.as_ref().expect("Log"));
     let g = loaded.global.as_ref().expect("General");
     let lmgr_cfg = loaded.lmgr.as_ref().expect("ListManager");
     let ep = loaded.entryproc.as_ref().expect("EntryProcessor");

@@ -66,3 +66,79 @@ time_t time(time_t *t)
         real = (time_t (*)(time_t *))dlsym(RTLD_NEXT, "time");
     return real(t);
 }
+
+/*
+ * With $LL_SYSLOG set, syslog() and friends append to that file instead of
+ * sending to the system's log: one line per message, "<priority> ident:
+ * message" (the ident from openlog, its LOG_PID option shown as "[pid]"),
+ * so the side-by-side tests can compare what each side sends to syslog.
+ */
+#include <stdarg.h>
+#include <syslog.h>
+
+static const char *syslog_ident = "";
+static int syslog_option;
+
+void openlog(const char *ident, int option, int facility)
+{
+    static void (*real)(const char *, int, int);
+
+    syslog_ident = ident ? ident : "";
+    syslog_option = option;
+    if (getenv("LL_SYSLOG") != NULL)
+        return;
+    if (real == NULL)
+        real = (void (*)(const char *, int, int))dlsym(RTLD_NEXT, "openlog");
+    real(ident, option, facility);
+}
+
+static void fake_vsyslog(const char *path, int priority, const char *format, va_list ap)
+{
+    FILE *f = fopen(path, "a");
+
+    if (f == NULL)
+        return;
+    fprintf(f, "<%d> %s%s: ", priority, syslog_ident, (syslog_option & LOG_PID) ? "[pid]" : "");
+    vfprintf(f, format, ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+void vsyslog(int priority, const char *format, va_list ap)
+{
+    static void (*real)(int, const char *, va_list);
+    const char *path = getenv("LL_SYSLOG");
+
+    if (path != NULL) {
+        fake_vsyslog(path, priority, format, ap);
+        return;
+    }
+    if (real == NULL)
+        real = (void (*)(int, const char *, va_list))dlsym(RTLD_NEXT, "vsyslog");
+    real(priority, format, ap);
+}
+
+void syslog(int priority, const char *format, ...)
+{
+    va_list ap;
+
+    va_start(ap, format);
+    vsyslog(priority, format, ap);
+    va_end(ap);
+}
+
+void __vsyslog_chk(int priority, int flag, const char *format, va_list ap)
+{
+    (void)flag;
+    vsyslog(priority, format, ap);
+}
+
+void __syslog_chk(int priority, int flag, const char *format, ...)
+{
+    va_list ap;
+
+    (void)flag;
+    va_start(ap, format);
+    vsyslog(priority, format, ap);
+    va_end(ap);
+}

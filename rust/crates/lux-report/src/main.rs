@@ -557,7 +557,9 @@ fn run(bin: &str, out: &mut Out) -> i32 {
     if forced.is_none() {
         log.set_debug_level(LVL_MAJOR);
     }
-    log.initialize(bin.as_bytes());
+    // the streams as configured (C's lamplighter-report does not force
+    // stderr, unlike lux-du and lux-find)
+    log.initialize(bin.as_bytes(), &loaded.log.clone().unwrap_or_default());
     let g = loaded.global.clone().expect("the General module");
     let lmgr_cfg = loaded.lmgr.clone().expect("the ListManager module");
     let numbers = g.uid_gid_as_numbers;

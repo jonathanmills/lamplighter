@@ -25,18 +25,20 @@ use lamplighter_config::policies::Policies;
 use lamplighter_config::smi::Registry;
 use lamplighter_listmgr::fsinfo::{EntryId, FsInfo};
 
-/// Standard output, buffered as C's stdio is when it is not a terminal.
-pub struct Out(pub std::io::BufWriter<std::io::Stdout>);
+/// Standard output, buffered as C's stdio buffers it: the one buffer a
+/// log on stdout shares (lamplighter_config::logs::stdout_write), so their
+/// lines come out in C's order. Flushed at exit.
+pub struct Out(());
 
 impl Out {
     pub fn new() -> Out {
-        Out(std::io::BufWriter::new(std::io::stdout()))
+        Out(())
     }
     pub fn write(&mut self, b: &[u8]) {
-        let _ = self.0.write_all(b);
+        lamplighter_config::logs::stdout_write(b);
     }
     pub fn flush(&mut self) {
-        let _ = self.0.flush();
+        lamplighter_config::logs::stdout_flush();
     }
 }
 
