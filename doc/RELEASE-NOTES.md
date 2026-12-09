@@ -1,5 +1,26 @@
 # Lamplighter release notes
 
+## Unreleased (planned for the next 1.3.x)
+
+### Web UI: the Prometheus jobstats source counts exactly (issue #2)
+
+- **Jobs first seen in a scrape are no longer lost.** With
+  `jobstats.source: prometheus`, a job that appeared on a target with its
+  activity already done (a short job between two scrapes, or one Lustre
+  had dropped and recreated) counted nothing: Prometheus' `increase()`
+  takes a series' first value as a baseline. Such a job now counts from
+  zero, as the spool source does.
+- **No more extrapolated, fractional figures.** Each run now stores each
+  counter's exact change since the previous run, so consecutive runs add
+  up to the counter's real change, and both sources give the same
+  figures for the same activity.
+- **A failed scrape never counts lifetime totals.** A job's figures count
+  from zero only if its scrape target was up at the start of the
+  interval; after an outage, that interval is lost, as with a gap in the
+  spool. Two new settings (`jobstats.prometheus.up_selector`, default
+  `up`, and `up_match_labels`, default `[job, instance]`) are for sites
+  that relabel their scrape targets.
+
 ## 1.3.3 (2026-12-08)
 
 Fixes in the read-only tools from the Rust work, and a new theme for the

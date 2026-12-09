@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from lamplighter_webui.config import JobstatsConfig, JobstatsPrometheus
-from lamplighter_webui.prometheus import PrometheusSource
+from lamplighter_webui.prometheus import PrometheusSource, exact_change
 
 NOW = 1795000030          # collect() aligns to the minute: t1 = 1795000020 // 60 * 60
 
@@ -55,8 +55,13 @@ def test_queries_and_intervals():
             ({"jobid": "dd.20005", "target": "fs-OST0002", "instance": "oss1:9169"}, "0"))})
     ivs, st = source(fake).collect(last=1794999900, now=NOW)
     t1 = NOW // 60 * 60
-    assert fake.queries[0] == ('sum by (jobid, target, instance, operation) '
-                               '(increase(lustre_job_stats_total{component="mdt"}[120s]))', t1)
+    md = 'lustre_job_stats_total{component="mdt"}'
+    assert fake.queries[0] == (
+        f'sum by (jobid, target, instance, operation) ((({md} - {md} offset 120s) >= 0) '
+        f'or ({md} and (({md} - {md} offset 120s) < 0)) '
+        f'or (({md} unless {md} offset 120s) and on (job, instance) (up offset 120s == 1)))', t1)
+    # the byte counters: no operation label
+    assert fake.queries[1][0].startswith("sum by (jobid, target, instance) (((lustre_job_read_bytes_total - ")
     assert all(t == t1 for _, t in fake.queries) and len(fake.queries) == 3
     by = {(i.source, i.target, i.job_id): i for i in ivs}
     find = by[("mds1:9169", "fs-MDT0000", "find.20003")]
@@ -68,11 +73,25 @@ def test_queries_and_intervals():
     assert states["mds1:9169"].targets == ["fs-MDT0000"]
 
 
+def test_exact_change_query():
+    q = exact_change("m{a=\"b\"}", 60, ["jobid", "target", "server"], 'up{job="lustre"}', ["instance"])
+    assert q == ('sum by (jobid, target, server) (((m{a="b"} - m{a="b"} offset 60s) >= 0) '
+                 'or (m{a="b"} and ((m{a="b"} - m{a="b"} offset 60s) < 0)) '
+                 'or ((m{a="b"} unless m{a="b"} offset 60s) and on (instance) (up{job="lustre"} offset 60s == 1)))')
+    assert "increase(" not in q and "rate(" not in q
+
+
+def test_up_join_is_configurable():
+    fake = FakeProm({})
+    source(fake, cfg(up_selector='up{job="lustre"}', up_match_labels=["instance"])).collect(last=None, now=NOW)
+    assert all('and on (instance) (up{job="lustre"} offset 60s == 1)' in q for q, _ in fake.queries)
+
+
 def test_first_run_and_long_gap_use_one_minute():
     fake = FakeProm({})
     source(fake).collect(last=None, now=NOW)
     source(fake).collect(last=NOW - 86400, now=NOW)                   # gap beyond max_interval
-    assert all(q.endswith("[60s]))") for q, _ in fake.queries)
+    assert all(" offset 60s" in q and " offset 120s" not in q for q, _ in fake.queries)
 
 
 def test_outage_keeps_the_previous_time():

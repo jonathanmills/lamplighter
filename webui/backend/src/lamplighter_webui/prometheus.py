@@ -3,13 +3,25 @@
 """Jobstats from Prometheus, for sites that already scrape them.
 
 The alternative to the spool directory (doc/webui-design.md section 5.4).
-Each lamplighter-jobstats run asks Prometheus for the increase of the configured
+Each lamplighter-jobstats run asks Prometheus for the change of the configured
 counters since the previous run, grouped by job, target and server, and
 turns the answer into the same Interval records as the spool.
 
+The change is exact, with the spool reader's rules (jobstats.py): the
+counter's value at the end of the interval minus its value at the start;
+a job new on a target counts from zero (its first value is activity, not
+a baseline), and so does a counter that went down (Lustre recreated the
+job's entry). A job's series is only "new" if its scrape target was up at
+the start: after a failed scrape Prometheus marks the target's series
+stale, and their return must not count every job's lifetime total, so
+that interval is lost, as the spool reader loses a gap. Consecutive
+intervals share their edge sample, so they add up to the counter's real
+change. Not increase(): it takes a series' first sample as a baseline
+(a short job between two scrapes vanishes) and extrapolates the window's
+edges (fractional values, intervals that do not add up).
+
 Exporters name metrics and labels differently, so both are mapped in
-config.yaml (jobstats.prometheus). Prometheus' increase() handles
-counter resets and extrapolation.
+config.yaml (jobstats.prometheus).
 """
 
 from __future__ import annotations
@@ -25,6 +37,26 @@ from .config import JobstatsPrometheus
 from .jobstats import MAX_JOB_ID, Interval, SourceStatus, _job_id
 
 log = logging.getLogger(__name__)
+
+
+def exact_change(selector: str, span: int, group: list[str], up_selector: str, up_on: list[str]) -> str:
+    """PromQL: the counters' change over the `span` seconds before the
+    query time, summed by `group` (see the module's docstring). With X the
+    selector and X0 its value `span` seconds earlier:
+
+    - (X - X0) >= 0: the growth, exact;
+    - X and (X - X0) < 0: the counter went down (a reset): from zero;
+    - (X unless X0) and on (up_on) (up offset == 1): a series new since
+      then, on a target that was scraped then: from zero.
+
+    (Parenthesized throughout: in PromQL, `and` and `unless` bind tighter
+    than `or`, comparisons more loosely than `-`.)
+    """
+    x, x0 = selector, f"{selector} offset {span}s"
+    growth = f"(({x} - {x0}) >= 0)"
+    reset = f"({x} and (({x} - {x0}) < 0))"
+    new = f"(({x} unless {x0}) and on ({', '.join(up_on)}) ({up_selector} offset {span}s == 1))"
+    return f"sum by ({', '.join(group)}) ({growth} or {reset} or {new})"
 
 
 class PrometheusSource:
@@ -67,7 +99,7 @@ class PrometheusSource:
         try:
             for field_name, selector in c.metrics.items():
                 group = by + ([c.op_label] if field_name == "md_ops" and c.op_label else [])
-                promql = f"sum by ({', '.join(group)}) (increase({selector}[{span}s]))"
+                promql = exact_change(selector, span, group, c.up_selector, c.up_match_labels)
                 for sample in self._query(promql, t1):
                     labels = sample.get("metric", {})
                     job = _job_id(str(labels.get(c.job_label, "")))[:MAX_JOB_ID]
@@ -79,7 +111,7 @@ class PrometheusSource:
                         continue
                     if not job or not target or not math.isfinite(value) or value <= 0:
                         continue
-                    n = int(round(value))
+                    n = int(round(value))          # whole numbers already: a guard
                     iv = found.setdefault((source, target, job), Interval(source, target, job, t0, t1))
                     setattr(iv, field_name, getattr(iv, field_name) + n)
                     if field_name == "md_ops" and c.op_label and labels.get(c.op_label):

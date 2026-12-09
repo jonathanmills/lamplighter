@@ -119,6 +119,10 @@ collector:
 #      md_ops: lustre_job_md_ops_total
 #      read_bytes: lustre_job_read_bytes_total
 #      write_bytes: lustre_job_write_bytes_total
+#    # a job new since the previous run counts only if its scrape target
+#    # was up then; the defaults match Prometheus' own target labels:
+#    #up_selector: up
+#    #up_match_labels: [job, instance]
 
 # Checkmk polls /api/v1/monitoring with a Keycloak client-credentials token.
 monitoring:

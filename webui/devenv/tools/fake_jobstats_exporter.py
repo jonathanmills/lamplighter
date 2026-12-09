@@ -6,6 +6,13 @@ Serves Prometheus counters that grow in real time, telling the same
 story as gen_jobstats.py: dd.20005 writes, python3.20001 reads,
 tar.20002 is light, find.20003 runs a getattr storm for 10 minutes of
 every 30, rsync.20006's counters reset every 20 minutes, lfs.0 is idle.
+cp.20007 is a short job: it appears for 2 minutes in every 5 (from the
+60th second of each 5 minutes) with all its activity already done (10 MiB
+written, an open and a close), as a job that ran between two scrapes;
+then Lustre drops it (job_cleanup_interval) and it is gone. And the
+exporter itself fails (HTTP 503) for 90 seconds in every 15 minutes (from
+the 420th second), as a server that stops answering: Prometheus marks
+its series stale and its `up` 0.
 
 Metric and label names are this simulation's own; real exporters differ,
 which is why Lamplighter maps them in config.yaml (jobstats.prometheus):
@@ -36,6 +43,17 @@ JOBS = {
     "lfs.0": ({"statfs": 0.01}, 0, 0),
 }
 STORM = ("find.20003", {"getattr": 850, "statfs": 0.05})
+SHORT = ("cp.20007", {"open": 1, "close": 1}, 10 * MiB)   # totals, not rates
+SHORT_CYCLE, SHORT_FROM, SHORT_FOR = 300, 60, 120
+OUTAGE_CYCLE, OUTAGE_FROM, OUTAGE_FOR = 900, 420, 90   # (longer than a minute plus a scrape)
+
+
+def short_job_present(now: float) -> bool:
+    return SHORT_FROM <= (now - START) % SHORT_CYCLE < SHORT_FROM + SHORT_FOR
+
+
+def in_outage(now: float) -> bool:
+    return OUTAGE_FROM <= (now - START) % OUTAGE_CYCLE < OUTAGE_FROM + OUTAGE_FOR
 
 
 def active_seconds(job: str, now: float) -> float:
@@ -67,6 +85,12 @@ def metrics() -> str:
                 reads.append(f'lustre_job_read_bytes_total{{server="{server}",target="{target}",jobid="{job}"}} {int(rd * t / len(OSTS))}')
             if wr:
                 writes.append(f'lustre_job_write_bytes_total{{server="{server}",target="{target}",jobid="{job}"}} {int(wr * t / len(OSTS))}')
+    if short_job_present(now):
+        job, md, wr = SHORT
+        for op, n in md.items():
+            out.append(f'lustre_job_stats_total{{server="{MDT[0]}",target="{MDT[1]}",jobid="{job}",operation="{op}"}} {n}')
+        for server, target in OSTS:
+            writes.append(f'lustre_job_write_bytes_total{{server="{server}",target="{target}",jobid="{job}"}} {wr // len(OSTS)}')
     storm = storm_seconds(now)
     for op, r in STORM[1].items():
         out.append(f'lustre_job_stats_total{{server="{MDT[0]}",target="{MDT[1]}",jobid="{STORM[0]}",operation="{op}"}} {int(r * storm)}')
@@ -81,6 +105,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/metrics":
             self.send_error(404)
+            return
+        if in_outage(time.time()):
+            self.send_error(503)
             return
         body = metrics().encode()
         self.send_response(200)

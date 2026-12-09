@@ -188,8 +188,9 @@ class JobstatsPrometheus(BaseModel):
     bearer_token_file: str | None = None
     timeout_seconds: float = 10.0
     # Metric and label names differ between exporters, so they are mapped
-    # here. Each metric is a counter; lamplighter-jobstats queries increase() over
-    # the interval since its previous run.
+    # here. Each metric is a counter; lamplighter-jobstats asks for its exact
+    # change since its previous run, as the spool reader computes it (a job
+    # new on a target counts from zero, a reset counts from zero).
     job_label: str = "jobid"
     target_label: str = "target"
     source_label: str = "instance"
@@ -202,6 +203,13 @@ class JobstatsPrometheus(BaseModel):
                           "other_ops"], str] = {}
     # A gap longer than this (Prometheus unreachable) is not filled in.
     max_interval_seconds: int = 900
+    # A job's series new since the previous run counts from zero only when
+    # its scrape target was up then (otherwise a target recovering from a
+    # failed scrape would count every job's lifetime total). The targets'
+    # health series, and the labels it shares with the jobstats series:
+    # Prometheus' own target labels, unless a site relabels them.
+    up_selector: str = "up"
+    up_match_labels: list[str] = ["job", "instance"]
 
 
 class JobstatsConfig(BaseModel):
