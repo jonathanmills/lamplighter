@@ -406,7 +406,8 @@ next starts. The first three cannot change a file.
      their actions in `sandbox` and `daemon`, and in `dryrun` it skips
      such policies (listed in the report as skipped), although a dry run
      never reaches an action. `lhsm` and `backup` stay proven on the
-     stand-in only (6e, 6f); whether that is enough for 6i is question 7.
+     stand-in only (6e, 6f), which is enough to ship (question 7,
+     decided: the release notes say so).
    - *Refusals (fail closed).* The kit stops, before running anything,
      when: a database it would write is the production one (by name and
      by its `FS_Path`/`FS_Key` variables), or exists and was not made by
@@ -484,7 +485,13 @@ proposed (6f starts after the maintainer's review of 6c to 6e and of
 line, and never sends mail (`alert_mail` is not used by the Rust
 action); 3. `shook` is not ported: a configuration that names it is
 refused with a clear message; 6. the identity check before `unlink`
-and `rmdir` is a C bug fixed. Open until the end of the stage: 4, 5 and 7.
+and `rmdir` is a C bug fixed. Open until the end of the stage: 4 and 5.
+
+**Decided 2026-12-09 (maintainer):** 7. `lhsm` and `backup` ship with
+the rest, on their proof side by side with C on the stand-in (option
+(a)); the release notes of the release that ships the Rust daemon say
+that their actions are untested against a real HSM, and ask sites with
+one to report what they find as GitHub issues.
 
 The questions as they were put:
 
@@ -525,4 +532,4 @@ The questions as they were put:
    Rust daemon refusing configurations that name them (as shook), until
    a site with an HSM has run the kit's tests; (c) keep the C daemon for
    HSM sites only. Recommended: (b), with a clear message, since an HSM
-   site can keep the C daemon meanwhile.
+   site can keep the C daemon meanwhile. (Decided: (a), above.)
