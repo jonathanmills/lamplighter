@@ -360,6 +360,14 @@ impl Daemon {
                     if let Some(l) = reload::live() {
                         l.apply(&cur);
                     }
+                    // the running policies wait for the GCD of their
+                    // triggers' new check intervals. C left this undone
+                    // (a FIXME in policy_run_cfg_reload): a reloaded
+                    // interval shorter than the old GCD was checked only
+                    // every old GCD (doc/RUST-PLAN.md)
+                    for p in self.running_policies() {
+                        lamplighter_engine::policy::update_check_interval(&p);
+                    }
                     rc
                 };
                 if rc != 0 {

@@ -342,6 +342,29 @@ next starts. The first three cannot change a file.
    next to the scan and the changelog readers; stopping runs on SIGTERM
    (`policy_module_stop`, wait); reload of the run parameters; policy
    statistics in the dumps.
+   **Done (2026-12-09).** Most of the daemon's code came with 6b to 6f
+   (the trigger loop, `policy_module_stop`/`wait` in the SIGTERM
+   shutdown, the run parameters in the SIGHUP reload, the policies'
+   statistics in the dumps); 6g lifts the test binary's refusal of
+   `check_actions_interval` in daemon mode and fixes a second C bug: a
+   reload did not update the wait between trigger passes (the call to
+   `policy_module_update_check_interval` is commented out in C's
+   `policy_run_cfg_reload`, a FIXME), so a check interval cut from an
+   hour to a second still waited out the hour. The Rust reload updates
+   the GCD of every running policy's intervals, and the trigger loop
+   reads it again each second. Compared with C (v1.2.0) on the real
+   clock: 4 POSIX cases (`scan-cases/stage6g-daemon.toml`: a scan and a
+   periodic policy run in one daemon; SIGTERM while an action runs; the
+   policy statistics at SIGUSR1; SIGHUP, the run parameters and the
+   trigger interval) and 2 Lustre cases (`scan-cases-lustre/stage6g-daemon.toml`:
+   the periodic checks of outstanding `lhsm` archives with time() moved
+   forward, C's check at every pass shown and corrected; an archive
+   policy next to the changelog reader, archiving a file the changelog
+   reports created). The harness: a `shell` action may change the HSM
+   states the stand-in gives while a daemon runs (the candidate starts
+   from the step's). C counts its wait between passes in seconds slept
+   (`rh_intr_sleep`), the Rust loop in time() elapsed: the same on a real
+   clock, so the cases move the clock only for what C reads from time().
 8. **6h, the test node.** Dry runs on a copy of the test filesystem's
    database (never the production database itself), compared with C;
    then real actions only inside a test directory of that filesystem

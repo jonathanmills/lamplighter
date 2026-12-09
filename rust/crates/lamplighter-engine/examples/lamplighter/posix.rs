@@ -521,8 +521,7 @@ pub fn main() {
     };
     let once = once || flags & policy::RUNFLG_ONCE != 0;
     // not translated: the actions and status managers that are not ported
-    // (shook's), the test module's scheduler; not yet: the daemon's
-    // periodic checks of outstanding actions (6g)
+    // (shook's), the test module's scheduler
     let acting = flags & (policy::RUNFLG_CHECK_ONLY | policy::RUNFLG_DRY_RUN) == 0;
     let runcfgs = loaded.runcfg.clone().unwrap_or_default();
     for r in &runs {
@@ -558,11 +557,6 @@ pub fn main() {
                 not support this attribute (Robinhood's C engine accepted it, but its runs never acted on any \
                 entry). Use last_access, last_mod, creation or size.\n"));
             std::process::exit(libc::EINVAL);
-        }
-        if descr.status_current.is_some() && !once && c.check_action_status_delay != 0 {
-            eprintln!("lamplighter (Rust, test-only): the daemon's periodic checks of outstanding actions \
-                (check_actions_interval) come with the daemon (stage 6g)");
-            std::process::exit(95);
         }
         if c.schedulers.iter().any(|(_, s)| matches!(s, lamplighter_config::runcfg::SchedConfig::Sleeper { .. })) {
             eprintln!("lamplighter (Rust, test-only): the test module's scheduler (test.sleeper) is not translated");

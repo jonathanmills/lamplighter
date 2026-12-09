@@ -136,7 +136,10 @@ files' HSM states ($LL_FAKE_HSM: "<path> <states> <archive id>
 The HSM requests (llapi_hsm_request) are recorded in each side's
 {logs}/hsmreq (compare it with `logfiles`); the requests for the FIDs
 listed in the environment's hsmreq_err file ("<FID> <errno>", a case's
-`hsmreq_err` or a step's run writing it) fail.
+`hsmreq_err` or a step's run writing it) fail. A daemon step's `shell`
+action may change the HSM states while the engine runs (writing
+/build/difftest-env/scan/hsm, stage 6g); the candidate starts from the
+states the reference started from.
 
 In daemon mode (no --once, a signal ends the run), the clears are
 compared too, and each side starts from the step's records alone (the
@@ -894,6 +897,9 @@ def main() -> int:
                 state = tree_state(tree) if step.get("reset_tree") else None
                 # ("{tree}" in an argument: the side's tree)
                 targs = lambda side, args: [x.replace("{tree}", str(trees.get(side, tree))) for x in args]
+                # (a `shell` action may change the HSM states while the
+                # reference runs: the candidate starts from the step's)
+                hsm_states = (ENV / "hsm").read_text() if a.lustre else None
                 r = run(ref_cmd, cf["ref"], targs("ref", step.get("fix_args", step["args"])), a.ref, now, "ref", sig,
                         running, trip["ref"])
                 if a.lustre and any("changelog_text" in x for x in sends):
@@ -905,6 +911,8 @@ def main() -> int:
                 rtree = listing(trees["ref"], own) if step.get("tree_files") else []
                 if state is not None:
                     reset_tree(tree, state)
+                if hsm_states is not None:
+                    (ENV / "hsm").write_text(hsm_states)
                 c = run(cand_cmd, cf["cand"], targs("cand", step["args"]), a.ref, now, "cand", sig, running,
                         trip["cand"])
                 cfiles = {n: case_subst(case, (logs_dir("cand") / n).read_text(errors="replace"))

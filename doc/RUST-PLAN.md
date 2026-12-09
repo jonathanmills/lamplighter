@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08); 6e, the actions that copy (the built-in copies, the `backup` and `lhsm` archives, the checks of outstanding actions), done (2026-12-08); 6f, the actions that delete, done (2026-12-08); 6g, the daemon, next |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08); 6e, the actions that copy (the built-in copies, the `backup` and `lhsm` archives, the checks of outstanding actions), done (2026-12-08); 6f, the actions that delete, done (2026-12-08); 6g, the daemon, done (2026-12-09); 6h, the test node, next |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -873,6 +873,20 @@ of 2026-12-07); each has a case that checks the correct result.
   names; an alert's attributes then list the entry's parent in POSIX
   builds too (stage 6c to 6f cases: a `[fix_all]` table, and the 6f
   cases' corrections).
+- **The checks of outstanding actions ran at every trigger pass** (stage
+  6g). C's trigger loop never moved the time of its last check
+  (`last_action_check`), so once the first `check_actions_interval` was
+  over it checked the policy's outstanding actions (every entry in its
+  `status_current`, read again from the filesystem) at every pass of the
+  triggers, every second with a one-second trigger. The Rust loop checks
+  once per interval (`scan-cases-lustre/stage6g-daemon.toml`).
+- **A reload did not shorten the wait between trigger passes** (stage
+  6g). C's `policy_run_cfg_reload` updates the triggers' check intervals
+  but its call to `policy_module_update_check_interval` is commented out
+  (a FIXME): the daemon went on waiting the old GCD of the intervals, so
+  an interval cut from an hour to a second still waited out the hour.
+  The Rust reload updates the wait of every running policy
+  (`scan-cases/stage6g-daemon.toml`).
 
 ## Stage 5b: undefined behaviour in the C code
 

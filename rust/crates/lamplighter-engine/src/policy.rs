@@ -1022,10 +1022,13 @@ impl PolicyInfo {
             if self.one_shot() || self.aborted.load(Ordering::SeqCst) {
                 break;
             }
-            // rh_intr_sleep: up to the interval, or until a stop
-            let gcd = self.gcd_interval.load(Ordering::SeqCst).max(1);
+            // rh_intr_sleep: up to the interval, or until a stop. The
+            // interval is read again each second: a reload that shortens
+            // the triggers' check intervals ends a longer wait (C slept
+            // the old one out, doc/RUST-PLAN.md)
             let start = crate::now();
-            while crate::now() - start < gcd && !self.aborted.load(Ordering::SeqCst) {
+            while crate::now() - start < self.gcd_interval.load(Ordering::SeqCst).max(1)
+                && !self.aborted.load(Ordering::SeqCst) {
                 crate::rh_sleep(1);
             }
             if self.aborted.load(Ordering::SeqCst) {

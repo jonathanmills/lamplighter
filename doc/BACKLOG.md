@@ -44,8 +44,10 @@ release.
    early, 6d one that kept checksums from detecting corruption without
    xattrs); 6e, the actions that copy, and 6f, the actions that delete
    (with the identity check before a removal, and a fix for the names
-   C's POSIX runs left in the database), are done too; next is 6g, the
-   daemon. A 1.3.4 release comes when more of stage 6 is done.
+   C's POSIX runs left in the database), and 6g, the daemon (2026-12-09),
+   are done too; next is 6h, the test node (dry runs on a copy of its
+   database, then real actions in a test directory). A 1.3.4 release
+   comes when more of stage 6 is done.
 2. **The maintainer's real-node test of the Policy Editor**
    (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for
    the Rust work. Phase D step 6 is archive on Lustre HSM, Phase F the

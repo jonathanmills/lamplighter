@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6g (doc/RUST-POLICY-RUNS.md): Lustre/HSM policy runs in the daemon
+# (no --once), side by side with the C engine (v1.2.0), on the real clock
+# (as stage5d-daemon.toml): the periodic checks of outstanding actions
+# (check_actions_interval, with time() moved forward: C reads it there),
+# and an archive policy run next to the changelog readers. A `shell`
+# action changes the HSM states the stand-in gives while the engine runs
+# (/build/difftest-env/scan/hsm; each side starts from the step's).
+
+# The periodic checks of outstanding actions. C never moved the time of
+# its last check (last_action_check): once the first interval was over,
+# it checked at every trigger pass. Here the first check comes when the
+# clock passes the hour (both still archiving); f's archive then ends: C
+# sees it at its next pass and goes on checking g every second ("0
+# actions finished / 1 total"); Rust sees it at the next hour only.
+[[case]]
+name = "daemon: outstanding actions checked every check_actions_interval"
+tree = "lhsmdmn1"
+fixed = "C never moved the time of its last check of outstanding actions: after the first check_actions_interval, it checked at every trigger pass"
+prepare = """
+echo f > f && echo g > g && touch -h -d @1790000000 f g
+rm -rf .lustre && mkdir -p .lustre/fid && for x in f g; do
+    ln "$x" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$x")):0x0]"; done
+"""
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", """%include "/src/doc/templates/includes/lhsm.inc"
+lhsm_archive_trigger { trigger_on = periodic; check_interval = 1s; }
+lhsm_archive_parameters { nb_threads = 1; check_actions_interval = 1h; action_timeout = 0; }
+lhsm_archive_rules {
+    rule default { condition = true; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["hsmreq"]
+args = ["--run=lhsm_archive", "--target=all", "--once"]
+[[case.step]]
+hsm = "f 0x1 0 10\ng 0x1 0 10\n"
+args = ["--run=lhsm_archive"]
+then = [{ when = "Daemon started", pause = 1.5, clock = 3700 },
+        { when = "0 actions finished / 2 total", pause = 0.3, shell = "echo 'f 0x9 0' > /build/difftest-env/scan/hsm && echo 'g 0x1 0 10' >> /build/difftest-env/scan/hsm" },
+        { after = 2.5, clock = 7400 },
+        { when = "1 actions finished / 2 total", pause = 1.5, signal = "TERM" }]
+keep = ["^Main \\| Daemon started", "^SigHdlr", "^lhsm_archive \\| (Checking status|status of|[0-9]+ actions finished)"]
+queries = ["SELECT lhsm_status, COUNT(*) FROM ENTRIES WHERE type = 'file' GROUP BY lhsm_status ORDER BY lhsm_status"]
+[case.step.fix_ref]
+log = [["^lhsm_archive \\| 0 actions finished / 1 total$", ""]]
+
+# an archive policy next to the changelog reader: a file the changelog
+# reports created is archived at a later pass, once the pipeline has it
+[[case]]
+name = "daemon: an archive policy run next to the changelog reader"
+tree = "lhsmdmn2"
+prepare = """
+mkdir d && echo one > d/f1 && touch -h -d @1790000000 d/f1
+rm -rf .lustre && mkdir -p .lustre/fid && for x in d/f1; do
+    ln "$x" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$x")):0x0]"; done
+"""
+replace = [["debug_level = MAJOR;", "debug_level = EVENT;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", """%include "/src/doc/templates/includes/lhsm.inc"
+lhsm_archive_trigger { trigger_on = periodic; check_interval = 1s; }
+lhsm_archive_parameters { nb_threads = 1; }
+lhsm_archive_rules {
+    rule default { condition = true; }
+}
+ChangeLog {
+    MDT { mdt_name = "MDT0000"; reader_id = "cl1"; }
+}
+EntryProcessor {"""]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+echo two > d/f2 && touch -h -d @1790000000 d/f2
+ln d/f2 ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i d/f2)):0x0]"
+"""
+changelog = """
+MDT0000 1 CREAT 0x0 t={+d/f2} p={d} f2
+MDT0000 2 CLOSE 0x0 t={+d/f2}
+"""
+logfiles = ["hsmreq"]
+args = ["--readlog", "--run=lhsm_archive"]
+then = [{ when = '(?s)ARCHIVE .*ARCHIVE ', pause = 1.5, signal = "TERM" }]
+keep = ["^Main \\| Daemon started", "^SigHdlr", "^ChangeLog \\| (Stop request|Changelog reader thread terminating)",
+        "^ARCHIVE "]
+queries = ["SELECT name FROM NAMES ORDER BY name",
+           "SELECT lhsm_status, COUNT(*) FROM ENTRIES WHERE type = 'file' GROUP BY lhsm_status ORDER BY lhsm_status"]
