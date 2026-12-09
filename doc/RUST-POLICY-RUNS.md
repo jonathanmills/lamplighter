@@ -370,6 +370,59 @@ next starts. The first three cannot change a file.
    then real actions only inside a test directory of that filesystem
    (`<fs>/lamplighter-rusttest`), with policies whose
    scope is that directory, C on one copy of a tree and Rust on another.
+   **How (decided 2026-12-09, for review):** no agent runs anything on
+   the test node (a work system). 6h is a kit the maintainer runs there
+   by hand, and reports back from (a report bundle, or a GitHub issue);
+   fixes go on `rust/6-policies` and a new kit follows. Stages 5c and
+   5d on the node were driven live; from 6h on, each round trip is one
+   kit version, so the kit must stop safely on its own.
+   - *The kit* (`rust/nodekit/`): built on the build host, never on the
+     node; one tarball with the Rust test daemon (Lustre build), the C
+     reference engine (v1.2.0, Lustre build) and one driver script,
+     `nodekit.sh`. No network, no Claude, nothing installed system-wide;
+     every phase a separate command the maintainer chooses to run, which
+     prints what it will do and waits for a yes. It is run end to end in
+     the devenv (the fake Lustre) before any version is handed over,
+     with tests of its refusals (below).
+   - *Phases.* `check`: read-only (versions, the mount, database access,
+     changelog users); writes nothing. `dryrun`: copies the production
+     database into two scratch databases on the node's MariaDB (enough
+     room: the maintainer, 2026-12-09), reading production only; then C
+     and Rust `--dry-run` on each of the site's real policies, each
+     engine on its own copy; compares logs, reports and the candidates
+     selected. `sandbox`: real actions, only in
+     `<fs>/lamplighter-rusttest`: two identical trees (C acts on one,
+     Rust on the other), generated policies whose scope is that tree,
+     scanned into the scratch databases; purge (`common.unlink`),
+     `common.rmdir`, `common.move`, the identity check, limits and
+     targets, the Policy Editor's purge output. `daemon` (optional): both
+     daemons briefly in follow mode with a periodic policy on the
+     sandbox, each with a changelog user of its own, registered for the
+     test. `cleanup`: drops the scratch databases, removes the sandbox,
+     deregisters the test changelog users.
+   - *No HSM.* The test filesystem has no HSM (the maintainer,
+     2026-12-09). The kit never issues an HSM request: it refuses any
+     configuration that names the `lhsm` or `backup` status managers or
+     their actions in `sandbox` and `daemon`, and in `dryrun` it skips
+     such policies (listed in the report as skipped), although a dry run
+     never reaches an action. `lhsm` and `backup` stay proven on the
+     stand-in only (6e, 6f); whether that is enough for 6i is question 7.
+   - *Refusals (fail closed).* The kit stops, before running anything,
+     when: a database it would write is the production one (by name and
+     by its `FS_Path`/`FS_Key` variables), or exists and was not made by
+     the kit; a generated policy's scope is not inside the sandbox tree
+     (checked on the parsed configuration, with the engines'
+     `--test-syntax`); the sandbox is not on the filesystem under test,
+     or already exists and was not made by the kit; a `dryrun` command
+     line lacks `--dry-run`. On the first unexpected result in a phase,
+     it stops and reports; it never retries or improvises.
+   - *Reports.* Each phase writes a directory and a tarball: a summary
+     (PASS/FAIL per comparison) and the diffs. Before writing, it
+     replaces the filesystem name, host names, user and group names, and
+     paths outside the sandbox with placeholders (the project's rule: no
+     site or host names), so a report can be attached to an issue as it
+     is, after the maintainer has read it. A GitHub issue template ("6h
+     node report") gives reports one shape.
 9. **6i, ship.** The Rust `lamplighter` replaces the C binary, after the
    soak (question 5).
 
@@ -431,7 +484,7 @@ proposed (6f starts after the maintainer's review of 6c to 6e and of
 line, and never sends mail (`alert_mail` is not used by the Rust
 action); 3. `shook` is not ported: a configuration that names it is
 refused with a clear message; 6. the identity check before `unlink`
-and `rmdir` is a C bug fixed. Open until the end of the stage: 4 and 5.
+and `rmdir` is a C bug fixed. Open until the end of the stage: 4, 5 and 7.
 
 The questions as they were put:
 
@@ -464,3 +517,12 @@ The questions as they were put:
    (it can skip an entry C would remove, when that entry was replaced
    between the check and the action) and needs no configuration.
    Agreed that this counts as a C bug fixed, not a behaviour change?
+7. **`lhsm` and `backup` without a real HSM** (added 2026-12-09). The
+   test filesystem has no HSM, so their actions (archive, release,
+   removal of deleted entries' copies) are proven only side by side with
+   C on the stand-in (c/fakelustre.c), never against a copytool. Options:
+   (a) ship them with the rest, on the stand-in's proof; (b) ship the
+   Rust daemon refusing configurations that name them (as shook), until
+   a site with an HSM has run the kit's tests; (c) keep the C daemon for
+   HSM sites only. Recommended: (b), with a clear message, since an HSM
+   site can keep the C daemon meanwhile.
