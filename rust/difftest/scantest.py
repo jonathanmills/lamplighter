@@ -244,7 +244,11 @@ CL_VARS = re.compile(r"^(CL_Last\w+\t\d+:\d+\.\d+):\d+\.\d+$", re.M)
 # depend on the threads' timing; and a worker logs its end after telling
 # it, so the process may exit first
 FLUSH_WAIT = re.compile(r"^EntryProc \| (Waiting for (entry processor pipeline flush|current operations to end): "
-                        r"|Pipeline worker thread #\d+ terminated$)")
+                        r"|Pipeline worker thread #\d+ terminated$)"
+                        # the one-shot statistics thread, detached: whether
+                        # it connects and logs this before the process
+                        # exits is the threads' timing (both engines)
+                        r"|^Main \| Statistics thread started$")
 # a policy run on the running clock (`run_clock`): the lines its waits and
 # limit checks log, and the rate limiter's (timing)
 RUN_TIMING = re.compile(r"^(\w+ \| (Waiting for the end of current pass: |End of current pass$|Limit potentially "
