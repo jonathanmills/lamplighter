@@ -14,9 +14,9 @@
 //! filesystem, as `pre_sched_match`/`post_sched_match` say), match it to
 //! a rule, pass it through the schedulers, and act on it.
 //!
-//! Only dry runs reach this module so far: the daemon refuses runs that
-//! act until their actions are translated (6d on), and a dry run never
-//! reaches an action (`policy_action`, one place, decides it).
+//! The policies on deleted entries take their candidates from SOFT_RM
+//! (6f). A dry run never reaches an action (`policy_action`, one place,
+//! decides it); the actions are in actions.rs.
 
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -98,6 +98,57 @@ pub const SCHED_KILL_RUN: i32 = 4;
 pub(crate) enum PostAction {
     None,
     Update,
+    /// one name of the entry removed (PA_RM_ONE)
+    RmOne,
+    /// the entry removed, all its names (PA_RM_ALL)
+    RmAll,
+    /// not C's: the path no longer named the entry the run checked (it
+    /// was replaced after the check), nothing done; the entry is skipped
+    /// and tagged invalid
+    NotSame,
+}
+
+/// struct policy_iter: the candidates, from ENTRIES (IT_LIST) or, for the
+/// policies on deleted entries, from SOFT_RM (IT_RMD)
+enum PIter {
+    List(Iter),
+    Rmd(lamplighter_listmgr::get::RmList),
+}
+
+impl PIter {
+    #[allow(clippy::too_many_arguments)]
+    fn open(lmgr: &mut Lmgr, s: &lamplighter_listmgr::schema::Schema, deleted: bool, f: &mut Filter, sort: (u32, Sort),
+            opt: IterOpt, mask: AttrMask, numbers: bool) -> Result<PIter, i32> {
+        if deleted {
+            lamplighter_listmgr::get::RmList::new(lmgr, s, Some(f), Some(sort), numbers).map(PIter::Rmd)
+        } else {
+            Iter::new_ext(lmgr, s, Some(f), Some(sort), Some(opt), mask, numbers).map(PIter::List)
+        }
+    }
+
+    fn next(&mut self, lmgr: &mut Lmgr, s: &lamplighter_listmgr::schema::Schema, numbers: bool)
+        -> Result<Option<(EntryId, AttrSet)>, i32> {
+        match self {
+            PIter::List(i) => i.next(lmgr, s, numbers),
+            PIter::Rmd(i) => i.next(lmgr, s, numbers),
+        }
+    }
+
+    /// iter_result_count: None for SOFT_RM (the entries returned count)
+    fn result_count(&self) -> Option<u32> {
+        match self {
+            PIter::List(i) => Some(i.result_count() as u32),
+            PIter::Rmd(_) => None,
+        }
+    }
+
+    /// iter_cursor
+    fn cursor(&self) -> Result<EntryId, i32> {
+        match self {
+            PIter::List(i) => i.cursor(),
+            PIter::Rmd(_) => Err(DB_NOT_SUPPORTED),
+        }
+    }
 }
 
 // --- the workers' queue (queue.c) ----------------------------------------------
@@ -977,9 +1028,11 @@ impl PolicyInfo {
     fn db_attr_mask(&self, param: &RunParam) -> AttrMask {
         let env = self.env;
         let mut mk = AttrMask::NULL;
-        if cfg!(feature = "fid") {
-            mk.std |= m(ATTR_INDEX_NAME) | m(ATTR_INDEX_PARENT_ID);
-        }
+        // the entry's name and parent, for ListMgr_Remove to remove that
+        // name. (C read them in FID builds only: in a POSIX build, an
+        // entry removed by a policy left its name in NAMES for good, and a
+        // hard link removed left both names, after a warning.)
+        mk.std |= m(ATTR_INDEX_NAME) | m(ATTR_INDEX_PARENT_ID);
         mk.std |= m(ATTR_INDEX_FULLPATH);
         if !self.descr.manage_deleted {
             if env.updt.md.when != UPDT_NEVER && env.updt.md.when != UPDT_ALWAYS {
@@ -1383,7 +1436,8 @@ impl PolicyInfo {
         self.set_optim_filter(&mut f);
         let mut opt = IterOpt { list_count_max: if self.descr.manage_deleted { 0 } else { db_limit },
                                 ..Default::default() };
-        let mut it = match Iter::new_ext(lmgr, self.env.schema, Some(&mut f), Some(sort), Some(opt), attr_mask, numbers) {
+        let mut it = match PIter::open(lmgr, self.env.schema, self.descr.manage_deleted, &mut f, sort, opt, attr_mask,
+                                       numbers) {
             Ok(it) => Some(it),
             Err(_) => {
                 self.display(LVL_CRIT, b"Error retrieving list of candidates from database. Policy run cancelled.");
@@ -1434,7 +1488,7 @@ impl PolicyInfo {
 
     /// fill_workers_queue
     #[allow(clippy::too_many_arguments)]
-    fn fill_workers_queue(&self, param: &RunParam, lmgr: &mut Lmgr, it: &mut Option<Iter>, opt: &mut IterOpt,
+    fn fill_workers_queue(&self, param: &RunParam, lmgr: &mut Lmgr, it: &mut Option<PIter>, opt: &mut IterOpt,
                           sort: (u32, Sort), f: &mut Filter, attr_mask: AttrMask, last_sort_time: &mut i64,
                           cur_count: &mut u32, total_count: &mut u32) -> Pass {
         let s0 = self.rs().queue.stats();
@@ -1462,7 +1516,7 @@ impl PolicyInfo {
                 Ok(None) => {
                     // end of this request
                     let i = it.as_ref().expect("an iterator");
-                    let selected = i.result_count() as u32;
+                    let selected = i.result_count().unwrap_or(*cur_count);
                     let cursor = match i.cursor() {
                         Ok(c) => Some(c),
                         Err(DB_NOT_SUPPORTED) => None,
@@ -1517,7 +1571,8 @@ impl PolicyInfo {
                             md_update < {start} ", opt.list_count_max).as_bytes());
                     }
                     *cur_count = 0;
-                    match Iter::new_ext(lmgr, self.env.schema, Some(f), Some(sort), Some(*opt), attr_mask, numbers) {
+                    match PIter::open(lmgr, self.env.schema, self.descr.manage_deleted, f, sort, *opt, attr_mask,
+                                      numbers) {
                         Ok(i) => *it = Some(i),
                         Err(rc) => {
                             self.display(LVL_CRIT, format!("Error {rc} retrieving list of candidates from database. \
@@ -2067,9 +2122,38 @@ impl PolicyInfo {
             self.ack(AS_ERROR, &e.item.attrs, e.item.targeted);
             return;
         }
+        // (not C's) the action found another entry at the path: nothing
+        // was done, the entry is skipped and tagged invalid (the next scan
+        // or changelog record puts it right)
+        if e.after_action == PostAction::NotSame {
+            if !self.descr.manage_deleted {
+                self.invalidate_entry(lmgr, &e.item.id);
+            }
+            self.ack(AS_MOVED, &e.item.attrs, e.item.targeted);
+            return;
+        }
         self.log_action_success(&e.prev, e.rule, e.fileset, e.time_save);
-        if !self.descr.manage_deleted && e.after_action == PostAction::Update {
-            self.update_entry(lmgr, &e.item.id, &e.fresh);
+        let removed = |s: &Self, r: Result<(), i32>| if let Err(rc) = r {
+            s.display(LVL_CRIT, format!("Error {rc} removing entry from database.").as_bytes());
+        };
+        if self.descr.manage_deleted {
+            // the other actions are ignored for removed entries
+            if matches!(e.after_action, PostAction::RmOne | PostAction::RmAll) {
+                removed(self, lamplighter_listmgr::remove::soft_remove_discard(lmgr, &e.item.id));
+            }
+        } else {
+            match e.after_action {
+                PostAction::None | PostAction::NotSame => {}
+                PostAction::Update => self.update_entry(lmgr, &e.item.id, &e.fresh),
+                PostAction::RmOne => {
+                    // the last name: from the database's attributes
+                    let last = e.prev.has(ATTR_INDEX_NLINK) && e.prev.nlink <= 1;
+                    removed(self, lamplighter_listmgr::write::remove(lmgr, &e.item.id, Some(&e.item.attrs), last));
+                }
+                PostAction::RmAll => {
+                    removed(self, lamplighter_listmgr::write::remove(lmgr, &e.item.id, Some(&e.item.attrs), true));
+                }
+            }
         }
         self.ack(AS_OK, &e.fresh, e.item.targeted);
     }

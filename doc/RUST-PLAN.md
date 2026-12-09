@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08); 6e, the actions that copy (the built-in copies, the `backup` and `lhsm` archives, the checks of outstanding actions), done (2026-12-08); 6f waits for the maintainer's review |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08); 6e, the actions that copy (the built-in copies, the `backup` and `lhsm` archives, the checks of outstanding actions), done (2026-12-08); 6f, the actions that delete, done (2026-12-08); 6g, the daemon, next |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -841,6 +841,38 @@ of 2026-12-07); each has a case that checks the correct result.
   maintainer's decision (2026-12-08), the Rust daemon refuses the run
   with a message naming the policy and the attributes to use instead.
   The correct result is C's without its run (`scan-cases/stage6c-dryrun.toml`).
+- **A deletion acted on whatever the path named** (stage 6f; the
+  maintainer's decision, 2026-12-08). C's `common.unlink`, `common.rmdir`
+  and `common.move` act on the entry's path as the database or the last
+  check had it: a file put in the place of the one the run selected
+  (renamed over it), or a directory put in the place of one above it,
+  was removed or moved instead (without a fresh check,
+  `pre_sched_match`/`post_sched_match = cache_only`, the window is the
+  whole run; with one, it is the time between the check and the action).
+  The Rust actions open the entry's directory, check the entry's identity
+  there (inode and filesystem key on POSIX, FID on Lustre) and remove or
+  move it relative to that directory (`unlinkat`, `renameat`); another
+  entry at the path is left alone, and the entry skipped and tagged
+  invalid for the next scan or changelog record
+  (`scan-cases/stage6f-delete.toml`, `scan-cases-lustre/stage6f-delete.toml`).
+- **A failed unlink or rmdir was "command execution failed"** (stage
+  6f). C's `common.unlink` and `common.rmdir` returned positive errnos,
+  which the run takes for a command's exit status: "Error applying action
+  on entry ...: command execution failed" for a directory not empty or a
+  parent that is not a directory. The error is given
+  (`scan-cases/stage6f-delete.toml`).
+- **POSIX runs left the names of the entries they removed** (stage 6f).
+  C's runs read the entries' names and parents in FID builds only, so in
+  a POSIX build ListMgr_Remove could not remove the entry's name ("WARNING:
+  missing attribute(s) to delete entry from NAMES: parent name"): each
+  entry a policy removed left its row in NAMES, and removing one name of
+  a hard link left both, until the next scan; and an update after a check
+  left the name alone, with a warning, when the policy used the name
+  ("missing attribute to update name information ... parent_id is not
+  set", in many runs). The Rust run reads them, removes and updates the
+  names; an alert's attributes then list the entry's parent in POSIX
+  builds too (stage 6c to 6f cases: a `[fix_all]` table, and the 6f
+  cases' corrections).
 
 ## Stage 5b: undefined behaviour in the C code
 

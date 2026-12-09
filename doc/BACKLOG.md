@@ -42,8 +42,10 @@ release.
    are done (2026-12-08; 6b fixed a C bug that ran a policy's actions
    under `--check-thresholds --target`, 6c one that stopped OST runs
    early, 6d one that kept checksums from detecting corruption without
-   xattrs); next is 6e, the actions that copy. Deleting actions (6f) wait for the maintainer's review of 6c to
-   6e. A 1.3.4 release comes when more of stage 6 is done.
+   xattrs); 6e, the actions that copy, and 6f, the actions that delete
+   (with the identity check before a removal, and a fix for the names
+   C's POSIX runs left in the database), are done too; next is 6g, the
+   daemon. A 1.3.4 release comes when more of stage 6 is done.
 2. **The maintainer's real-node test of the Policy Editor**
    (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for
    the Rust work. Phase D step 6 is archive on Lustre HSM, Phase F the

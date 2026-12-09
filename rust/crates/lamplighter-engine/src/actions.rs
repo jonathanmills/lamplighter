@@ -6,14 +6,19 @@
 // (common_log), src/modules/alerter.c, src/modules/checker.c,
 // src/modules/basic.c, src/modules/modeguard.c (enforce_mode) and
 // src/common/rbh_misc.c (print_attrs, create_parent_of, mkdir_recurse),
-// and common_actions.c's copies and mod_internal.c's builtin_copy (stage
-// 6e).
+// common_actions.c's copies and mod_internal.c's builtin_copy (stage 6e),
+// common_actions.c's unlink, rmdir and move, lhsm.c's release and remove
+// and backup.c's remove_executor (stage 6f).
 
-//! The actions of a policy run that change no data (stage 6d,
-//! doc/RUST-POLICY-RUNS.md): `common.log`, external commands, the
-//! status managers that wrap or follow an action (`checker`, `alerter`,
-//! `basic`) and `modeguard.enforce_mode` (a chmod). The others (copies,
-//! deletions, Lustre HSM, backup) are refused before a run starts.
+//! The actions of a policy run (stages 6d to 6f, doc/RUST-POLICY-RUNS.md):
+//! `common.log`, external commands, the status managers that wrap or
+//! follow an action (`checker`, `alerter`, `basic`, `backup`, `lhsm`),
+//! `modeguard.enforce_mode` (a chmod), the copies, the HSM requests, and
+//! the actions that delete (`common.unlink`, `common.rmdir`,
+//! `common.move`). Those act on the entry the run checked, not on a name:
+//! its directory is opened, the entry's identity checked there, and it is
+//! removed or moved relative to that directory; a path that names another
+//! entry now is left alone (the run skips the entry and tags it invalid).
 
 use crate::policy::PolicyInfo;
 use crate::run::{Ectx, ParamTable, PostAction};
@@ -30,19 +35,23 @@ use lamplighter_listmgr::fsinfo::EntryId;
 /// is refused before its run starts)
 pub fn action_translated(name: &[u8]) -> bool {
     const ALL: &[&[u8]] = &[b"common.log", b"alerter.alert", b"modeguard.enforce_mode", b"common.copy",
-                            b"common.sendfile", b"common.gzip"];
-    ALL.contains(&name) || (cfg!(feature = "lhsm") && name == b"lhsm.archive")
+                            b"common.sendfile", b"common.gzip", b"common.unlink", b"common.rmdir", b"common.move"];
+    const LHSM: &[&[u8]] = &[b"lhsm.archive", b"lhsm.release", b"lhsm.hsm_remove", b"lhsm.remove"];
+    ALL.contains(&name) || (cfg!(feature = "lhsm") && LHSM.contains(&name))
 }
 
 /// Whether a status manager's part in an action is translated: in Lustre
-/// builds, backup (with FIDs, as the C module) and lhsm too, for their
-/// archive only (`implements`); their releases and removals come with
-/// the deletions (6f)
+/// builds, backup (with FIDs, as the C module: its archive and the
+/// removal of deleted entries' copies; its release is shook's, not
+/// ported) and lhsm (archive, release, removal)
 pub fn sm_translated(name: &str, implements: &[u8]) -> bool {
+    let i = implements.to_ascii_lowercase();
     match name {
         "basic" | "checker" | "alerter" | "modeguard" => true,
-        "backup" => cfg!(all(feature = "lustre", feature = "fid")) && implements == b"archive",
-        "lhsm" => cfg!(feature = "lhsm") && implements == b"archive",
+        "backup" => cfg!(all(feature = "lustre", feature = "fid"))
+            && [b"archive".as_slice(), b"removed", b"deleted"].contains(&i.as_slice()),
+        "lhsm" => cfg!(feature = "lhsm")
+            && [b"archive".as_slice(), b"release", b"removed", b"deleted"].contains(&i.as_slice()),
         _ => false,
     }
 }
@@ -80,7 +89,7 @@ impl PolicyInfo {
         let rc = match action {
             Action::Function(name) => {
                 self.display(LVL_DEBUG, &cat!(format!("{}: action: ", id.to_str()).as_bytes(), name));
-                self.call_function(name, &id, &mut e.fresh, &e.params, &mut e.after_action)
+                self.call_function(name, &id, &mut e.fresh, &e.params, &mut e.after_action, true)
             }
             Action::Command(cmd) => {
                 let rule = e.rule.map(|r| &self.descr.rules[r]);
@@ -118,21 +127,29 @@ impl PolicyInfo {
         }
         #[cfg(feature = "lhsm")]
         if let (Some(i), Some("lhsm")) = (smi, sm_name) {
-            self.lhsm_action_cb(i, rc, e);
+            return self.lhsm_action_cb(i, rc, e);
         }
         rc
     }
 
     /// an action function, by name (refused before the run for the
-    /// others)
+    /// others). `own`: the entry's `fullpath` is its own path (not a
+    /// backend's copy, for the backup status manager)
     fn call_function(&self, name: &[u8], id: &EntryId, a: &mut AttrSet, params: &ParamTable,
-                     after: &mut PostAction) -> i32 {
+                     after: &mut PostAction, own: bool) -> i32 {
         match name {
             b"common.log" => self.common_log(id, a, params, after),
             b"alerter.alert" => self.alerter_alert(id, a, params),
             b"modeguard.enforce_mode" => self.modeguard_enforce_mode(id, a, after),
             #[cfg(feature = "lhsm")]
-            b"lhsm.archive" => self.lhsm_archive(id, params),
+            b"lhsm.archive" => self.lhsm_action(HUA_ARCHIVE, id, a, params),
+            #[cfg(feature = "lhsm")]
+            b"lhsm.release" => self.lhsm_action(HUA_RELEASE, id, a, params),
+            #[cfg(feature = "lhsm")]
+            b"lhsm.hsm_remove" | b"lhsm.remove" => self.lhsm_action(HUA_REMOVE, id, a, params),
+            b"common.unlink" => self.common_unlink(id, a, params, after, own),
+            b"common.rmdir" => self.common_rmdir(id, a, after, own),
+            b"common.move" => self.common_move(id, a, params, after, own),
             b"common.copy" => self.common_copy(a, params, after, 0),
             b"common.sendfile" => self.common_copy(a, params, after, CP_USE_SENDFILE),
             b"common.gzip" => self.common_copy(a, params, after, CP_COMPRESS),
@@ -141,8 +158,9 @@ impl PolicyInfo {
     }
 
     /// action_helper (mod_internal.c), for the status managers' executors;
-    /// `out`: where a command's first output line goes
-    fn action_helper(&self, action: &Action, name: &str, e: &mut Ectx, out: Option<&mut Vec<u8>>) -> i32 {
+    /// `out`: where a command's first output line goes; `own`: the entry's
+    /// `fullpath` is its own (as call_function)
+    fn action_helper(&self, action: &Action, name: &str, e: &mut Ectx, out: Option<&mut Vec<u8>>, own: bool) -> i32 {
         let id = e.item.id.clone();
         let log = &self.env.log;
         match action {
@@ -186,7 +204,7 @@ impl PolicyInfo {
             Action::Function(f) => {
                 logs::display(log, LVL_DEBUG, "action_helper",
                     &cat!(format!("{}: {name} action: ", id.to_str()).as_bytes(), f));
-                self.call_function(f, &id, &mut e.fresh, &e.params, &mut e.after_action)
+                self.call_function(f, &id, &mut e.fresh, &e.params, &mut e.after_action, own)
             }
             Action::None => {
                 logs::display(log, LVL_DEBUG, "action_helper", format!("{name}({}): noop", id.to_str()).as_bytes());
@@ -205,7 +223,7 @@ impl PolicyInfo {
         let smi = &self.env.schema.reg.instances[si as usize];
         e.after_action = PostAction::Update;
         let mut out = Vec::new();
-        let rc = self.action_helper(action, "check", e, Some(&mut out));
+        let rc = self.action_helper(action, "check", e, Some(&mut out), true);
         let t = now();
         crate::status::set_uint_info(smi, &mut e.fresh, CHECK_LAST_CHECK, t);
         if rc == 0 {
@@ -244,7 +262,7 @@ impl PolicyInfo {
             return -libc::EINVAL;
         };
         e.after_action = PostAction::Update;
-        let rc = self.action_helper(action, "alert", e, None);
+        let rc = self.action_helper(action, "alert", e, None, true);
         if rc != 0 {
             return rc;
         }
@@ -759,16 +777,40 @@ fn file_clone_attrs(tgt: &std::ffi::CStr, st: &libc::stat) -> i32 {
 
 #[cfg(all(feature = "lustre", feature = "fid"))]
 impl PolicyInfo {
-    /// backup_common_executor (the archive: the removal of deleted
-    /// entries' copies is refused before a run, until 6f)
+    /// backup_common_executor: the archive, or the removal of a deleted
+    /// entry's copy (the release is shook's, not ported: refused by the
+    /// configuration)
     fn backup_executor(&self, si: u32, action: &Action, e: &mut Ectx) -> i32 {
         let implements = self.descr.implements.clone().unwrap_or_default();
-        if implements != b"archive" {
-            logs::display(&self.env.log, LVL_CRIT, "Backup", &cat!(b"Operation not supported by status manager backup: '",
-                implements.as_slice(), b"'"));
-            return -libc::ENOTSUP;
+        match implements.as_slice() {
+            b"archive" => self.backup_copy(si, action, e),
+            b"removed" | b"deleted" => self.backup_remove(si, action, e),
+            _ => {
+                logs::display(&self.env.log, LVL_CRIT, "Backup", &cat!(
+                    b"Operation not supported by status manager backup: '", implements.as_slice(), b"'"));
+                -libc::ENOTSUP
+            }
         }
-        self.backup_copy(si, action, e)
+    }
+
+    /// remove_executor: the policy's action on the copy in the backend
+    /// (its path in place of the entry's)
+    fn backup_remove(&self, si: u32, action: &Action, e: &mut Ectx) -> i32 {
+        let env = self.env;
+        let smi = &env.schema.reg.instances[si as usize];
+        let fs_path = lamplighter_config::cstr(&env.g.fs_path).to_vec();
+        let id = e.item.id.clone();
+        let bkpath = crate::status::backup::remove_path(&env.log, smi, &env.sm_cfgs[si as usize], &id, &fs_path,
+                                                        &e.fresh);
+        let saved = (e.fresh.has(ATTR_INDEX_FULLPATH), e.fresh.fullpath.clone());
+        e.fresh.fullpath = bkpath;
+        e.fresh.mask.set_index(ATTR_INDEX_FULLPATH);
+        let rc = self.action_helper(action, "remove", e, None, false);
+        e.fresh.fullpath = saved.1;
+        if !saved.0 {
+            e.fresh.mask.std &= !(1 << ATTR_INDEX_FULLPATH);
+        }
+        rc
     }
 
     /// copy_executor and wrap_file_copy: the entry copied to the backend
@@ -811,7 +853,7 @@ impl PolicyInfo {
         e.fresh.fullpath = fspath.clone();
         e.fresh.mask.set_index(ATTR_INDEX_FULLPATH);
         let orig = std::mem::replace(&mut e.params, p);
-        let rc = self.action_helper(action, "copy", e, None);
+        let rc = self.action_helper(action, "copy", e, None, false);
         e.params = orig;
         e.fresh.fullpath = saved.1;
         if !saved.0 {
@@ -832,16 +874,30 @@ extern "C" {
     fn llapi_hsm_request(path: *const libc::c_char, request: *const libc::c_void) -> libc::c_int;
 }
 
+/// enum hsm_user_action
+#[cfg(feature = "lhsm")]
+const HUA_ARCHIVE: u32 = 10;
+#[cfg(feature = "lhsm")]
+const HUA_RELEASE: u32 = 12;
+#[cfg(feature = "lhsm")]
+const HUA_REMOVE: u32 = 13;
+
 #[cfg(feature = "lhsm")]
 impl PolicyInfo {
-    /// lhsm_action(HUA_ARCHIVE): an HSM archive request for the entry, to
-    /// the archive its parameters name (archive_id, else 0), the other
-    /// parameters passed to the copytool ("k=v,k2=v2")
-    fn lhsm_archive(&self, id: &EntryId, params: &ParamTable) -> i32 {
+    /// lhsm_action: an HSM request for the entry (archive, release,
+    /// remove), to the archive its parameters name (archive_id; for a
+    /// removal, else the entry's archive in the database; else 0), the
+    /// other parameters passed to the copytool ("k=v,k2=v2")
+    fn lhsm_action(&self, action: u32, id: &EntryId, a: &AttrSet, params: &ParamTable) -> i32 {
         const TAG: &str = "lhsm";
-        const HUA_ARCHIVE: u32 = 10;
         let log = &self.env.log;
+        let name = match action {
+            HUA_ARCHIVE => "ARCHIVE",
+            HUA_RELEASE => "RELEASE",
+            _ => "REMOVE",
+        };
         let archive_id = match params.get(b"archive_id") {
+            None if action == HUA_REMOVE => self.lhsm_archive_id(a).unwrap_or(0),
             None => 0,
             Some(v) => {
                 let n = lamplighter_config::cvt::str2int(&v);
@@ -856,7 +912,7 @@ impl PolicyInfo {
             }
         };
         let args = params.serialize_excl(true, &[b"archive_id"]);
-        logs::display(log, LVL_DEBUG, TAG, &cat!(format!("action ARCHIVE, fid={}, archive_id={archive_id}, \
+        logs::display(log, LVL_DEBUG, TAG, &cat!(format!("action {name}, fid={}, archive_id={archive_id}, \
             parameters='", id.to_str()).as_bytes(), args.as_slice(), b"'"));
         // the request: hsm_request (24 bytes), one hsm_user_item (32), the
         // data with its final NUL
@@ -866,7 +922,7 @@ impl PolicyInfo {
         {
             // SAFETY: a byte view of the u64 buffer, `total` bytes long at least
             let b = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 8) };
-            b[0..4].copy_from_slice(&HUA_ARCHIVE.to_ne_bytes());
+            b[0..4].copy_from_slice(&action.to_ne_bytes());
             b[4..8].copy_from_slice(&archive_id.to_ne_bytes());
             // hr_flags: 0
             b[16..20].copy_from_slice(&1u32.to_ne_bytes());
@@ -883,19 +939,41 @@ impl PolicyInfo {
         // SAFETY: a C string and a request built as liblustreapi's
         let rc = unsafe { llapi_hsm_request(croot.as_ptr(), buf.as_ptr() as *const libc::c_void) };
         if rc != 0 {
-            logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR performing HSM request(ARCHIVE, root=", root.as_slice(),
-                format!(", fid={}): {}", id.to_str(), crate::strerror(-rc)).as_bytes()));
+            logs::display(log, LVL_CRIT, TAG, &cat!(format!("ERROR performing HSM request({name}, root=").as_bytes(),
+                root.as_slice(), format!(", fid={}): {}", id.to_str(), crate::strerror(-rc)).as_bytes()));
         }
         rc
     }
 
-    /// lhsm_action_callback (archive): archiving after a request sent,
-    /// else the status read again from the filesystem
-    fn lhsm_action_cb(&self, si: u32, rc: i32, e: &mut Ectx) {
+    /// the entry's archive in the database (sm_attr_get "lhsm.archive_id")
+    fn lhsm_archive_id(&self, a: &AttrSet) -> Option<u32> {
+        let reg = &self.env.schema.reg;
+        let smi = reg.instances.iter().find(|i| i.sm.name == "lhsm")?;
+        // lhsm_info's first attribute: archive_id
+        let v = a.sm_info_of(smi.sm_info_offset)?;
+        String::from_utf8_lossy(lamplighter_config::cstr(v)).trim().parse::<u32>().ok()
+    }
+
+    /// lhsm_action_callback: an archive (asynchronous) is running after
+    /// its request, a release (synchronous) is done; when the request
+    /// failed, the status is read again from the filesystem. A removal's
+    /// entry leaves the database (SOFT_RM) after its request, or stays.
+    /// (rc, or an unsupported policy's error)
+    fn lhsm_action_cb(&self, si: u32, rc: i32, e: &mut Ectx) -> i32 {
         let env = self.env;
         let smi = &env.schema.reg.instances[si as usize];
+        let implements = self.descr.implements.clone().unwrap_or_default().to_ascii_lowercase();
+        match implements.as_slice() {
+            b"archive" | b"release" => {}
+            b"removed" | b"deleted" => {
+                e.after_action = if rc != 0 { PostAction::None } else { PostAction::RmOne };
+                return rc;
+            }
+            _ => return rc,
+        }
         if rc == 0 {
-            crate::status::set_status_attr(smi, &mut e.fresh, "archiving");
+            crate::status::set_status_attr(smi, &mut e.fresh,
+                if implements == b"archive" { "archiving" } else { "released" });
         } else {
             let fspath = env.fs.lock().unwrap_or_else(|x| x.into_inner()).fid_path(&e.item.id);
             let fs_path = lamplighter_config::cstr(&env.g.fs_path).to_vec();
@@ -905,5 +983,236 @@ impl PolicyInfo {
                                       &mut e.fresh);
         }
         e.after_action = PostAction::Update;
+        rc
+    }
+}
+
+// --- the actions that delete (stage 6f) ----------------------------------------
+
+/// What an entry's path names now: the safety rule of
+/// doc/RUST-POLICY-RUNS.md (act on the entry that was checked, not on a
+/// name)
+enum AtPath {
+    /// nothing: the entry is gone (C's ENOENT, ignored)
+    Gone,
+    /// the entry: its directory (open) and its name there
+    Same(DirFd, std::ffi::CString),
+    /// another entry (its id)
+    Other(String),
+}
+
+/// An open directory, closed when dropped
+struct DirFd(i32);
+
+impl Drop for DirFd {
+    fn drop(&mut self) {
+        // SAFETY: a descriptor this program opened, closed once
+        unsafe { libc::close(self.0) };
+    }
+}
+
+impl PolicyInfo {
+    /// The entry at `path`: its directory opened, its identity read there
+    /// (POSIX: inode number and the filesystem's key; Lustre: its FID);
+    /// or a negative errno
+    fn at_path(&self, id: &EntryId, path: &[u8]) -> Result<AtPath, i32> {
+        let path = lamplighter_config::cstr(path);
+        let (dir, name) = match path.iter().rposition(|&c| c == b'/') {
+            Some(0) => (b"/".as_slice(), &path[1..]),
+            Some(i) => (&path[..i], &path[i + 1..]),
+            None => return Err(-libc::EINVAL),
+        };
+        if name.is_empty() || name == b"." || name == b".." {
+            return Err(-libc::EINVAL);
+        }
+        let cdir = cpath(dir);
+        // SAFETY: open(2) on a NUL-terminated path
+        let fd = unsafe { libc::open(cdir.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        if fd < 0 {
+            let e = errno();
+            return if e == libc::ENOENT { Ok(AtPath::Gone) } else { Err(-e) };
+        }
+        let dirfd = DirFd(fd);
+        let cname = cpath(name);
+        #[cfg(not(feature = "fid"))]
+        let now = {
+            // SAFETY: a zeroed stat filled by fstatat(2) in an open directory
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatat(dirfd.0, cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                let e = errno();
+                return if e == libc::ENOENT { Ok(AtPath::Gone) } else { Err(-e) };
+            }
+            let fs_key = self.env.fs.lock().unwrap_or_else(|x| x.into_inner()).fs_key;
+            EntryId { fs_key, inode: st.st_ino as u64 }
+        };
+        #[cfg(feature = "fid")]
+        let now = {
+            // the name, in the directory opened (its descriptor's path)
+            let p = cat!(format!("/proc/self/fd/{}/", dirfd.0).as_bytes(), name);
+            match lamplighter_listmgr::lustre::path2fid(&self.env.log, &p) {
+                Ok(f) => f,
+                Err(rc) if rc == -libc::ENOENT => return Ok(AtPath::Gone),
+                Err(rc) => return Err(rc),
+            }
+        };
+        if now == *id {
+            Ok(AtPath::Same(dirfd, cname))
+        } else {
+            Ok(AtPath::Other(now.to_str()))
+        }
+    }
+
+    /// The path names another entry than the one the run checked: nothing
+    /// done, the entry skipped and tagged invalid (PostAction::NotSame)
+    fn not_same(&self, id: &EntryId, path: &[u8], other: &str, what: &str, after: &mut PostAction) -> i32 {
+        self.display(LVL_EVENT, &cat!(b"'", lamplighter_config::cstr(path), format!("' is no longer entry {} \
+            (it is now {other}): not {what}; entry skipped and tagged invalid", id.to_str()).as_bytes()));
+        *after = PostAction::NotSame;
+        0
+    }
+
+    /// unlink or rmdir of the entry at `path`, if it is still that entry
+    /// (`own`; else the path as given, as C: a backend's copy):
+    /// Ok(true) done or gone, Ok(false) another entry there, or a negative
+    /// errno
+    fn remove_entry(&self, id: &EntryId, path: &[u8], dir: bool, own: bool, after: &mut PostAction) -> Result<bool, i32> {
+        let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
+        if !own {
+            let c = cpath(path);
+            // SAFETY: unlinkat(2) on a NUL-terminated path
+            if unsafe { libc::unlinkat(libc::AT_FDCWD, c.as_ptr(), flags) } != 0 && errno() != libc::ENOENT {
+                return Err(-errno());
+            }
+            return Ok(true);
+        }
+        match self.at_path(id, path)? {
+            AtPath::Gone => Ok(true),
+            AtPath::Other(other) => {
+                self.not_same(id, path, &other, "removed", after);
+                Ok(false)
+            }
+            AtPath::Same(dirfd, name) => {
+                // SAFETY: unlinkat(2) of a name in an open directory
+                if unsafe { libc::unlinkat(dirfd.0, name.as_ptr(), flags) } != 0 && errno() != libc::ENOENT {
+                    return Err(-errno());
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// common_unlink: the entry's name removed (one name less in the
+    /// database), or the entry tagged invalid (`invalidate_dbentry`, for
+    /// the next scan or changelog record to put right). (C returned
+    /// positive errnos, which the run logged as "command execution
+    /// failed": the error is given as such.)
+    fn common_unlink(&self, id: &EntryId, a: &mut AttrSet, params: &ParamTable, after: &mut PostAction,
+                     own: bool) -> i32 {
+        *after = PostAction::Update;
+        if !a.has(ATTR_INDEX_FULLPATH) {
+            return -libc::EINVAL;
+        }
+        let invalidate = params.get(b"invalidate_dbentry")
+            .is_some_and(|v| lamplighter_config::cvt::str2bool(&v) > 0);
+        let path = a.fullpath.clone();
+        match self.remove_entry(id, &path, false, own, after) {
+            Err(rc) => return rc,
+            Ok(false) => return 0,
+            Ok(true) => {}
+        }
+        if invalidate {
+            a.mask.set_index(ATTR_INDEX_INVALID);
+            a.invalid = true;
+            *after = PostAction::Update;
+        } else {
+            *after = PostAction::RmOne;
+        }
+        0
+    }
+
+    /// common_rmdir: the directory removed (and the entry from the
+    /// database). The filesystem's root is never removed (not C's: C
+    /// removed it when a policy selected it, as an empty directory; on a
+    /// mount point, rmdir fails with EBUSY).
+    fn common_rmdir(&self, id: &EntryId, a: &AttrSet, after: &mut PostAction, own: bool) -> i32 {
+        *after = PostAction::Update;
+        if !a.has(ATTR_INDEX_FULLPATH) {
+            return -libc::EINVAL;
+        }
+        if own && *id == self.env.fs.lock().unwrap_or_else(|x| x.into_inner()).root_id {
+            self.display(LVL_MAJOR, &cat!(b"'", lamplighter_config::cstr(&a.fullpath),
+                b"' is the filesystem's root: not removed"));
+            return -libc::EBUSY;
+        }
+        match self.remove_entry(id, &a.fullpath.clone(), true, own, after) {
+            Err(rc) => rc,
+            Ok(false) => 0,
+            Ok(true) => {
+                // no hard links for directories
+                *after = PostAction::RmAll;
+                0
+            }
+        }
+    }
+
+    /// common_move: the entry renamed to `targetpath` (its directory made
+    /// as needed); the database gets its new parent, name and path
+    fn common_move(&self, id: &EntryId, a: &mut AttrSet, params: &ParamTable, after: &mut PostAction, own: bool) -> i32 {
+        const MOVE_TAG: &str = "move";
+        let target = params.get(b"targetpath");
+        let (Some(target), true) = (target, a.has(ATTR_INDEX_FULLPATH)) else {
+            self.cp_log(LVL_MAJOR, b"Missing mandatory attribute to perform move operation (fullpath or targetpath)");
+            *after = PostAction::Update;
+            return -libc::EINVAL;
+        };
+        let target = lamplighter_config::cstr(&target).to_vec();
+        *after = PostAction::Update;
+        let rc = self.create_parent_of(&target);
+        if rc != 0 && rc != -libc::EEXIST {
+            return rc;
+        }
+        // the target's directory id
+        let dir = match target.iter().rposition(|&c| c == b'/') {
+            None => b".".to_vec(),
+            Some(0) => b"/".to_vec(),
+            Some(i) => target[..i].to_vec(),
+        };
+        let dir_id = match self.env.fs.lock().unwrap_or_else(|x| x.into_inner()).path2id(&self.env.log, &dir) {
+            Ok(d) => d,
+            Err(rc) => return rc,
+        };
+        let src = lamplighter_config::cstr(&a.fullpath).to_vec();
+        logs::display(&self.env.log, LVL_DEBUG, MOVE_TAG, &cat!(b"rename('", src.as_slice(), b"', '",
+            target.as_slice(), b"')"));
+        let ctarget = cpath(&target);
+        let moved = if own {
+            match self.at_path(id, &src) {
+                Err(rc) => Err(rc),
+                // (C's rename then failed with ENOENT)
+                Ok(AtPath::Gone) => Err(-libc::ENOENT),
+                Ok(AtPath::Other(other)) => return self.not_same(id, &src, &other, "moved", after),
+                // SAFETY: renameat(2) of a name in an open directory
+                Ok(AtPath::Same(dirfd, name)) => if unsafe {
+                    libc::renameat(dirfd.0, name.as_ptr(), libc::AT_FDCWD, ctarget.as_ptr())
+                } != 0 { Err(-errno()) } else { Ok(()) },
+            }
+        } else {
+            let csrc = cpath(&src);
+            // SAFETY: rename(2) on NUL-terminated paths
+            if unsafe { libc::rename(csrc.as_ptr(), ctarget.as_ptr()) } != 0 { Err(-errno()) } else { Ok(()) }
+        };
+        if let Err(rc) = moved {
+            logs::display(&self.env.log, LVL_MAJOR, MOVE_TAG, &cat!(b"rename('", src.as_slice(), b"', '",
+                target.as_slice(), format!("') failed: {}", crate::strerror(-rc)).as_bytes()));
+            return rc;
+        }
+        // its new parent, name and path
+        a.parent_id = dir_id;
+        a.mask.set_index(ATTR_INDEX_PARENT_ID);
+        a.name = target.rsplit(|&c| c == b'/').next().unwrap_or(&target).to_vec();
+        a.mask.set_index(ATTR_INDEX_NAME);
+        a.fullpath = target;
+        a.mask.set_index(ATTR_INDEX_FULLPATH);
+        0
     }
 }

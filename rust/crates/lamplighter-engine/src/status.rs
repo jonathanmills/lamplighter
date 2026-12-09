@@ -851,6 +851,24 @@ pub(crate) mod backup {
         cfg_of(cfg).compress
     }
 
+    /// remove_executor's path: the copy's path in the backend, from the
+    /// database, or else guessed (and logged)
+    pub(crate) fn remove_path(log: &LogState, smi: &SmInstance, cfg: &SmConfig, id: &EntryId, fs_path: &[u8],
+                              a: &AttrSet) -> Vec<u8> {
+        if let Some(p) = bk_path_of(smi, a) {
+            return p.to_vec();
+        }
+        let lvl = if a.has(ATTR_INDEX_TYPE) && lamplighter_config::cstr(&a.type_).eq_ignore_ascii_case(b"file") {
+            LVL_EVENT
+        } else {
+            LVL_VERB
+        };
+        let p = backend_path_for(log, smi, &cfg_of(cfg), id, fs_path, a, false);
+        logs::display(log, lvl, TAG, &cat!(format!("No backend path is set for {}, guess it could be '", id.to_str())
+            .as_bytes(), p.as_slice(), b"'"));
+        p
+    }
+
     /// set_backup_status(STATUS_UNKNOWN): no status (C's set_status_attr
     /// with NULL clears it)
     fn clear_status(smi: &SmInstance, a: &mut AttrSet) {

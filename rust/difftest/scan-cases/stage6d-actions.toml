@@ -13,6 +13,14 @@
 # parses them with an uninitialised GError, doc/RUST-PLAN.md, stage 5b).
 
 
+# C's POSIX policy runs did not read the entries' parents: an update
+# after a check left the entry's name alone, with a warning, when the
+# policy used the name (doc/RUST-PLAN.md; Rust reads them, stage 6f)
+[fix_all]
+fixed = "C's POSIX policy runs did not read the entries' parents: an update after a check left the entry's name alone, with a warning, when the policy used the name; Rust reads them and updates the name"
+[fix_all.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+
 [[case]]
 name = "actions: a periodic trigger, then again"
 tree = "act1"
@@ -431,7 +439,9 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
@@ -460,13 +470,17 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    alert_show_attrs = yes;"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
 run_clock = true
 logfiles = ["report", "alerts"]
 args = ["--run=alert", "--target=all"]
+[case.step.fix_ref]
+logfiles = [['^(Path:     ".*")$', "\\1\nParent:   <parent>"]]
 
 [[case]]
 name = "actions: alerter: batched"
@@ -485,7 +499,9 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 0;"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
@@ -510,13 +526,17 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 0;\n    alert_show_attrs = yes;"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
 run_clock = true
 logfiles = ["report", "alerts"]
 args = ["--run=alert", "--target=all"]
+[case.step.fix_ref]
+logfiles = [['^(Path:     ".*")$', "\\1\nParent:   <parent>"]]
 
 [[case]]
 name = "actions: alerter: batches of 2"
@@ -535,7 +555,9 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 2;"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
@@ -560,7 +582,9 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 0;"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
@@ -585,7 +609,9 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["action_params { title = \"stale data\"; }", "action_params { title = \"stale data\"; alert = maybe; }"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
@@ -610,7 +636,9 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["action_params { title = \"stale data\"; }", "action_params { title = \"stale data\"; alert = CLEAR; }"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]
@@ -635,7 +663,9 @@ echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
 ln -s old.dat lnk
 """
 replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["    rule stale {", "    rule stale {\n        action = cmd(\"/src/rust/difftest/act.sh {path} {title}\");"]]
-log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
 [[case.step]]
 args = ["--scan", "--once"]
 [[case.step]]

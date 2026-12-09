@@ -6,7 +6,7 @@
 //! The daemon (see main.rs), POSIX or Lustre: the scan and the changelog
 //! readers, one-shot (--once) or as a daemon, which runs until a signal
 //! ends it; and the policies' trigger checks (--check-thresholds, stage
-//! 6b). Policy runs that act are not translated yet (refused). What lives
+//! 6b) and the policy runs (6c to 6f). What lives
 //! as long as the daemon (the configuration, the schema, the entry
 //! processor and the scanner) is 'static, for the daemon's detached
 //! threads.
@@ -520,10 +520,9 @@ pub fn main() {
         Vec::new()
     };
     let once = once || flags & policy::RUNFLG_ONCE != 0;
-    // not translated yet: the actions that copy or delete data and the
-    // status managers that drive them (6e, 6f), the runs on deleted
-    // entries (6f), the test module's scheduler, and the daemon's periodic
-    // checks of outstanding actions (6g)
+    // not translated: the actions and status managers that are not ported
+    // (shook's), the test module's scheduler; not yet: the daemon's
+    // periodic checks of outstanding actions (6g)
     let acting = flags & (policy::RUNFLG_CHECK_ONLY | policy::RUNFLG_DRY_RUN) == 0;
     let runcfgs = loaded.runcfg.clone().unwrap_or_default();
     for r in &runs {
@@ -534,7 +533,7 @@ pub fn main() {
                 let implements = descr.implements.as_deref().unwrap_or(b"");
                 if !lamplighter_engine::actions::sm_translated(name, implements) {
                     eprintln!("lamplighter (Rust, test-only): the '{}' actions of the '{name}' status manager are \
-                        not translated yet (stage 6e or 6f)", String::from_utf8_lossy(implements));
+                        not translated", String::from_utf8_lossy(implements));
                     std::process::exit(95);
                 }
             }
@@ -543,17 +542,12 @@ pub fn main() {
             for a in actions {
                 if let lamplighter_config::policies::Action::Function(f) = a {
                     if !lamplighter_engine::actions::action_translated(f) {
-                        eprintln!("lamplighter (Rust, test-only): the action '{}' is not translated yet (stage 6e \
-                            or 6f)", String::from_utf8_lossy(f));
+                        eprintln!("lamplighter (Rust, test-only): the action '{}' is not translated",
+                            String::from_utf8_lossy(f));
                         std::process::exit(95);
                     }
                 }
             }
-        }
-        if flags & policy::RUNFLG_CHECK_ONLY == 0 && descr.manage_deleted {
-            eprintln!("lamplighter (Rust, test-only): the runs of policies on deleted entries are not translated yet \
-                (stage 6f)");
-            std::process::exit(95);
         }
         // a run sorted by last_mdchange: C's run cannot read that value, so
         // it skipped every entry (incomplete metadata) and never acted.

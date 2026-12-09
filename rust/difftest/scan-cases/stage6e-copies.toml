@@ -11,6 +11,14 @@
 # side left it (`tree_files`). Compared as in stage6d-actions.toml.
 
 
+# C's POSIX policy runs did not read the entries' parents: an update
+# after a check left the entry's name alone, with a warning, when the
+# policy used the name (doc/RUST-PLAN.md; Rust reads them, stage 6f)
+[fix_all]
+fixed = "C's POSIX policy runs did not read the entries' parents: an update after a check left the entry's name alone, with a warning, when the policy used the name; Rust reads them and updates the name"
+[fix_all.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+
 [[case]]
 name = "copies: common.copy"
 tree = "cp1"

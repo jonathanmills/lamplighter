@@ -148,7 +148,7 @@ next starts. The first three cannot change a file.
    (`doc/RUST-PLAN.md`), one of them in what a run on an OST selects; a
    third, the `last_mdchange` sort, is refused (below).
    Runs that act are still refused (exit 95), as are the runs of
-   policies on deleted entries (their SOFT_RM listing comes with 6f) and
+   policies on deleted entries (their SOFT_RM listing came with 6f) and
    the test module's `test.sleeper` scheduler.
    **Decided (the maintainer, 2026-12-08):** a policy sorted by
    `last_mdchange` (which the configuration accepts) never acts in C: the
@@ -244,9 +244,10 @@ next starts. The first three cannot change a file.
    come with 6g. **6e is done.**
 6. **6f, actions that delete.** `common.unlink`, `common.rmdir` (empty
    and recursive policies), `common.move`, `lhsm` release and remove,
-   `backup` remove, the templates' purge policies. **Starts only after
-   the maintainer has reviewed 6c to 6e and this sub-stage's test list.**
-   **Proposed test list (for review).** Every case side by side with C
+   `backup` remove, the templates' purge policies. Started at the
+   maintainer's word (2026-12-08), after the gate on 6c to 6e and this
+   test list.
+   **The test list.** Every case side by side with C
    (v1.2.0), comparing the tree left after the run (what was removed,
    what stayed), the database (entries removed, names removed, SOFT_RM),
    the logs, the report file and the exit code.
@@ -287,6 +288,50 @@ next starts. The first three cannot change a file.
    - *End to end:* the templates' purge policies and a purge policy
      written by the Policy Editor (its `render.py` output), run on a
      sandbox tree, dry run then real, C and Rust.
+
+   **Done (2026-12-08).** `lamplighter-engine/src/actions.rs`:
+   `common.unlink` (and `invalidate_dbentry`), `common.rmdir`,
+   `common.move` (the target's directories made, the database given the
+   new parent, name and path), `lhsm.release` and `lhsm.hsm_remove` (the
+   HSM request; the callback: `released`, or the status read again; a
+   removal's entry dropped from SOFT_RM, or kept after a failure; the
+   archive id from the database), and `backup`'s removal of deleted
+   entries' copies (the policy's action on the copy's path in the
+   backend, guessed when the database has none). The safety rules below:
+   unlink, rmdir and move open the entry's directory, check the entry's
+   identity there (inode and filesystem key, or FID) and act relative to
+   it; another entry at the path is left alone, the entry skipped and
+   tagged invalid; the filesystem's root is never removed (EBUSY). The run
+   (`run.rs`): the results that remove an entry (one name, or all) from
+   the database, or from SOFT_RM for the policies on deleted entries,
+   whose candidates come from SOFT_RM (`lhsm_remove`, `backup_remove`).
+   Harness (scantest.py): `own_trees`, each side a tree of its own, built
+   and changed by the same commands; ids shown as the paths they name
+   (logs, log files, the database, the backend's copies); `{tree}` in
+   arguments; `fix_ref` substitutions limited to n lines; a file's
+   `[fix_all]` corrections; files hashed without touching their access
+   times (a policy run checks them after). Compared with C (v1.2.0): 14
+   POSIX cases, 48 steps (`scan-cases/stage6f-delete.toml`: the cleanup
+   template, limits, user, group, fileclass and file targets, entries
+   changed after the scan, `invalidate_dbentry`, the identity check, an
+   unlink error, the rmdir template, directories with entries, the root,
+   the recursive template, `common.move` and its identity check, a Policy
+   Editor purge policy end to end) and 7 Lustre cases, 30 steps
+   (`scan-cases-lustre/stage6f-delete.toml`: pool and OST targets, the
+   FID identity check, the root, `lhsm` release and a failed release, the
+   removal of deleted entries' archives with its delay and a failed
+   request, `backup`'s removal of deleted entries' copies). Dry-run
+   steps run on the tripwire; so do the HSM requests (no call that
+   changes the tree). Three C bugs fixed (doc/RUST-PLAN.md): the identity
+   check (decided), positive errnos from unlink and rmdir, and the names
+   POSIX runs left behind (which also corrects warnings in the 6c to 6e
+   POSIX cases: their files' `[fix_all]`).
+   **Differences from the list:** the root is never a run's candidate in
+   C (not in a POSIX database; on Lustre, never selected): the cases show
+   it kept, and the Rust refusal (EBUSY) is a guard those comparisons do
+   not reach. `backup`'s release exists only with shook, not ported, so
+   it has no case. A move onto an existing name replaces it, as C's
+   rename does (the action is C's).
 
 7. **6g, the daemon.** The periodic checks of outstanding actions
    (`check_actions_interval`), with a C bug fixed: C never moved the time
