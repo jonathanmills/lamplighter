@@ -66,6 +66,7 @@ usage: ./devenv.sh COMMAND
   mkp       build the Checkmk extension package into ../checkmk/dist/
   shots     render pages in headless Chromium; screenshots go to .shots/
   rust-test cargo tests, crate licences and the Rust-vs-C side-by-side tests
+  nodekit-test  the test-node kit (rust/nodekit) end to end on the fake Lustre
   all       up + build + data + scan + test + webui-test
   sql       open a MariaDB shell on the Robinhood database
   shell     open a shell in the Rocky 9.7 workbench
@@ -141,6 +142,11 @@ PY
         wb /devenv/engine/build.sh >/dev/null || exit 1
         wb make -s -C /build/lamplighter/rust check || exit 1
         wb bash /src/rust/difftest/run.sh "$@"
+        ;;
+    nodekit-test)
+        # the test-node kit (stage 6h), every phase and its refusals, on the
+        # fake Lustre; needs rust-test's Lustre builds
+        wb bash /src/rust/nodekit/devtest.sh
         ;;
     test)
         python3 tools/check_names.py || exit 1   # the naming rule (bin: lux-, else lamplighter)

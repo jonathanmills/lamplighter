@@ -376,54 +376,76 @@ next starts. The first three cannot change a file.
    fixes go on `rust/6-policies` and a new kit follows. Stages 5c and
    5d on the node were driven live; from 6h on, each round trip is one
    kit version, so the kit must stop safely on its own.
-   - *The kit* (`rust/nodekit/`): built on the build host, never on the
-     node; one tarball with the Rust test daemon (Lustre build), the C
-     reference engine (v1.2.0, Lustre build) and one driver script,
-     `nodekit.sh`. No network, no Claude, nothing installed system-wide;
-     every phase a separate command the maintainer chooses to run, which
-     prints what it will do and waits for a yes. It is run end to end in
-     the devenv (the fake Lustre) before any version is handed over,
-     with tests of its refusals (below).
-   - *Phases.* `check`: read-only (versions, the mount, database access,
-     changelog users); writes nothing. `dryrun`: copies the production
-     database into two scratch databases on the node's MariaDB (enough
-     room: the maintainer, 2026-12-09), reading production only; then C
-     and Rust `--dry-run` on each of the site's real policies, each
-     engine on its own copy; compares logs, reports and the candidates
-     selected. `sandbox`: real actions, only in
-     `<fs>/lamplighter-rusttest`: two identical trees (C acts on one,
-     Rust on the other), generated policies whose scope is that tree,
-     scanned into the scratch databases; purge (`common.unlink`),
-     `common.rmdir`, `common.move`, the identity check, limits and
-     targets, the Policy Editor's purge output. `daemon` (optional): both
-     daemons briefly in follow mode with a periodic policy on the
-     sandbox, each with a changelog user of its own, registered for the
-     test. `cleanup`: drops the scratch databases, removes the sandbox,
-     deregisters the test changelog users.
+   - *The kit* (`rust/nodekit/`, built 2026-12-09; not yet run on the
+     node): `build.sh` on the build host (never the node) makes one
+     tarball with the Rust test daemon (Lustre build, with Lustre/HSM as
+     configure builds it), the tripwire shim (`c/sqllog.so`) and the
+     driver, `nodekit.py` (Python 3.12, as the node runs), with SHA-256
+     sums. The reference is the node's installed C engine (as in 5c.4 and
+     5d on the node): the engine the site runs. No network, no Claude,
+     nothing installed system-wide; every phase a separate command the
+     maintainer chooses to run, which prints what it will do and waits
+     for "yes". `devtest.sh` (`devenv.sh nodekit-test`) runs every phase
+     and the refusals end to end on the fake Lustre, against the C
+     reference's Lustre build, before any version is handed over.
+   - *Phases.* `check`: read-only (versions, the configuration and which
+     policies a dry run compares, the filesystem, the database account,
+     the tripwire's self-test). `dryrun`: copies the production database
+     (`mysqldump --single-transaction`, read only) into two scratch
+     databases on the node's MariaDB (enough room: the maintainer,
+     2026-12-09); then C and Rust `--run=<policy> --target=all --dry-run
+     --once` on each of the site's policies, each engine on its own copy,
+     on one clock (`LL_FAKE_TIME`); compares the logs (the candidates
+     selected, at DEBUG), report and alert files. `sandbox`: real actions,
+     only in `<fs>/lamplighter-rusttest`: two identical trees (C acts on
+     one, Rust on the other), each scanned (a partial scan) into a fresh
+     scratch database whose schema C made; then a dry run of a purge
+     (`common.unlink`), a purge limited by `max-count`, the removal of
+     empty directories (`common.rmdir`), a move (`common.move`), a rescan,
+     a purge after a file was put in the place of one the scan saw (the
+     identity check: compared as an expected difference), a rescan; each
+     step compares the logs, the report, the trees and NAMES. `daemon`:
+     the same trees scanned, then both engines as daemons with a purge
+     every 5 s, ended by SIGTERM. `cleanup`: drops the scratch databases
+     the kit made, removes the sandbox if it made it. No changelog user is
+     registered (the readers were compared on the node in 5c.4 and 5d).
+     Not in the kit: user, group and OST targets, and the Policy Editor's
+     purge output (compared on the stand-in in 6b and 6f).
    - *No HSM.* The test filesystem has no HSM (the maintainer,
-     2026-12-09). The kit never issues an HSM request: it refuses any
-     configuration that names the `lhsm` or `backup` status managers or
-     their actions in `sandbox` and `daemon`, and in `dryrun` it skips
-     such policies (listed in the report as skipped), although a dry run
-     never reaches an action. `lhsm` and `backup` stay proven on the
-     stand-in only (6e, 6f), which is enough to ship (question 7,
-     decided: the release notes say so).
-   - *Refusals (fail closed).* The kit stops, before running anything,
-     when: a database it would write is the production one (by name and
-     by its `FS_Path`/`FS_Key` variables), or exists and was not made by
-     the kit; a generated policy's scope is not inside the sandbox tree
-     (checked on the parsed configuration, with the engines'
-     `--test-syntax`); the sandbox is not on the filesystem under test,
-     or already exists and was not made by the kit; a `dryrun` command
-     line lacks `--dry-run`. On the first unexpected result in a phase,
-     it stops and reports; it never retries or improvises.
+     2026-12-09). The kit never issues an HSM request: the policies it
+     generates use none, and in `dryrun` it leaves out the site's
+     policies that name the `lhsm` or `backup` status managers or their
+     actions (listed in the report as skipped), although a dry run never
+     reaches an action. `lhsm` and `backup` stay proven on the stand-in
+     only (6e, 6f), which is enough to ship (question 7, decided: the
+     release notes say so).
+   - *Guards (fail closed).* The tripwire (`c/sqllog.c`, loaded into
+     every engine run): in `dryrun`, any call that would change anything
+     below the filesystem's root aborts the engine; in `sandbox` and
+     `daemon`, changes are let through only strictly below each side's
+     tree (`LL_TRIPWIRE_ALLOW`: never the tree itself, never through
+     `..`). The kit writes only databases named `<prefix>_*` that it made
+     (recorded in `<prefix>_meta`), never the production one's name; it
+     uses the sandbox only when absent or marked as its own, directly in
+     the filesystem's root, on the same device. A side's database holds
+     only what the partial scan of its tree found, and the generated
+     policies are scoped to that tree. On the first unexpected result a
+     phase stops and reports; it never retries or improvises.
    - *Reports.* Each phase writes a directory and a tarball: a summary
-     (PASS/FAIL per comparison) and the diffs. Before writing, it
-     replaces the filesystem name, host names, user and group names, and
-     paths outside the sandbox with placeholders (the project's rule: no
-     site or host names), so a report can be attached to an issue as it
-     is, after the maintainer has read it. A GitHub issue template ("6h
-     node report") gives reports one shape.
+     (PASS, EXPECT, SKIP, DIFF per comparison), the diffs, and scrubbed
+     copies of the engines' configurations and logs (the raw ones stay
+     in the work directory on the node). Scrubbed: the filesystem's path
+     and fsname, the MGS NIDs, host names, the database server and names,
+     user and group names, and each component of a path outside the
+     sandbox (hashed with a salt kept on the node, with a map back), so
+     a report can be attached to an issue as it is, after the maintainer
+     has read it. A GitHub issue template ("6h node report") gives
+     reports one shape.
+   - *Found while building it, on the stand-in:* after `common.move`, C
+     and Rust alike keep the entry's old name in NAMES next to the new
+     one until the next scan (Lustre builds), so a later run may report
+     either path; the kit rescans after the move. Not changed: the
+     behaviour is C's.
 9. **6i, ship.** The Rust `lamplighter` replaces the C binary, after the
    soak (question 5).
 

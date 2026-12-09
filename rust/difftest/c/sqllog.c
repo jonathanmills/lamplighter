@@ -324,22 +324,53 @@ int statfs64(const char *path, struct statfs64 *buf)
  * prints "TRIPWIRE: <call> <path>" on stderr and aborts the process: a dry
  * run must change nothing in the filesystem (stage 6c). Paths relative to
  * a directory descriptor are resolved through /proc/self/fd.
+ *
+ * With $LL_TRIPWIRE_ALLOW also set to a directory, changes strictly below
+ * it (never to that directory itself) are let through: the test-node kit's
+ * sandbox (rust/nodekit, stage 6h), where real actions run while the rest
+ * of the filesystem stays under the tripwire. A path with a ".."
+ * component is never let through.
  */
 #include <fcntl.h>
 #include <sys/types.h>
 #include <sys/time.h>
 
+/* 1 when path is t or below it (strictly below, with `strict`) */
+static int below_dir(const char *path, const char *t, int strict)
+{
+    size_t n = strlen(t);
+
+    while (n > 1 && t[n - 1] == '/')
+        n--;
+    if (strncmp(path, t, n) != 0)
+        return 0;
+    return path[n] == '/' || (!strict && path[n] == '\0');
+}
+
+static int has_dotdot(const char *path)
+{
+    const char *p = path;
+
+    while ((p = strstr(p, "..")) != NULL) {
+        if ((p == path || p[-1] == '/') && (p[2] == '\0' || p[2] == '/'))
+            return 1;
+        p += 2;
+    }
+    return 0;
+}
+
 static int below_tripwire(const char *path)
 {
     const char *t = getenv("LL_TRIPWIRE");
-    size_t n;
+    const char *allow = getenv("LL_TRIPWIRE_ALLOW");
 
     if (t == NULL || path == NULL)
         return 0;
-    n = strlen(t);
-    while (n > 1 && t[n - 1] == '/')
-        n--;
-    return strncmp(path, t, n) == 0 && (path[n] == '\0' || path[n] == '/');
+    if (!below_dir(path, t, 0))
+        return 0;
+    if (allow != NULL && allow[0] == '/' && below_dir(path, allow, 1) && !has_dotdot(path))
+        return 0;
+    return 1;
 }
 
 static void at_path(int dirfd, const char *name, char *out, size_t len)

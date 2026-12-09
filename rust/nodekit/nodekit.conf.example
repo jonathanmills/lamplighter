@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# nodekit's settings (copy to nodekit.conf next to nodekit.py). See README.md.
+
+[nodekit]
+# the site's Lamplighter configuration for the filesystem under test: read
+# only (the kit copies it, with its %include files inlined, for its runs)
+config = /etc/lamplighter.d/FSNAME.conf
+
+# the installed C engine: the reference
+c_engine = /usr/sbin/lamplighter
+
+# a MariaDB option file ([client] user, password, host) for an account
+# that can read the production database and create and drop databases
+# named <scratch_prefix>_* (README.md: the grants)
+mysql_defaults = /root/.nodekit.my.cnf
+
+# the scratch databases' prefix: the kit only ever writes, and drops,
+# databases it made with this prefix
+scratch_prefix = lamplighter_nodekit
+
+# reports, logs and the scrub map (stays on the node)
+work_dir = /var/tmp/lamplighter-nodekit
+
+# the sandbox: <fs_path>/<sandbox_name>, made and removed by the kit
+sandbox_name = lamplighter-rusttest
+
+# dryrun: only these policies (comma-separated); empty: every policy the
+# configuration defines, but those of an HSM (lhsm, backup), never run
+policies =
+
+# the longest one engine run may take, in seconds
+timeout = 3600
+
+# daemon: how long each engine runs as a daemon before SIGTERM
+daemon_seconds = 60
