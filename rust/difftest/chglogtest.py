@@ -36,7 +36,7 @@ MKDIR and CREAT records, whose p= is the master FID.
 
 Usage: chglogtest.py --engine DIR [--cand BIN] [--only NAME]
   DIR: a C build with Lustre and changelogs (src/robinhood/lamplighter),
-  e.g. build_current_lustre.sh's /build/current-lustre
+  e.g. the engine reference's /build/reference/v1.2.0-lustre
   BIN: the Rust daemon (src/bin/lamplighter, Lustre build), which
   then reads the records and rescans; the first scan stays C's (--alter-db)
 """

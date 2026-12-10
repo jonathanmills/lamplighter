@@ -459,8 +459,9 @@ next starts. The first three cannot change a file.
    `--handle-events`, `--diff`), each compared with C; the daemon built
    as a binary and installed in place of C's, with the modules
    (`librbh_mod_*`) gone (built in); shook refused with a message. From
-   1.4.0 the node kit carries its own C reference (built from `v1.3.4`),
-   since the node's installed engine is then Rust.
+   1.4.0 the node kit runs a C reference unpacked from the 1.3.4 package
+   (`c_engine`, `c_libdir`), since the node's installed engine is then
+   Rust. **Done: released as 1.4.0.**
 
 ## How a run that changes files is compared
 

@@ -272,14 +272,14 @@ RUN_STARTS: list[int] = []
 # on the running clock compares with "now" minus each, whose second
 # depends on when each side computed it
 RUN_AGES: list[int] = []
-DURATION = re.compile(r"\b(\d+)\s*([smhdw])\b")
+CFG_DURATION = re.compile(r"\b(\d+)\s*([smhdw])\b")
 UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 
 def case_ages(case: dict) -> list[int]:
     """the durations in the case's configuration edits, in seconds"""
     text = " ".join(str(r) for pair in case.get("replace", []) for r in pair)
-    return sorted({int(n) * UNIT[u] for n, u in DURATION.findall(text)})
+    return sorted({int(n) * UNIT[u] for n, u in CFG_DURATION.findall(text)})
 
 
 def run_times(line: str) -> str:

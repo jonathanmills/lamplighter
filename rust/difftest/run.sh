@@ -210,11 +210,11 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
         --cand "${SCAN_CANDIDATE:-$target-lustre/release/lamplighter}" "$here"/scan-cases-lustre/*.toml
 
     # The daemon's changelog processing, checked by its result on replayed
-    # changelog records (migrations to another MDT): the current C engine,
-    # Lustre build, then the Rust daemon (stage 5c), which reads the records
-    # and rescans after C's first scan
-    bash "$here/build_current_lustre.sh" "$src"
-    python3.12 "$here/chglogtest.py" --engine /build/current-lustre
-    python3.12 "$here/chglogtest.py" --engine /build/current-lustre \
+    # changelog records (migrations to another MDT): the C engine's Lustre
+    # build (the engine reference: the C sources left the tree in 1.4.0),
+    # then the Rust daemon (stage 5c), which reads the records and rescans
+    # after C's first scan
+    python3.12 "$here/chglogtest.py" --engine "/build/reference/$etag-lustre"
+    python3.12 "$here/chglogtest.py" --engine "/build/reference/$etag-lustre" \
         --cand "${SCAN_CANDIDATE:-$target-lustre/release/lamplighter}"
 fi
