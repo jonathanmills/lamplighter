@@ -410,6 +410,15 @@ impl Registry {
         }
     }
 
+    /// module_get_scheduler: is "<module>.<scheduler>" a known scheduler?
+    pub fn scheduler_exists(&mut self, log: &LogState, name: &[u8]) -> bool {
+        let Some(dot) = name.iter().position(|&c| c == b'.') else { return false };
+        match self.module_get(log, &name[..dot]) {
+            Some(Module { schedulers: Some(a), .. }) => a.iter().any(|x| x.as_bytes() == name),
+            _ => false,
+        }
+    }
+
     /// create_sm_instance: the instance index, or None when the status
     /// manager cannot be loaded or does not fit.
     pub fn create_instance(&mut self, log: &LogState, pol_name: &[u8], sm_name: &[u8]) -> Option<u32> {

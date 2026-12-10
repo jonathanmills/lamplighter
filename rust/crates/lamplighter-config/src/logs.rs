@@ -31,6 +31,7 @@
 //! name from a configuration reload ([`set_file_name`]) takes effect.
 
 use std::io::Write;
+use crate::cat;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -216,6 +217,15 @@ struct Streams {
     syslog_priority: i32,
     syslog_facility: i32,
     syslog_opened: bool,
+    /// log_config.batch_alert_max, alert_show_attrs
+    batch_alert_max: i32,
+    alert_show_attrs: bool,
+    /// alert_batching, and the filesystem the batched alerts are about
+    batching: bool,
+    batch_fs: Vec<u8>,
+    /// alert_list: (title, [(entry, info)]), the newest title first
+    alerts: Vec<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)>,
+    alert_count: u32,
 }
 
 static STREAMS: Mutex<Streams> = Mutex::new(Streams {
@@ -230,6 +240,12 @@ static STREAMS: Mutex<Streams> = Mutex::new(Streams {
     syslog_priority: 0,
     syslog_facility: 0,
     syslog_opened: false,
+    batch_alert_max: 1,
+    alert_show_attrs: false,
+    batching: false,
+    batch_fs: Vec::new(),
+    alerts: Vec::new(),
+    alert_count: 0,
 });
 
 fn streams() -> MutexGuard<'static, Streams> {
@@ -385,6 +401,8 @@ fn initialize_logs(program: &[u8], cfg: &crate::modules::LogConfig) {
     g.names = [cfg.log_file.clone(), cfg.report_file.clone(), cfg.alert_file.clone(), cfg.changelogs_file.clone()];
     g.syslog_priority = cfg.syslog_priority;
     g.syslog_facility = cfg.syslog_facility;
+    g.batch_alert_max = cfg.batch_alert_max;
+    g.alert_show_attrs = cfg.alert_show_attrs;
     init_log_descr(&mut g, Which::Log, &cfg.log_file, cfg.syslog_facility);
     init_log_descr(&mut g, Which::Report, &cfg.report_file, cfg.syslog_facility);
     if !cfg.alert_file.is_empty() {
@@ -579,6 +597,136 @@ pub fn report(state: &LogState, msg: &[u8]) {
     let mut g = streams();
     display_line(&mut g, state, Which::Report, None, msg);
     g.s[Which::Report as usize].flush();
+}
+
+/// RaiseAlert(title, body): the title, then the body, as "ALERT" lines of
+/// the alert file (when one is set), flushed at once so no alert is lost.
+///
+/// C also mailed the alert to `alert_mail` when set. Lamplighter raises no
+/// system alerts (the maintainer's decision, 2026-12-08,
+/// doc/RUST-POLICY-RUNS.md, question 2): the alert file keeps its line,
+/// and `alert_mail` is not used.
+pub fn alert(state: &LogState, title: &[u8], body: &[u8]) {
+    let mut g = streams();
+    if g.names[Which::Alert as usize].is_empty() {
+        return;
+    }
+    display_line(&mut g, state, Which::Alert, Some(b"ALERT"), title);
+    display_line(&mut g, state, Which::Alert, Some(b"ALERT"), body);
+    g.s[Which::Alert as usize].flush();
+}
+
+// --- alert batching (Alert_StartBatching, RaiseEntryAlert, FlushAlerts) ---------
+
+/// Alert_StartBatching: entry alerts are gathered into one summary until
+/// end_alert_batching (or batch_alert_max of them), unless
+/// batch_alert_max is 1. `fs_path`: the filesystem they are about.
+pub fn start_alert_batching(fs_path: &[u8]) {
+    let mut g = streams();
+    if g.batch_alert_max == 1 {
+        return;
+    }
+    g.batching = true;
+    g.batch_fs = fs_path.to_vec();
+}
+
+/// Alert_EndBatching: the gathered alerts written as their summary
+pub fn end_alert_batching(state: &LogState) {
+    let mut g = streams();
+    if g.batching {
+        g.batching = false;
+        flush_alerts(&mut g, state);
+    }
+}
+
+/// A reload's batch_alert_max: the gathered alerts are written first
+pub fn set_batch_alert_max(state: &LogState, v: i32) {
+    let mut g = streams();
+    if g.batching {
+        flush_alerts(&mut g, state);
+    }
+    g.batch_alert_max = v;
+}
+
+/// RaiseEntryAlert(alert_name, alert_string, entry_path, entry_info): an
+/// alert about an entry, gathered when batching, else written at once
+/// (RaiseAlert). Never mailed: see alert().
+pub fn entry_alert(state: &LogState, fs_path: &[u8], name: &[u8], alert_string: &[u8], path: &[u8], info: &[u8]) {
+    let mut g = streams();
+    if g.batching {
+        let title = if name.is_empty() { cat!(b"unnamed alert ", alert_string) } else { name.to_vec() };
+        // Alert_Add
+        let k = match g.alerts.iter().position(|(t, _)| *t == title) {
+            Some(k) => k,
+            None => {
+                g.alerts.insert(0, (title, Vec::new()));
+                0
+            }
+        };
+        g.alerts[k].1.push((path.to_vec(), info.to_vec()));
+        g.alert_count += 1;
+        if g.batch_alert_max > 1 && g.alert_count >= g.batch_alert_max as u32 {
+            flush_alerts(&mut g, state);
+        }
+        return;
+    }
+    let title = cat!(b"Lamplighter alert (", fs_path, b" on ", g.machine.clone(), b"): ",
+        if name.is_empty() { b"entry matches alert rule".as_slice() } else { name });
+    let body = if g.alert_show_attrs {
+        cat!(b"Entry: ", path, b"\nAlert condition: ", alert_string, b"\nEntry info:\n", info)
+    } else {
+        cat!(b"Entry: ", path, b"\nAlert condition: ", alert_string, b"\n")
+    };
+    drop(g);
+    alert(state, &title, &body);
+}
+
+/// FlushAlerts: the summary of the gathered alerts in the alert file (C
+/// also mailed it to alert_mail: not used, see alert())
+fn flush_alerts(g: &mut Streams, state: &LogState) {
+    if g.alert_count == 0 {
+        return;
+    }
+    // SAFETY: localtime_r with valid pointers.
+    let (y, mo, d, h, mi, sec) = unsafe {
+        let t = now() as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        (1900 + tm.tm_year, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+    };
+    let mut c = cat!(format!("Date: {y:04}/{mo:02}/{d:02} {h:02}:{mi:02}:{sec:02}\nProgram: ").as_bytes(),
+        g.prog.clone(), format!(" (pid {})\nHost: ", std::process::id()).as_bytes(), g.machine.clone(),
+        b"\nFilesystem: ", g.batch_fs.clone(), b"\n");
+    c.extend_from_slice(b"\n===== alert summary ====\n\n");
+    c.extend_from_slice(format!("{} alerts:\n", g.alert_count).as_bytes());
+    for (t, l) in &g.alerts {
+        c.extend_from_slice(&cat!(format!("\t* {} ", l.len()).as_bytes(), t, b"\n"));
+    }
+    for (t, l) in &g.alerts {
+        c.extend_from_slice(&cat!(b"\n==== alert '", t, b"' ====\n\n"));
+        for (e, info) in l {
+            c.extend_from_slice(&cat!(e, b"\n"));
+            if g.alert_show_attrs {
+                c.extend_from_slice(&cat!(b"Entry info:\n", info, b"\n"));
+            }
+        }
+    }
+    g.alerts.clear();
+    g.alert_count = 0;
+    if g.names[Which::Alert as usize].is_empty() {
+        return;
+    }
+    if g.s[Which::Alert as usize].kind == Kind::Syslog {
+        display_line(g, state, Which::Alert, Some(b"ALERT"), b"=== ALERT REPORT ===");
+        // (as C: the empty piece after the last newline is a line too)
+        for line in c.split(|&b| b == b'\n') {
+            display_line(g, state, Which::Alert, Some(b"ALERT"), line);
+        }
+    } else {
+        display_line(g, state, Which::Alert, Some(b"ALERT"), &cat!(b"=== ALERT REPORT ===\n", c));
+    }
+    display_line(g, state, Which::Alert, Some(b"ALERT"), b"=== END OF ALERT REPORT ===");
+    g.s[Which::Alert as usize].flush();
 }
 
 /// Whether a changelogs_file is set

@@ -70,7 +70,7 @@ come from redesign that Rust makes less risky.
 | 3L | `rust/3l-lustre` | The Lustre parts of `lux-du` and `lux-find` (FIDs, stripes, pools, project ids), compared with the C Lustre build without a Lustre filesystem (see below) | reads the database only | done (merged); not yet run on a real Lustre |
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
-| last | | Policy runs and their actions | deletes data | |
+| 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08); 6e, the actions that copy (the built-in copies, the `backup` and `lhsm` archives, the checks of outstanding actions), done (2026-12-08); 6f, the actions that delete, done (2026-12-08); 6g, the daemon, done (2026-12-09); 6h, the test node, next |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -722,6 +722,171 @@ of 2026-12-07); each has a case that checks the correct result.
   read only when the type was unknown, and the entry missed the
   fileclasses that use it. The Rust code reads it for files and
   directories, as C's comment says.
+- **A scheduler list with spaces lost schedulers** (stage 6a). C split a
+  policy's `schedulers` list with strtok_r and skipped only the spaces
+  before each name: `"common.max_per_run , common.rate_limit"` named a
+  scheduler `common.max_per_run ` that could not be loaded (an error
+  with an empty message), and a name of spaces alone
+  (`"common.max_per_run, ,common.rate_limit"`) ended the list there,
+  silently dropping the schedulers after it. The Rust code trims each
+  name and skips empty ones; the correct result is C's on the list
+  written without those spaces (`cases/stage6a.toml`, and the fuzzer).
+- **A scheduler that could not be loaded gave a stale error** (stage
+  6a). C logs "Failed to load scheduler '...'" and returns EINVAL
+  without a message of its own, so the error printed whatever an
+  earlier scheduler left in the buffer: after `common.max_per_run`
+  without its (optional) `max_per_run` block, "Missing configuration
+  block 'max_per_run'", which is not the error. The Rust error has the
+  empty message C intends (`cases/stage6a.toml`, and the fuzzer).
+- **`--check-thresholds` with a `--target` ran the policy's actions**
+  (stage 6b; the most serious found so far). C's targeted run honours the
+  check-only flag only for a usage level (`--target-usage`) on the
+  filesystem, an OST or a pool: for any other target (`all` without a
+  level, a user, group, file or fileclass) it fell through to the real
+  run, and the run loop never looks at the flag. Shown in the devenv:
+  `lamplighter --check-thresholds=cleanup --target=all --once` executed
+  `common.log` on every matching file ("2 successful actions"); with a
+  purge policy it would have deleted them. In Rust a check never reaches
+  an action: without a level, it says there is nothing to check
+  (`scan-cases/stage6b-triggers.toml`, against C given a level, on which
+  it is right).
+- **"Current usage max" and `MaxUsage` were wrong** (stage 6b). For a
+  filesystem trigger C kept the highest usage ever seen (`if (tmp_usage >
+  last_usage)`, never reset), so after a purge brought the usage down a
+  daemon went on reporting the old peak until restarted; for an OST or
+  pool trigger it kept the usage of the last one checked, an OST under
+  the threshold after those over it. The Rust check records the highest
+  usage of the targets it checked this time (daemon case with a usage
+  that drops; Lustre OST and pool cases).
+- **User and group triggers on an entry percentage never fired** (stage
+  6b). C read `*_threshold_cntpct` through the threshold union's count
+  (the double's bits: about 4.6e18 entries), in the report's filter and
+  its messages. It is a percentage of the filesystem's entries (statfs),
+  as for the filesystem's trigger; the correct result is C's with the
+  equivalent counts (`fix_replace`).
+- **A low threshold over a user's or group's usage wrapped a counter**
+  (stage 6b). With `low_threshold_*` above the usage (allowed by the
+  configuration), C subtracted anyway: "18446744073709551613 files to be
+  processed". Nothing is to be processed.
+- **A warning lacked its newline** (stage 6b): "Duplicate arguments for
+  --run and --check-thresholds ... Assuming --check-thresholds=..." had
+  no final newline, and the next log line was glued to it.
+- **A run on an OST could stop early, believing its target reached**
+  (stage 6c). C computes a file's blocks on an OST (BlocksOnOST) with
+  an unsigned subtraction of the OST's index in the file's layout from
+  the file's full stripes: for a file with fewer full stripes than that
+  index, it wrapped around (12297829382473033728 blocks for a 4-byte
+  file striped over three OSTs), so a run targeting that OST counted the
+  file as freeing more than any target and stopped, leaving the OST over
+  its threshold. The OST holds none of such a file (or only its partial
+  last stripe, when that falls on it). Lustre case with the file as the
+  run's last candidate, so both sides act on the same entries.
+- **The "could not reach the target" warning printed the wrong blocks**
+  (stage 6c). For a target in blocks on the target devices (an OST or
+  pool run), C's message gave the blocks done and the target's plain
+  block count (0) instead: "104 blocks in target device/0 targeted". It
+  gives the target devices' blocks done and targeted (Lustre cases).
+- **`common.sendfile` failed, or not, as a stale errno said** (stage
+  6e). C took sendfile()'s return value, the count of bytes copied, for an
+  error code, and returned -errno: the action failed with whatever error
+  an earlier call left ("Failed to sendfile(...): Resource temporarily
+  unavailable"), or succeeded when errno happened to be 0 ("Failed to
+  sendfile(...): Success"); a failed copy kept its data but got no owner,
+  mode or times. It also made a single call (sendfile copies at most
+  2 GiB) and asked fallocate() for 0 bytes for an empty file (EINVAL). The
+  Rust copy loops until the whole file is copied. The correct result is
+  C's `common.copy` (`scan-cases/stage6e-copies.toml`).
+- **A compressed copy back always failed** (stage 6e). With `copyback`
+  and `compress`, C flushed the zlib stream that reads the compressed
+  source (gzflush on a read stream, which zlib refuses) after writing the
+  data: "compression error", the action counted as failed. The stream is
+  only closed (`scan-cases/stage6e-copies.toml`).
+- **A backup archive overwrote a copy already in the backend** (stage
+  6e). For a new entry, C's check found an existing copy where the new
+  one goes and logged "ERROR: new entry ... already exists in the
+  backend?! errno=0, Success", but returned -errno, 0: the archive went
+  on and replaced that copy. The archive fails (EEXIST) and the copy is
+  left as it was (`scan-cases-lustre/stage6e-backup.toml`).
+- **Negative `archive_id`s were taken, or failed unlogged** (stage 6e).
+  C's lhsm took `archive_id = -2` (its value is -ENOENT, "no archive_id")
+  for no archive id and archived to archive 0, and gave other negative
+  numbers back as the action's error, with no message. Every negative id
+  is "Invalid archive_id '...': index expected"
+  (`scan-cases-lustre/stage6e-lhsm.toml`).
+- **A compressed copy was synced before its end was written** (stage
+  6e, not visible in a test). C called fdatasync() on the target before
+  closing the compression stream, which writes the stream's last data: a
+  crash after the action could lose the end of an archived copy that was
+  reported done. The stream is closed, then the target synced.
+- **A status manager's attributes never reached an action's command**
+  (stage 6d). C loads only the attributes of the standard placeholders
+  (`{path}`, `{size}`... : params_mask) for a policy run, so a command
+  naming a status manager's attribute (`{output}`, `{checksum.output}`)
+  always got an empty value. The checksum policy's own command
+  (`lamplighter-cksum.sh '{output}' '{path}'`) never received the
+  previous checksum: without xattrs (`LAMPLIGHTER_CKSUM_XATTR=""`, or a
+  filesystem without user xattrs) every check was "new cksum" and a
+  corrupted file (same size and time, other contents) passed, its new
+  checksum recorded. Rust reads those attributes for the run: an unchanged
+  file is "cksum OK", a corrupted one fails, keeping its previous checksum
+  (seen in the devenv). Cases: `act.sh` printing the values it receives,
+  and the checksum script's messages (`scan-cases/stage6d-actions.toml`).
+- **A policy sorted by `last_mdchange` never acted** (stage 6c). The
+  configuration accepts `lru_sort_attr = last_mdchange`, but C's run
+  cannot read that attribute when it checks an entry again ("Cannot
+  determine if sort criteria value changed (missing attribute
+  'last_mdchange'): skipping entry"), so every entry was skipped and
+  counted as an error. Fixing it would make such policies start acting
+  (deleting, for a purge) after the switch to Rust, so, by the
+  maintainer's decision (2026-12-08), the Rust daemon refuses the run
+  with a message naming the policy and the attributes to use instead.
+  The correct result is C's without its run (`scan-cases/stage6c-dryrun.toml`).
+- **A deletion acted on whatever the path named** (stage 6f; the
+  maintainer's decision, 2026-12-08). C's `common.unlink`, `common.rmdir`
+  and `common.move` act on the entry's path as the database or the last
+  check had it: a file put in the place of the one the run selected
+  (renamed over it), or a directory put in the place of one above it,
+  was removed or moved instead (without a fresh check,
+  `pre_sched_match`/`post_sched_match = cache_only`, the window is the
+  whole run; with one, it is the time between the check and the action).
+  The Rust actions open the entry's directory, check the entry's identity
+  there (inode and filesystem key on POSIX, FID on Lustre) and remove or
+  move it relative to that directory (`unlinkat`, `renameat`); another
+  entry at the path is left alone, and the entry skipped and tagged
+  invalid for the next scan or changelog record
+  (`scan-cases/stage6f-delete.toml`, `scan-cases-lustre/stage6f-delete.toml`).
+- **A failed unlink or rmdir was "command execution failed"** (stage
+  6f). C's `common.unlink` and `common.rmdir` returned positive errnos,
+  which the run takes for a command's exit status: "Error applying action
+  on entry ...: command execution failed" for a directory not empty or a
+  parent that is not a directory. The error is given
+  (`scan-cases/stage6f-delete.toml`).
+- **POSIX runs left the names of the entries they removed** (stage 6f).
+  C's runs read the entries' names and parents in FID builds only, so in
+  a POSIX build ListMgr_Remove could not remove the entry's name ("WARNING:
+  missing attribute(s) to delete entry from NAMES: parent name"): each
+  entry a policy removed left its row in NAMES, and removing one name of
+  a hard link left both, until the next scan; and an update after a check
+  left the name alone, with a warning, when the policy used the name
+  ("missing attribute to update name information ... parent_id is not
+  set", in many runs). The Rust run reads them, removes and updates the
+  names; an alert's attributes then list the entry's parent in POSIX
+  builds too (stage 6c to 6f cases: a `[fix_all]` table, and the 6f
+  cases' corrections).
+- **The checks of outstanding actions ran at every trigger pass** (stage
+  6g). C's trigger loop never moved the time of its last check
+  (`last_action_check`), so once the first `check_actions_interval` was
+  over it checked the policy's outstanding actions (every entry in its
+  `status_current`, read again from the filesystem) at every pass of the
+  triggers, every second with a one-second trigger. The Rust loop checks
+  once per interval (`scan-cases-lustre/stage6g-daemon.toml`).
+- **A reload did not shorten the wait between trigger passes** (stage
+  6g). C's `policy_run_cfg_reload` updates the triggers' check intervals
+  but its call to `policy_module_update_check_interval` is commented out
+  (a FIXME): the daemon went on waiting the old GCD of the intervals, so
+  an interval cut from an hour to a second still waited out the hour.
+  The Rust reload updates the wait of every running policy
+  (`scan-cases/stage6g-daemon.toml`).
 
 ## Stage 5b: undefined behaviour in the C code
 

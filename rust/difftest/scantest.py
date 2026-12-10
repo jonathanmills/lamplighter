@@ -19,7 +19,12 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # optional: changes to difftest.conf for the case
     [[case.step]]
     run = "rm a/f"         # optional: shell, in the tree, before the scan
-    args = ["--scan", "--once"]    # the engine's arguments (-f added)
+    reset_tree = true      # optional: the tree as it was before the
+                           # reference's step, for the candidate's (modes,
+                           # times, entries created: actions that change the
+                           # tree, stage 6d on)
+    args = ["--scan", "--once"]    # the engine's arguments (-f added;
+                                   # "{tree}": the side's tree)
     signal = "TERM"        # optional: send this signal `after` seconds,
     after = 1.5            # on the real clock; then only the exit code,
     keep = ["^SigHdlr"]    # the log lines matching `keep` and the
@@ -43,6 +48,14 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     logfiles = ["log"]     # optional: files in {logs} whose contents are
                            # compared after the step (normalized as the
                            # log; on the real clock, the lines `keep` selects)
+    logs_dirs = ["copy"]   # optional (case): directories made in each side's
+                           # {logs} before the case (targets for copies)
+    copies = ["copy"]      # optional: directories of {logs} whose entries
+                           # are compared after the step (path, type, mode,
+                           # owner, size, mtime, contents' SHA-1): what the
+                           # actions wrote outside the tree (stage 6e)
+    tree_files = true      # optional: the tree's entries, as each side's
+                           # step left it, compared the same way
     queries = ["SELECT fileclass, COUNT(*) FROM ENTRIES GROUP BY fileclass"]
                            # optional, on the real clock: queries whose
                            # results are compared (timestamps vary there)
@@ -50,6 +63,9 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # with `fixed`: edits of the reference's
                            # configuration only, giving C an input on which
                            # it is right (the correct result)
+    fix_args = ["--check-thresholds", "--once"]
+                           # with `fixed`: the reference's arguments for the
+                           # step instead (an input on which C is right)
     fixed = "..."          # a C bug the Rust code fixes (doc/RUST-PLAN.md):
     expect = { rc = 0, log = ["..."], queries = ["..."] }
                            # then the candidate's parts named here (rc,
@@ -59,7 +75,9 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
     fix_ref = { log = [["^ExecCmd \\| las$", "ExecCmd | last"]] }
                            # or: C's part, with these substitutions made
                            # on each line (regex, replacement), is the
-                           # correct result (for a fix that changes a line)
+                           # correct result (for a fix that changes a line;
+                           # [regex, replacement, n]: on the first n lines
+                           # that match only)
 
 A step with an `open_db` reaches the database through a port that
 refuses connections until `open_db` opens it (then forwards to MariaDB):
@@ -115,6 +133,13 @@ A case's `projids` (the lines of $LL_FAKE_PROJIDS: "<path> <projid>" or
 a step's replace them from that step on. `hsm` does the same for the
 files' HSM states ($LL_FAKE_HSM: "<path> <states> <archive id>
 [<action>]" or "<path> err=<errno>"; no state when not listed).
+The HSM requests (llapi_hsm_request) are recorded in each side's
+{logs}/hsmreq (compare it with `logfiles`); the requests for the FIDs
+listed in the environment's hsmreq_err file ("<FID> <errno>", a case's
+`hsmreq_err` or a step's run writing it) fail. A daemon step's `shell`
+action may change the HSM states while the engine runs (writing
+/build/difftest-env/scan/hsm, stage 6g); the candidate starts from the
+states the reference started from.
 
 In daemon mode (no --once, a signal ends the run), the clears are
 compared too, and each side starts from the step's records alone (the
@@ -122,7 +147,45 @@ records a `changelog` action adds come while it runs).
 
 A case's `env` (a table) adds environment variables to both sides' runs
 (c/sqllog.c's LL_SLOW_DIR and LL_SLOW_SECS: a directory whose first
-reading is slow, a scan thread that hangs).
+reading is slow, a scan thread that hangs; LL_FAKE_STATFS: a filesystem's
+usage; c/fakelustre.c's LL_FAKE_OSTS and LL_FAKE_POOLS); "{logs}" in a
+value is each side's own directory.
+
+A policy run (stage 6c) waits on time(): C's rh_sleep() waits until the
+clock has moved, so a frozen clock never ends it. A step with `run_clock
+= true` starts both sides' clock at the step's second and lets it run
+($LL_FAKE_TIME="<second>+"); what then depends on the machine's timing
+is normalized: the run's duration and rates, the lines its waits and
+limit checks log (whether they come depends on how fast the workers
+were), and any number within two minutes after the step's second (times
+written then: the run's start and end, the entries' update times). Such
+a step also sets the tripwire ($LL_TRIPWIRE: the tree; `tripwire =
+false` to leave it off): c/sqllog.c aborts the process on any call that
+would change something in the tree (removing, renaming, linking,
+creating, changing modes, owners, times or xattrs, opening for writing),
+so a dry run that reaches an action fails the step. A step's `sql` (a
+list of statements) is run on both sides' databases before it (a
+maintenance date in VARS, for instance).
+
+Actions that delete (stage 6f): a case with `own_trees = true` gives
+each side a tree of its own (/build/scantree/<tree>-ref and -cand),
+built by the same `prepare`, changed by the same `run`s (with $SIDE set
+to "ref" or "cand", and $HSMREQ_ERR to that side's file of failing HSM
+requests); each side scans and acts on its own. The entry ids differ
+(inode numbers, the stand-in's FIDs), so everything compared shows an id
+as the path it names ("<id:sub/f>", "<id:.>" for the root: the path the
+side's tree had for that inode when last seen, before or after a step;
+hard links: the first name; which name the database gives such an
+entry depends on hashes of its ids: a case's `log_replace`, which then
+applies to every part compared, makes the names one), each side's tree
+as the case's tree path,
+and the database's name hashes (NAMES.pkn, made of ids) as "<sha1>";
+`.lustre` is left out of `tree_files`. Those cases need distinct sort
+times: entries that tie would come in either side's inode order.
+
+A file's `[fix_all]` table (`fixed`, `fix_ref`, `log_replace`) applies
+to each of its cases: a C bug that shows in all of them (its
+substitutions come after a step's own).
 
 A case's `log_replace` (a list of [regex, replacement]) is applied to
 both sides' logs: for what differs between the runs without being the
@@ -142,6 +205,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -180,7 +244,49 @@ CL_VARS = re.compile(r"^(CL_Last\w+\t\d+:\d+\.\d+):\d+\.\d+$", re.M)
 # depend on the threads' timing; and a worker logs its end after telling
 # it, so the process may exit first
 FLUSH_WAIT = re.compile(r"^EntryProc \| (Waiting for (entry processor pipeline flush|current operations to end): "
-                        r"|Pipeline worker thread #\d+ terminated$)")
+                        r"|Pipeline worker thread #\d+ terminated$)"
+                        # the one-shot statistics thread, detached: whether
+                        # it connects and logs this before the process
+                        # exits is the threads' timing (both engines)
+                        r"|^Main \| Statistics thread started$")
+# a policy run on the running clock (`run_clock`): the lines its waits and
+# limit checks log, and the rate limiter's (timing)
+RUN_TIMING = re.compile(r"^(\w+ \| (Waiting for the end of current pass: |End of current pass$|Limit potentially "
+                        r"reached |queue is empty$|requests: OK \+ in flight = |Policy is running \(started )"
+                        r"|adaptive_check_delay_us \||(enqueue_thr|sched_push|rate_limit) \|)")
+RUN_TIME = re.compile(r"(time=|aborted after )[^;]*;")
+RUN_RATE = re.compile(r"\([^()]*/sec\)")
+NUMBER = re.compile(r"\b\d{10}\b")
+CHILD = re.compile(r"Child \d+ terminated")
+# an alert summary's head (stage 6d): its date and the program's pid
+ALERT_DATE = re.compile(r"Date: \d{4}/\d\d/\d\d \d\d:\d\d:\d\d")
+ALERT_PID = re.compile(r"\(pid \d+\)")
+# the seconds the case's steps on the running clock started at, on the
+# faked clock and on the real one: C loads its modules with RTLD_DEEPBIND,
+# so their own calls to time() (the checker's and alerter's times) bypass
+# the shim and read the real clock (stage 6d)
+RUN_STARTS: list[int] = []
+
+
+def run_times(line: str) -> str:
+    """times written by a step on the running clock (this one's or an
+    earlier one's, still in the database)"""
+    return NUMBER.sub(lambda m: "<now>" if any(t <= int(m.group(0)) <= t + 120 for t in RUN_STARTS)
+                      else m.group(0), line)
+
+
+def run_clock_norm(lines: list[str], keep_order: bool = False) -> list[str]:
+    """what depends on timing in a step on the running clock"""
+    out = []
+    for line in lines:
+        if RUN_TIMING.match(line):
+            continue
+        line = RUN_RATE.sub("(<rate>/sec)", RUN_TIME.sub(r"\1<t>;", line))
+        line = ALERT_PID.sub("(pid <pid>)", ALERT_DATE.sub("Date: <date>", line))
+        out.append(run_times(CHILD.sub("Child <pid> terminated", line)))
+    return out if keep_order else sorted(out)
+
+
 # a log line is cut at 2048 bytes with its prefix, whose length varies
 # (process and thread ids): the cut is compared at a fixed length
 TRUNCATED = re.compile(r"^(.{1900}).*(\.\.\. <Line truncated\. Original size=\d+>)$")
@@ -297,6 +403,27 @@ def dump(side: str) -> list[str]:
     return text.replace(str(logs_dir(side)), "<logs>").splitlines()
 
 
+def mask_ctimes(side: str, lines: list[str]) -> list[str]:
+    """ENTRIES.last_mdchange (the ctime) as "<ctime>": in a `reset_tree`
+    step, putting the tree back for the candidate changes the ctimes (the
+    column's place from the table's columns: the dump has no header)"""
+    cols = [l.split("\t")[0] for l in mysql("-e", "SHOW COLUMNS FROM ENTRIES", db=DBS[side]).splitlines()]
+    if "last_mdchange" not in cols:
+        return lines
+    col, n = cols.index("last_mdchange"), len(cols)
+    out, section = [], None
+    for line in lines:
+        if line.startswith("== "):
+            section = line[3:]
+        elif section == "ENTRIES":
+            f = line.split("\t")
+            if len(f) == n:
+                f[col] = "<ctime>"
+                line = "\t".join(f)
+        out.append(line)
+    return out
+
+
 def normalize_log(text: str) -> list[str]:
     text = LOG_PREFIX.sub("", text)
     text = TMP_TABLE.sub("TMP_TABLE_<pid>", text)
@@ -371,15 +498,93 @@ def case_subst(case: dict, text: str) -> str:
     return text
 
 
+# own_trees (stage 6f): each side's inode -> path below its tree, as last
+# seen; the filesystem key of a POSIX database's ids
+IDMAP: dict[str, dict[int, str]] = {}
+FSKEY: dict[str, str] = {}
+FID_RE = re.compile(r"0x200000400:0x([0-9a-f]+):0x0")
+SHA1_RE = re.compile(r"\b[0-9a-f]{40}\b")
+
+
+def see_tree(side: str, tree: Path) -> None:
+    """the side's tree's entries, by inode (.lustre left out; a hard link:
+    its first name)"""
+    if not tree.exists():
+        # (a run removed it: the root is never acted on by the Rust engine)
+        return
+    seen: dict[int, str] = {os.lstat(tree).st_ino: "."}
+    for root, dirs, files in os.walk(tree):
+        if root == str(tree):
+            dirs[:] = [d for d in dirs if d != ".lustre"]
+        for n in sorted(dirs + files):
+            path = os.path.join(root, n)
+            ino = os.lstat(path).st_ino
+            rel = os.path.relpath(path, tree)
+            if ino not in seen or rel < seen[ino]:
+                seen[ino] = rel
+    IDMAP.setdefault(side, {}).update(seen)
+
+
+def own_ids(side: str, text: str, trees: dict[str, Path], case_tree: Path) -> str:
+    """an own_trees side's text: ids as paths, its tree as the case's"""
+    m = IDMAP.get(side, {})
+    name = lambda ino: f"<id:{m[ino]}>" if ino in m else None
+    text = FID_RE.sub(lambda x: name(int(x.group(1), 16)) or x.group(0), text)
+    if side not in FSKEY:
+        ids = mysql("-e", "SELECT id FROM ENTRIES LIMIT 1", db=DBS[side]).split()
+        if ids and ":" in ids[0] and not ids[0].startswith("0x"):
+            FSKEY[side] = ids[0].split(":")[0]
+    if side in FSKEY:
+        k = re.escape(FSKEY[side])
+        text = re.sub(rf"\b{k}:([0-9A-F]+)\b", lambda x: name(int(x.group(1), 16)) or x.group(0), text)
+        text = re.sub(rf"\b{k}/(\d+)\b", lambda x: name(int(x.group(1))) or x.group(0), text)
+    return text.replace(str(trees[side]), str(case_tree))
+
+
+def tree_state(tree: Path) -> dict[str, tuple[int, int, int]]:
+    """path below the tree -> (mode, atime, mtime) in ns, for reset_tree"""
+    out = {}
+    for root, dirs, files in os.walk(tree):
+        for n in dirs + files:
+            path = os.path.join(root, n)
+            st = os.lstat(path)
+            out[os.path.relpath(path, tree)] = (st.st_mode, st.st_atime_ns, st.st_mtime_ns)
+    return out
+
+
+def reset_tree(tree: Path, state: dict[str, tuple[int, int, int]]) -> None:
+    """the tree as `state` recorded it, for the candidate: what the
+    reference's actions created is removed, the modes and times they changed
+    are put back (the entries keep their inodes, the entry ids of a POSIX
+    database). Deleted entries cannot be brought back this way."""
+    import stat
+    now = tree_state(tree)
+    for rel in sorted(set(now) - set(state), key=len, reverse=True):
+        path = tree / rel
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    for rel, (mode, atime, mtime) in sorted(state.items(), key=lambda x: len(x[0]), reverse=True):
+        path = tree / rel
+        if not stat.S_ISLNK(mode):
+            os.chmod(path, stat.S_IMODE(mode))
+        os.utime(path, ns=(atime, mtime), follow_symlinks=False)
+
+
+# own_trees: one time for both sides' trees (set for the case)
+FREEZE: list[int] = []
+
+
 def freeze_atimes(tree: Path) -> None:
     import time
-    ahead = int(time.time()) + 86400
+    ahead = FREEZE[0] if FREEZE else int(time.time()) + 86400
     subprocess.run(["find", ".", "(", "-type", "d", "-o", "-type", "l", ")", "-execdir", "touch", "-h", "-a", "-d",
                     f"@{ahead}", "{}", "+"], cwd=tree, check=True)
 
 
 def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: str,
-        actions: list[dict] | None = None) -> tuple[int, str, str]:
+        actions: list[dict] | None = None, running: bool = False, tripwire: Path | None = None) -> tuple[int, str, str]:
     """Run an engine. With `actions` (signals, `open_db`, `clock`, `shell`,
     each after its delay and its `when`), on the real clock: each is done
     after its delay, counted from the previous one (the daemons poll for
@@ -391,14 +596,19 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     in a file of {logs} (or for the engine to end, or 10 seconds). `clock`
     moves this side's time() forward (c/sqllog.c reads the offset from
     $LL_TIME_OFFSET_FILE)."""
-    env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs", **CASE_ENV)
+    # (a case's `env` may name this side's {logs} directory)
+    env = dict(os.environ, LD_PRELOAD=SQL_SHIM, LD_LIBRARY_PATH=f"{ref}/src/modules/.libs",
+               **{k: v.replace("{logs}", str(logs_dir(side))) for k, v in CASE_ENV.items()})
     if LUSTRE_ENV:
         env.update(LUSTRE_ENV[side], LD_PRELOAD=f"{SQL_SHIM} {FAKE_LUSTRE}")
     env.pop("LL_SQL_LOG", None)
     env.pop("LL_TIME_OFFSET_FILE", None)
     args = [x.replace("{logs}", str(logs_dir(side))) for x in args]
+    env.pop("LL_TRIPWIRE", None)
+    if tripwire is not None:
+        env["LL_TRIPWIRE"] = str(tripwire)
     if not actions:
-        env["LL_FAKE_TIME"] = str(now)
+        env["LL_FAKE_TIME"] = f"{now}+" if running else str(now)
         p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
                            timeout=600, cwd="/tmp")
         return p.returncode, p.stdout, p.stderr
@@ -465,6 +675,37 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     return p.returncode, "".join(bufs["out"]), "".join(bufs["err"])
 
 
+def listing(root: Path, skip_lustre: bool = False) -> list[str]:
+    """the entries below `root`, for `copies` and `tree_files`: path,
+    type, mode, owner, size, mtime and the contents' SHA-1 (`skip_lustre`:
+    without <root>/.lustre)"""
+    import hashlib
+    import stat
+    out = []
+    if not root.exists():
+        return ["(missing)"]
+    for dirpath, dirs, files in os.walk(root):
+        if skip_lustre and dirpath == str(root):
+            dirs[:] = [d for d in dirs if d != ".lustre"]
+        for n in sorted(dirs + files):
+            path = os.path.join(dirpath, n)
+            st = os.lstat(path)
+            kind = "dir" if stat.S_ISDIR(st.st_mode) else "link" if stat.S_ISLNK(st.st_mode) else "file"
+            digest = ""
+            if kind == "file":
+                # (without touching its access time: a policy run that
+                # follows checks it)
+                fd = os.open(path, os.O_RDONLY | os.O_NOATIME)
+                with os.fdopen(fd, "rb") as f:
+                    digest = hashlib.sha1(f.read()).hexdigest()
+            elif kind == "link":
+                digest = os.readlink(path)
+            size = st.st_size if kind != "dir" else "-"
+            out.append(f"{os.path.relpath(path, root)} {kind} {stat.S_IMODE(st.st_mode):04o} {st.st_uid}:{st.st_gid} "
+                       f"{size} {int(st.st_mtime) if kind != 'dir' else '-'} {digest}")
+    return sorted(out)
+
+
 def files_text(files: dict[str, str | None], norm) -> list[str]:
     """A step's log files, for comparison: each one's name, then its lines"""
     out = []
@@ -472,6 +713,18 @@ def files_text(files: dict[str, str | None], norm) -> list[str]:
         out.append(f"== {n}" + (" (missing)" if text is None else ""))
         out += norm(text or "")
     return out
+
+
+def sort_sections(lines: list[str]) -> list[str]:
+    """the lines under each "== <name>" header, sorted"""
+    out, body = [], []
+    for line in lines:
+        if line.startswith("== "):
+            out += sorted(body) + [line]
+            body = []
+        else:
+            body.append(line)
+    return out + sorted(body)
 
 
 def query(side: str, sql: str) -> list[str]:
@@ -498,21 +751,60 @@ def main() -> int:
     cand_cmd = ref_cmd if a.cand == "ref" else a.cand.split()
     failed, total = [], 0
     for f in a.files:
-        for case in tomllib.loads(Path(f).read_text())["case"]:
+        doc = tomllib.loads(Path(f).read_text())
+        fix_all = doc.get("fix_all", {})
+        for case in doc["case"]:
             if a.only and a.only not in case["name"]:
                 continue
+            if fix_all:
+                # (a C bug all the file's cases show)
+                case["fixed"] = case["fixed"] + " And: " + fix_all["fixed"] if case.get("fixed") else fix_all["fixed"]
+                case["log_replace"] = case.get("log_replace", []) + fix_all.get("log_replace", [])
+                for st in case["step"]:
+                    fr = st.setdefault("fix_ref", {})
+                    for k, subs in fix_all.get("fix_ref", {}).items():
+                        fr[k] = fr.get(k, []) + subs
             CASE_ENV.clear()
+            RUN_STARTS.clear()
+            IDMAP.clear()
+            FSKEY.clear()
+            FREEZE.clear()
+            own = bool(case.get("own_trees"))
+            if own:
+                # the two trees are built one after the other: their ctimes
+                # (the entries' last_mdchange and creation times), on the
+                # real clock, are normalized as a run's times are
+                RUN_STARTS.append(int(time.time()))
+                FREEZE.append(RUN_STARTS[-1] + 86400)
             CASE_ENV.update({k: str(v) for k, v in case.get("env", {}).items()})
             tree = None
+            # each side's tree: the case's, or its own (own_trees)
+            trees: dict[str, Path] = {}
+            if own and "tree" not in case:
+                raise SystemExit(f"{case['name']}: `own_trees` needs a `tree`")
             if "tree" in case:
                 tree = TREES / case["tree"]
-                shutil.rmtree(tree, ignore_errors=True)
-                tree.mkdir(parents=True)
-                subprocess.run(["bash", "-ec", case.get("prepare", "")], cwd=tree, check=True)
-                freeze_atimes(tree)
+                trees = {side: TREES / f"{case['tree']}-{side}" for side in DBS} if own else {s: tree for s in DBS}
+                for t in set(trees.values()):
+                    shutil.rmtree(t, ignore_errors=True)
+                    t.mkdir(parents=True)
+                    subprocess.run(["bash", "-ec", case.get("prepare", "")], cwd=t, check=True)
+                    freeze_atimes(t)
+                if own:
+                    for side in DBS:
+                        see_tree(side, trees[side])
+
+            def ids(side: str, text: str) -> str:
+                # (own_trees: the case's `log_replace` applies to every part)
+                return case_subst(case, own_ids(side, text, trees, tree)) if own else text
+
+            def hsmreq_err(side: str) -> Path:
+                return ENV / (f"hsmreq_err-{side}" if own else "hsmreq_err")
             for side in DBS:
                 shutil.rmtree(logs_dir(side), ignore_errors=True)
                 logs_dir(side).mkdir(parents=True)
+                for d in case.get("logs_dirs", []):
+                    (logs_dir(side) / d).mkdir(parents=True)
             # a C bug the Rust code fixes, shown by a configuration on which C
             # is right: `fix_replace` edits the reference's only
             if case.get("fix_replace") and not case.get("fixed"):
@@ -527,29 +819,44 @@ def main() -> int:
                 ENV.mkdir(parents=True, exist_ok=True)
                 if case.get("fix_stripes") is not None and not case.get("fixed"):
                     raise SystemExit(f"{case['name']}: `fix_stripes` needs `fixed` (the C bug it corrects)")
+                if own and case.get("hsmreq_err"):
+                    raise SystemExit(f"{case['name']}: with `own_trees`, a step's run writes $HSMREQ_ERR (FIDs differ)")
                 for side in DBS:
                     write_stripes(side, case)
-                    LUSTRE_ENV[side] = {"LL_FAKE_LUSTRE": f"{tree}:lustre",
+                    hsmreq_err(side).write_text(case.get("hsmreq_err", ""))
+                    LUSTRE_ENV[side] = {"LL_FAKE_LUSTRE": f"{trees[side]}:lustre",
                                         "LL_FAKE_STRIPES": str(ENV / f"stripes-{side}"),
                                         "LL_FAKE_PROJIDS": str(ENV / "projids"),
-                                        "LL_FAKE_HSM": str(ENV / "hsm")}
+                                        "LL_FAKE_HSM": str(ENV / "hsm"),
+                                        "LL_FAKE_HSMREQ": str(logs_dir(side) / "hsmreq"),
+                                        "LL_FAKE_HSMREQ_ERR": str(hsmreq_err(side))}
                 (ENV / "projids").write_text(case.get("projids", ""))
                 (ENV / "hsm").write_text(case.get("hsm", ""))
 
                 def edits(side, plain=edits):
                     return [["fs_type = tmpfs;", "fs_type = lustre;"]] + plain(side)
-            confs = {side: conf_for(side, tree, edits(side)) for side in DBS}
+            confs = {side: conf_for(side, trees.get(side), edits(side)) for side in DBS}
             for side in DBS:
                 fresh_db(a.ref, side, confs[side])
-            gated = {side: conf_for(side, tree, edits(side), gate=True) for side in DBS}
+            gated = {side: conf_for(side, trees.get(side), edits(side), gate=True) for side in DBS}
             for k, step in enumerate(case["step"]):
                 total += 1
                 name = f"{case['name']} [step {k + 1}]"
                 before = tree_fids(tree) if a.lustre and (step.get("changelog") or any(
                     "changelog" in x for x in step.get("then", []))) else {}
+                if own and (step.get("changelog") or step.get("then") or step.get("reset_tree")):
+                    raise SystemExit(f"{name}: `own_trees` steps take no changelog, signals or reset_tree")
                 if step.get("run"):
-                    subprocess.run(["bash", "-ec", step["run"]], cwd=tree, check=True)
-                    freeze_atimes(tree)
+                    for side, t in (trees.items() if own else [("ref", tree)]):
+                        subprocess.run(["bash", "-ec", step["run"]], cwd=t, check=True,
+                                       env=dict(os.environ, SIDE=side, HSMREQ_ERR=str(hsmreq_err(side))))
+                        freeze_atimes(t)
+                if own:
+                    for side in DBS:
+                        see_tree(side, trees[side])
+                for q in step.get("sql", []):
+                    for side in DBS:
+                        mysql("-e", q, db=DBS[side])
                 if a.lustre:
                     for side in DBS:
                         for k2 in ("LL_FAKE_CHANGELOG", "LL_FAKE_CLEARLOG"):
@@ -581,22 +888,88 @@ def main() -> int:
                 sends += step.get("then", [])
                 sig = sends or None
                 cf = gated if any(x.get("open_db") for x in sends) else confs
-                r = run(ref_cmd, cf["ref"], step["args"], a.ref, now, "ref", sig)
+                # `fix_args`, with `fixed`: the reference's arguments, on which
+                # C is right (the correct result)
+                if step.get("fix_args") and not (step.get("fixed") or case.get("fixed")):
+                    raise SystemExit(f"{name}: `fix_args` needs `fixed` (the C bug it corrects)")
+                running = bool(step.get("run_clock"))
+                if running:
+                    RUN_STARTS.extend([now, int(time.time())])
+                if running and sig is not None:
+                    raise SystemExit(f"{name}: `run_clock` is for steps without signals (those run on the real clock)")
+                trip = {s: trees.get(s) for s in DBS} if running and step.get("tripwire", True) else {s: None for s in DBS}
+                state = tree_state(tree) if step.get("reset_tree") else None
+                # ("{tree}" in an argument: the side's tree)
+                targs = lambda side, args: [x.replace("{tree}", str(trees.get(side, tree))) for x in args]
+                # (a `shell` action may change the HSM states while the
+                # reference runs: the candidate starts from the step's)
+                hsm_states = (ENV / "hsm").read_text() if a.lustre else None
+                r = run(ref_cmd, cf["ref"], targs("ref", step.get("fix_args", step["args"])), a.ref, now, "ref", sig,
+                        running, trip["ref"])
                 if a.lustre and any("changelog_text" in x for x in sends):
                     # (the candidate starts from the step's records alone)
                     (ENV / "changelog").write_text(base)
-                rfiles = {n: (logs_dir("ref") / n).read_text(errors="replace") if (logs_dir("ref") / n).exists()
-                          else None for n in step.get("logfiles", [])}
-                c = run(cand_cmd, cf["cand"], step["args"], a.ref, now, "cand", sig)
-                cfiles = {n: (logs_dir("cand") / n).read_text(errors="replace") if (logs_dir("cand") / n).exists()
-                          else None for n in step.get("logfiles", [])}
+                # (the case's `log_replace` applies to the log files too)
+                rfiles = {n: case_subst(case, (logs_dir("ref") / n).read_text(errors="replace"))
+                          if (logs_dir("ref") / n).exists() else None for n in step.get("logfiles", [])}
+                rtree = listing(trees["ref"], own) if step.get("tree_files") else []
+                if state is not None:
+                    reset_tree(tree, state)
+                if hsm_states is not None:
+                    (ENV / "hsm").write_text(hsm_states)
+                c = run(cand_cmd, cf["cand"], targs("cand", step["args"]), a.ref, now, "cand", sig, running,
+                        trip["cand"])
+                cfiles = {n: case_subst(case, (logs_dir("cand") / n).read_text(errors="replace"))
+                          if (logs_dir("cand") / n).exists() else None for n in step.get("logfiles", [])}
+                ctree = listing(trees["cand"], own) if step.get("tree_files") else []
+                if own:
+                    rtree = sorted(ids("ref", "\n".join(rtree)).splitlines()) if rtree else []
+                    ctree = sorted(ids("cand", "\n".join(ctree)).splitlines()) if ctree else []
+                    # (the entries the run made, the paths it moved them to)
+                    for side in DBS:
+                        see_tree(side, trees[side])
+                    r = (r[0], ids("ref", r[1]), ids("ref", r[2]))
+                    c = (c[0], ids("cand", c[1]), ids("cand", c[2]))
+                    rfiles = {n: None if v is None else ids("ref", v) for n, v in rfiles.items()}
+                    cfiles = {n: None if v is None else ids("cand", v) for n, v in cfiles.items()}
+                # what each side's actions wrote: its {logs}/<dir>s, and the
+                # tree as its step left it
+                copies = ([l for d in step.get("copies", []) for l in [f"== {d}"] + listing(logs_dir("ref") / d)]
+                          + (["== tree"] + rtree if step.get("tree_files") else []),
+                          [l for d in step.get("copies", []) for l in [f"== {d}"] + listing(logs_dir("cand") / d)]
+                          + (["== tree"] + ctree if step.get("tree_files") else []))
+                if own:
+                    # (a backend's copies are named with their entries' FIDs)
+                    copies = tuple(sort_sections(ids(side, "\n".join(c_)).splitlines())
+                                   for side, c_ in zip(("ref", "cand"), copies))
+                def db(side: str) -> list[str]:
+                    if not own:
+                        return dump(side)
+                    # (rows sorted again: their ids are paths now)
+                    out, rows = [], []
+                    for line in ids(side, "\n".join(dump(side))).splitlines():
+                        if line.startswith("== "):
+                            out += sorted(rows) + [line]
+                            rows = []
+                        else:
+                            rows.append(SHA1_RE.sub("<sha1>", line))
+                    return out + sorted(rows)
+
                 if sig is None:
                     parts = [("exit code", [str(r[0])], [str(c[0])]),
                              ("stdout", normalize_log(r[1]), normalize_log(c[1])),
                              ("log", normalize_log(case_subst(case, r[2])), normalize_log(case_subst(case, c[2]))),
                              ("clears", clears("ref"), clears("cand")),
                              ("log files", files_text(rfiles, normalize_log), files_text(cfiles, normalize_log)),
-                             ("database", dump("ref"), dump("cand"))]
+                             ("copies", copies[0], copies[1]),
+                             ("database", *((mask_ctimes("ref", dump("ref")), mask_ctimes("cand", dump("cand"))) if state is not None
+                                            else (db("ref"), db("cand"))))]
+                    if running:
+                        parts = [(what, run_clock_norm(x, what in ("log files", "database", "copies")),
+                                  run_clock_norm(y, what in ("log files", "database", "copies"))) for what, x, y in parts]
+                    elif RUN_STARTS:
+                        parts = [(what, [run_times(l) for l in x], [run_times(l) for l in y]) if what == "database"
+                                 else (what, x, y) for what, x, y in parts]
                 else:
                     # on the real clock, and stopped where the signal finds
                     # them: the exit codes, the log lines `keep` selects,
@@ -612,16 +985,17 @@ def main() -> int:
                               [l for q in step.get("queries", []) for l in [f"> {q}"] + query("cand", q)]),
                              ("log files", files_text(rfiles, sel), files_text(cfiles, sel)),
                              ("clears", clears("ref"), clears("cand"))]
-                if os.environ.get("SCANTEST_SHOW") and sig is not None:
-                    # the reference's selected lines (to check what a case provokes)
-                    for line in parts[1][1] + parts[3][1]:
+                if os.environ.get("SCANTEST_SHOW"):
+                    # the reference's selected lines, or its whole log (to
+                    # check what a case provokes)
+                    for line in (parts[1][1] + parts[3][1] if sig is not None else parts[2][1]):
                         print(f"        | {line}")
                 # a C bug the Rust code fixes (`fixed`): the parts `expect`
                 # names are compared with the correct result instead of C's
                 expect, fix_ref = step.get("expect", {}), step.get("fix_ref", {})
                 if (expect or fix_ref) and not (step.get("fixed") or case.get("fixed")):
                     raise SystemExit(f"{name}: `expect` and `fix_ref` need `fixed` (the C bug they correct)")
-                names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles",
+                names = {"exit code": "rc", "log": "log", "queries": "queries", "log files": "logfiles", "copies": "copies",
                          "stdout": "stdout", "variables": "vars", "database": "database", "clears": "clears"}
 
                 def corrected(what, x):
@@ -631,21 +1005,33 @@ def main() -> int:
                         return [str(e) for e in (v if isinstance(v, list) else [v])]
                     if key in fix_ref:
                         out = []
+                        # ([regex, replacement, n]: on the first n lines it
+                        # matches only, for lines alike)
+                        left = [sub[2] if len(sub) > 2 else -1 for sub in fix_ref[key]]
                         for line in x:
                             orig = line
-                            for pat, repl in fix_ref[key]:
-                                line = re.sub(pat, repl, line)
+                            for k, (pat, repl, *_) in enumerate(fix_ref[key]):
+                                if left[k] != 0 and re.search(pat, line):
+                                    line = re.sub(pat, repl, line)
+                                    left[k] -= 1
                             # (a substitution may add lines: "\n" splits
                             # them; a line it empties is dropped)
                             if line == "" and orig != "":
                                 continue
                             out.extend(line.split("\n"))
                         # the reference's parts are sorted (but the log files'
-                        # sections, which keep their headers in place)
+                        # sections, which keep their headers in place: both
+                        # sides' are sorted below; the database's rows keep
+                        # their order)
                         return out if key in ("logfiles", "database") else sorted(out)
                     return x
 
                 parts = [(what, corrected(what, x), y) for what, x, y in parts]
+                # (each log file's and table's lines sorted, on both sides: a
+                # correction adds lines, and the running clock's substitutions
+                # move some)
+                parts = [(what, sort_sections(x), sort_sections(y)) if what in ("log files", "database")
+                         else (what, x, y) for what, x, y in parts]
                 bad = [(what, x, y) for what, x, y in parts if x != y]
                 # the reference must do what the step expects (both sides
                 # failing alike, on a broken setup, is not a pass)

@@ -728,7 +728,7 @@ is covered here.
    `lamplighter_webui` schema (see ground rule 8).
 3. Never run real policies against a shared filesystem. Bound every run with
    `--target`, and keep test files under a sandbox directory
-   (e.g. `/testfs/lamplighter-sandbox`).
+   (e.g. `<fs>/lamplighter-sandbox`).
 4. Work on a COPY of the config for include and syntax experiments. Re-read it
    before moving on: a config that still names the production database is the
    most dangerous mistake in these plans.

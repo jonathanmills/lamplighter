@@ -51,13 +51,7 @@ fn type_clue(t: u32) -> Option<&'static [u8]> {
     }
 }
 
-/// path_check_update's outcomes
-#[derive(PartialEq, Eq)]
-enum PathCheck {
-    NoChange,
-    Updated,
-    Orphan,
-}
+use crate::PathCheck;
 
 fn lstat(path: &[u8]) -> Result<libc::stat, i32> {
     let c = std::ffi::CString::new(lamplighter_config::cstr(path)).map_err(|_| -libc::EINVAL)?;
@@ -590,51 +584,9 @@ impl<'a> Ctx<'a> {
         Next::Stage(STAGE_PRE_APPLY)
     }
 
-    /// path_check_update: the parent and name from the link EA, the
-    /// full path by FID
+    /// path_check_update (lib.rs)
     fn path_check_update(&self, id: &EntryId, fid_path: &[u8], a: &mut AttrSet, need: &AttrMask) -> PathCheck {
-        let mut updated = false;
-        if need.std & (m(ATTR_INDEX_NAME) | m(ATTR_INDEX_PARENT_ID)) != 0 {
-            match lamplighter_listmgr::lustre::name_parent(&self.log, fid_path, 0, 256) {
-                Ok((mut parent, name)) => {
-                    // in a striped directory, the link EA names the stripe
-                    // object: the database knows the directory's master FID
-                    if let Ok(master) = lamplighter_listmgr::lustre::master_fid(&self.log, &self.fs.mount_point,
-                                                                               &parent) {
-                        parent = master;
-                    }
-                    a.parent_id = parent;
-                    a.name = name;
-                    a.mask.set_index(ATTR_INDEX_NAME);
-                    a.mask.set_index(ATTR_INDEX_PARENT_ID);
-                    a.mask.set_index(ATTR_INDEX_PATH_UPDATE);
-                    a.path_update = now() as u32;
-                    updated = true;
-                }
-                Err(rc) if rc == -libc::ENODATA => {
-                    lamplighter_config::logs::display(&self.log, LVL_DEBUG, "PatchCheck", format!("Entry {} has no \
-                        path. It is likely a volatile", id.to_str()).as_bytes());
-                    return PathCheck::Orphan;
-                }
-                Err(rc) if rc != -libc::ENOENT => {
-                    lamplighter_config::logs::display(&self.log, LVL_MAJOR, "PathCheck", format!("Failed to get \
-                        parent+name for {}: {}", id.to_str(), crate::strerror(-rc)).as_bytes());
-                }
-                Err(_) => {}
-            }
-        }
-        if need.has_std(ATTR_INDEX_FULLPATH) {
-            let (rc, path) = lamplighter_listmgr::lustre::full_path(&self.log, &self.fs.mount_point, id);
-            if rc == 0 {
-                a.fullpath = path;
-                a.mask.set_index(ATTR_INDEX_FULLPATH);
-                updated = true;
-            } else if rc != -libc::ENOENT {
-                lamplighter_config::logs::display(&self.log, LVL_MAJOR, "PathCheck", format!("Failed to retrieve \
-                    fullpath for {}: {}", id.to_str(), crate::strerror(-rc)).as_bytes());
-            }
-        }
-        if updated { PathCheck::Updated } else { PathCheck::NoChange }
+        crate::path_check_update(&self.log, &self.fs.mount_point, id, fid_path, a, need)
     }
 
     /// GET_INFO_FS's changelog parts: the attributes of a record's entry

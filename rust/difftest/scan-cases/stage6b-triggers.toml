@@ -1,0 +1,1064 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6b (doc/RUST-POLICY-RUNS.md): the policies' triggers, checked by
+# --check-thresholds (-C): the filesystem's usage (statfs, given by
+# c/sqllog.c's $LL_FAKE_STATFS: "<path>=<bsize>,<blocks>,<bfree>,<bavail>,
+# <files>,<ffree>", the same for both sides), the users' and groups' usage
+# (the database's accounting), and periodic triggers. A check acts on
+# nothing: compared are the logs, the database (VARS: MaxUsage) and the
+# alert file. Each case's tree is scanned first (step 1) by each side's
+# engine. At DEBUG level: at FULL, the daemon's database start-up checks
+# differ (doc/RUST-POLICY-RUNS.md, 6b).
+
+
+[[case]]
+name = "triggers: global usage over the high threshold, percentages, alert"
+tree = "trig1"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig1=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 80%;
+    low_threshold_pct = 70%;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global usage over the high threshold, already under the low one"
+tree = "trig2"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig2=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 80%;
+    low_threshold_pct = 95%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global usage under the high threshold"
+tree = "trig3"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig3=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 90%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global usage, volumes, alert"
+tree = "trig4"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig4=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_vol = 1MB;
+    low_threshold_vol = 1000KB;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global usage, volumes, block size not dividing the low threshold"
+tree = "trig5"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig5=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_vol = 1MB;
+    low_threshold_vol = 1000001;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global entry count, alert"
+tree = "trig6"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig6=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_cnt = 500;
+    low_threshold_cnt = 400;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global entry count under the high threshold"
+tree = "trig7"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig7=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_cnt = 700;
+    low_threshold_cnt = 400;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global entry count, already under the low threshold"
+tree = "trig8"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig8=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_cnt = 500;
+    low_threshold_cnt = 650;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: global entry percentages"
+tree = "trig9"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig9=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_cntpct = 50%;
+    low_threshold_cntpct = 30.5;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: statfs with inconsistent block numbers"
+tree = "trig10"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig10=4096,0,0,0,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 80%;
+    low_threshold_pct = 70%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: statfs with inconsistent entry numbers"
+tree = "trig11"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig11=4096,1000,100,50,100,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_cnt = 500;
+    low_threshold_cnt = 400;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: a periodic trigger"
+tree = "trig12"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig12=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: users over a volume, alert"
+tree = "trig13"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig13=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = user_usage;
+    high_threshold_vol = 16KB;
+    low_threshold_vol = 8KB;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: listed users over a volume"
+tree = "trig14"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig14=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = user_usage(bin, daemon, nobody);
+    high_threshold_vol = 4KB;
+    low_threshold_vol = 1KB;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: one listed group over a volume"
+tree = "trig15"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig15=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = group_usage(daemon);
+    high_threshold_vol = 1KB;
+    low_threshold_vol = 512;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: groups over an entry count, alert"
+tree = "trig16"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig16=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = group_usage;
+    high_threshold_cnt = 1;
+    low_threshold_cnt = 0;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: users over a percentage of the filesystem"
+tree = "trig17"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig17=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = user_usage;
+    high_threshold_pct = 0.5%;
+    low_threshold_pct = 0.1%;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: users as numbers"
+tree = "trig18"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig18=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = user_usage(1, 2);
+    high_threshold_vol = 4KB;
+    low_threshold_vol = 1KB;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["fs_type = tmpfs;", "fs_type = tmpfs;\n    uid_gid_as_numbers = yes;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: an unknown user, users as numbers"
+tree = "trig19"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig19=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = user_usage(nosuchuser);
+    high_threshold_vol = 4KB;
+    low_threshold_vol = 1KB;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["fs_type = tmpfs;", "fs_type = tmpfs;\n    uid_gid_as_numbers = yes;"]]
+fixed = """with uid_gid_as_numbers, C turned an unknown user name into an \
+uninitialised id and checked that (doc/RUST-PLAN.md, "undefined behaviour"); the \
+check fails as C intends: the name is reported, and the check is retried later"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+[case.step.fix_ref]
+log = [["^(cleanup \\| Checking trigger #0 \\(user_usage\\), never checked)$",
+        "\\1\ncleanup | Trigger #0 (user_usage): returned error -22... Will retry later"],
+       ["^(mod_mgt \\| Successfully loaded module 'common')$",
+        "\\1\nset_uid_val | couldn't resolve uid for user 'nosuchuser'"]]
+
+[[case]]
+name = "triggers: triggers of two policies, the max usage of all"
+tree = "trig20"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig20=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 98%;
+    check_interval = 5min;
+}
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1d;
+}
+cleanup_trigger {
+    trigger_on = user_usage;
+    high_threshold_cnt = 2;
+    low_threshold_cnt = 1;
+    check_interval = 5min;
+}
+
+define_policy other {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = size;
+}
+other_rules { rule default { condition = true; } }
+other_trigger {
+    trigger_on = global_usage;
+    high_threshold_vol = 1GB;
+    low_threshold_vol = 1MB;
+    check_interval = 1h;
+}
+define_policy idle { scope { type == file } status_manager = none; default_action = common.log; default_lru_sort_attr = none; }
+idle_rules { rule some { target_fileclass = small_files; condition { size > 0 } } }
+define_policy norules { scope { type == file } status_manager = none; default_action = common.log; default_lru_sort_attr = none; }
+norules_trigger { trigger_on = periodic; check_interval = 1h; }
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: only the policies named"
+tree = "trig21"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig21=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 80%;
+    low_threshold_pct = 70%;
+    check_interval = 5min;
+}
+
+define_policy other {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+other_rules { rule default { condition = true; } }
+other_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=OTHER,cleanup", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: a targeted check of the filesystem's usage"
+tree = "trig22"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig22=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 98%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=all", "--target-usage=80%", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: a targeted check under the level given"
+tree = "trig23"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig23=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 98%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=all", "--target-usage=96", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: a policy run named on the command line with its arguments"
+tree = "trig24"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig24=4096,1000,100,50,1000,400" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 98%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup(all,target-usage=80,max-count=10k,max-vol=1G)", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "triggers: a targeted check without a usage level (C ran the policy's actions)"
+tree = "trig25"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig25=4096,1000,100,50,1000,400" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 98%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=user:bin", "--once"]
+# (an input on which C is right: a level to check, under the usage)
+fix_args = ["--check-thresholds=cleanup", "--target=all", "--target-usage=100", "--once"]
+fixed = """with --check-thresholds, a targeted run (--target) without a usage level \
+(--target-usage) was not a check: C ran the policy's actions on the target's entries"""
+
+# (C's check of the level, replaced by the line saying there is none)
+[case.step.fix_ref]
+log = [["^Triggers \\| filesystem usage is under high threshold: nothing to do\\.$", ""],
+       ["^Triggers \\| filesystem usage: .*$",
+        "cleanup | No usage level to check for user bin (--check-thresholds never runs actions): nothing to do."]]
+
+[[case]]
+name = "triggers: users over a percentage of the entries (C never fired)"
+tree = "trig26"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig26=4096,1000,100,50,1000,400" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = user_usage;
+    high_threshold_cntpct = 0.2%;
+    low_threshold_cntpct = 0.1%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+fixed = """C read a user or group trigger's entry percentage as a count (the \
+double's bits: a huge number), so it never fired; it is a percentage of the \
+filesystem's entries (statfs), as for the filesystem's trigger"""
+# (C's result with the counts those percentages make of 1000 entries)
+fix_replace = [["high_threshold_cntpct = 0.2%;", "high_threshold_cnt = 2;"],
+               ["low_threshold_cntpct = 0.1%;", "low_threshold_cnt = 1;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+
+[[case]]
+name = "triggers: groups over an entry count, the low threshold over the high one (C's counter wrapped)"
+tree = "trig27"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig27=4096,1000,100,50,1000,400" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = group_usage;
+    high_threshold_cnt = 1;
+    low_threshold_cnt = 5;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+fixed = """with a low threshold over a user's or group's usage, C subtracted \\
+anyway, and the unsigned counter wrapped (some 18 billion billion entries to \\
+process): there is nothing to process"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+[case.step.fix_ref]
+log = [["^Triggers \\| 1844674407370955\\d+ (files to be processed for .*)$", "Triggers | 0 \\1"]]
+
+[[case]]
+name = "triggers: the command line"
+tree = "trig28"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "/build/scantree/trig28=4096,1000,100,50,1000,400" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 98%;
+    check_interval = 5min;
+}
+
+define_policy other {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+other_rules { rule default { condition = true; } }
+other_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=nosuch", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds", "--run=cleanup", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds", "--run", "--once"]
+rc = 22
+[[case.step]]
+args = ["--run=cleanup", "--check-thresholds=other", "--once"]
+rc = 22
+[[case.step]]
+args = ["--run=cleanup", "--run", "--check-thresholds", "--once"]
+rc = 22
+[[case.step]]
+args = ["--run", "--run=cleanup", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=foo", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=all:x", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=ost:3", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=all", "--target=all", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target-usage=abc", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target-usage=50kg", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target-usage=50", "--target-usage=60", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup(user:bin,colour=red)", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup(user:bin,max-count)", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup(max-count=9G)", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup(max-vol=lots)", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup(", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup(all)x", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds=cleanup,CLEANUP", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds", "--sync", "--once"]
+rc = 22
+[[case.step]]
+args = ["--check-thresholds", "-l", "LOUD", "--once"]
+rc = 22
+[[case.step]]
+args = ["--run", "--check-thresholds", "--once"]
+[[case.step]]
+args = ["--run=cleanup", "--check-thresholds", "--once"]
+[[case.step]]
+args = ["--check-watermarks", "--once"]
+[[case.step]]
+args = ["--check-thresholds=all", "-l", "EVENT", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup(all,target-usage=99,max-count=10k),other(all,target-usage=50%)", "--once"]
+[[case.step]]
+args = ["--scan", "--target=all", "--once"]
+[[case.step]]
+args = ["-C", "--force-all"]
+[[case.step]]
+args = ["--run=cleanup", "--check-thresholds=CLEANUP", "--once"]
+fixed = "the warning about --run and --check-thresholds naming the same policies had no final newline"
+[case.step.fix_ref]
+log = [["^(Assuming --check-thresholds=cleanup)[0-9/]+ [0-9:]+ \\[[0-9]+/[0-9]+\\] (.*)$", "\\1\n\\2"]]
+
+[[case]]
+name = "triggers: the checks as a daemon, a usage that drops (C kept the old peak)"
+tree = "trig29"
+prepare = """
+mkdir -p a b c && head -c 40000 /dev/zero > a/f1 && echo two > a/f2 && head -c 20000 /dev/zero > b/f3 \
+  && echo four > c/f4 && chown 1:2 a/f1 a/f2 && chown 2:3 b/f3 && chown 2:2 c/f4
+"""
+env = { LL_FAKE_STATFS = "@{logs}/usage|/build/scantree/trig29=4096,1000,100,50,1000,400" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = global_usage;
+    high_threshold_pct = 80%;
+    low_threshold_pct = 70%;
+    check_interval = 1s;
+}
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 2s;
+}
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = VERB;"]]
+# (the times of the dumps and of the checks)
+log_replace = [['(at |time: |check: )\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}', '\1<time>']]
+fixed = """C kept the highest usage a filesystem trigger ever saw as its current \\
+usage: once the usage dropped, "Current usage max" and MaxUsage kept the old \\
+peak until a restart"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds"]
+then = [{ when = "Current usage max is 94.74", shell = "echo /build/scantree/trig29=4096,1000,600,550,1000,400 > usage" },
+        { when = "Filesystem usage: 42.11", pause = 1.5, signal = "USR1" },
+        { when = "0 actions successful", pause = 0.5, signal = "TERM" }]
+keep = ["^cleanup \\| Current usage max", "^STATS \\|", "^Main \\| Daemon started", "^SigHdlr",
+        "^Triggers \\| (Filesystem usage|High threshold)"]
+vars = ["MaxUsage"]
+[case.step.fix_ref]
+log = [["^(cleanup \\| Current usage max is 94.74%)$", "\\1\ncleanup | Current usage max is 42.11%"]]
+vars = [["^MaxUsage=94.74$", "MaxUsage=42.11"]]
+

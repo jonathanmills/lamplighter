@@ -210,8 +210,13 @@ impl ChglogConfig {
     }
 
     /// cl_reader_reload_cfg: what a reload logs, the new values taken
-    /// where they can change (the MDTs and the LU options cannot)
-    pub fn reload(&mut self, new: &ChglogConfig, log: &LogState) {
+    /// where they can change (the MDTs and the LU options cannot).
+    /// `file` is the file's values as last read: C compared the file's
+    /// `mds_has_lu543` and `mds_has_lu1331` with the running values,
+    /// which the readers set to true on the first records that show the
+    /// fixes, so every reload after that reported both as changed in the
+    /// file (stage 5d, a C bug fixed)
+    pub fn reload(&mut self, new: &ChglogConfig, file: &ChglogConfig, log: &LogState) {
         const TAG: &str = "ChgLogCfg";
         let updt = |name: &str, a: String, b: String| logs::display(log, LVL_EVENT, TAG,
             format!("ChangeLog::{name} updated: {a}->{b}").as_bytes());
@@ -249,10 +254,10 @@ impl ChglogConfig {
             self.commit_update_max_delta = new.commit_update_max_delta;
         }
         scalar!(commit_update_max_delay);
-        if new.mds_has_lu543 != self.mds_has_lu543 {
+        if new.mds_has_lu543 != file.mds_has_lu543 {
             fixed("ChangeLog::mds_has_lu543");
         }
-        if new.mds_has_lu1331 != self.mds_has_lu1331 {
+        if new.mds_has_lu1331 != file.mds_has_lu1331 {
             fixed("ChangeLog::mds_has_lu1331");
         }
         if new.mdt_def.len() != self.mdt_def.len() {

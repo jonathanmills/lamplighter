@@ -1,0 +1,338 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6f (doc/RUST-POLICY-RUNS.md), Lustre builds: the actions that
+# delete, on entries known by FID, side by side with C (v1.2.0), each side
+# on a tree of its own (`own_trees`, as scan-cases/stage6f-delete.toml):
+# common.unlink with OST and pool targets and the FID identity check;
+# lhsm's release (the RELEASE request, the `released` status) and the
+# removal of deleted entries' archives (lhsm_remove on SOFT_RM: the
+# REMOVE request with the entry's archive id, the removal delay, a failed
+# request); backup's removal of deleted entries' copies (backup_remove:
+# common.unlink on the copy in the backend). The stand-in records the HSM
+# requests (`hsmreq`, compared as a log file) and fails those a step's run
+# lists in $HSMREQ_ERR (the side's FIDs). The lhsm and backup cases keep
+# hard links of the files in .lustre/fid (C's modules reach libc directly,
+# past the stand-in: stage6e-lhsm.toml); the unlink cases do without, so
+# that a removed file is gone by FID too, as on Lustre.
+
+
+[[case]]
+name = "Lustre unlink: pool and OST targets, then all"
+tree = "ldel1"
+own_trees = true
+prepare = """
+mkdir -p d1 d2 keep
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+echo k > keep/k && touch -d @1795100000 keep/k
+touch -d @1795000000 d1 d2 keep .
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+keep/k v1 1048576 1 1 obj=0:0x601:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+replace = [["EntryProcessor {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule default { condition { last_access > 1h } }\n}\n\nEntryProcessor {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+tripwire = false
+args = ["--run=cleanup", "--target=pool:fast", "--force-all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+tripwire = false
+args = ["--run=cleanup", "--target=ost:0", "--force-all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+tripwire = false
+args = ["--run=cleanup", "--target=all"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "Lustre unlink: the entry replaced after the scan"
+tree = "ldel2"
+own_trees = true
+prepare = """
+mkdir -p d1 d2 keep
+head -c 3000000 /dev/zero > d1/big && touch -d @1795000000 d1/big
+head -c 300000 /dev/zero > d1/mid && touch -d @1795500000 d1/mid
+echo small > d2/small && touch -d @1795800000 d2/small
+head -c 50000 /dev/zero > d2/pooled && touch -d @1795700000 d2/pooled
+echo new > d2/new && touch -d @1795999900 d2/new
+echo k > keep/k && touch -d @1795100000 keep/k
+touch -d @1795000000 d1 d2 keep .
+"""
+stripes = """
+d1/big v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/mid v1 1048576 1 1 obj=1:0x201:0:0
+d2/small v1 1048576 2 1 obj=1:0x301:0:0 obj=0:0x302:0:0
+d2/pooled v3 1048576 1 1 fast obj=2:0x401:0:0
+d2/new v3 1048576 1 1 slow obj=2:0x501:0:0
+keep/k v1 1048576 1 1 obj=0:0x601:0:0
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1" }
+fixed = "C removed whatever the path named at the time of the action (cache_only): a file put in the place of the one the run selected, and one in a directory put in the place of the one above it. Rust checks the entry's FID in its directory before removing it: another entry there is left alone, and the entry skipped and tagged invalid"
+replace = [["EntryProcessor {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\ncleanup_parameters { nb_threads = 1; pre_sched_match = cache_only; post_sched_match = cache_only; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule default { condition { last_access > 1h } }\n}\n\nEntryProcessor {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+tripwire = false
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+mv d1/mid d1/mid.was && echo imposter > d1/mid && touch -d @1795500000 d1/mid
+mv d2 d2.was && mkdir d2 && echo small > d2/small && touch -d @1795800000 d2/small
+"""
+args = ["--run=cleanup", "--target=all"]
+[case.step.fix_ref]
+log = [["^cleanup \\| cleanup success for '\\S+/(d1/mid|d2/small)', .*$", ""], ["^(cleanup \\| Starting policy run)$", "\\1\\ncleanup | '/build/scantree/ldel2/d1/mid' is no longer entry [<id:d1/mid.was>] (it is now [<id:d1/mid>]): not removed; entry skipped and tagged invalid\\ncleanup | '/build/scantree/ldel2/d2/small' is no longer entry [<id:d2.was/small>] (it is now [<id:d2/small>]): not removed; entry skipped and tagged invalid"], ["^(cleanup \\| Policy run summary: time=<t>; target=all; )4 successful actions \\(<rate>/sec\\); volume: 3\\.19 MB \\(<rate>/sec\\); 1 entries skipped; 0 errors\\.$", "\\g<1>2 successful actions (<rate>/sec); volume: 2.91 MB (<rate>/sec); 3 entries skipped; 0 errors."], ["^cleanup \\| done: 4 entries, total volume 3\\.19 MB \\(0 blocks\\)$", "cleanup | done: 2 entries, total volume 2.91 MB (0 blocks)"]]
+logfiles = [["^cleanup success for '\\S+/(d1/mid|d2/small)', .*$", ""]]
+copies = [["^(d1/mid\\.was file .*)$", "\\1\\nd1/mid file 0644 0:0 9 1795500000 fe2f9f53b250a9619ccfcf109fa6f6968ca8eba9"], ["^(d2\\.was/small file .*)$", "\\1\\nd2/small file 0644 0:0 6 1795800000 88fb4e88c15682c18e8b19b8a7b6eaf8770d33cf"]]
+database = [["^(<id:(d1/mid\\.was|d2\\.was/small)>\\t.*\\tfile\\t420\\t)0(\\t\\d+\\t)0(\\t.*)$", "\\g<1>1\\g<3>1\\g<4>"], ["^(<id:d1>\\t<sha1>\\t<id:\\.>\\td1\\t1796000000)$", "\\1\\n<id:d1/mid.was>\\t<sha1>\\t<id:d1>\\tmid\\t1796000000"], ["^(<id:d2\\.was>\\t<sha1>\\t<id:\\.>\\td2\\t1796000000)$", "\\1\\n<id:d2.was/small>\\t<sha1>\\t<id:d2.was>\\tsmall\\t1796000000"], ["^cleanup_status\\t4 successful actions, volume: 3\\.19 MB; 1 entries skipped; 0 errors$", "cleanup_status\t2 successful actions, volume: 2.91 MB; 3 entries skipped; 0 errors"]]
+
+[[case]]
+name = "Lustre rmdir: the filesystem's root"
+tree = "ldel3"
+own_trees = true
+prepare = """
+mkdir only && touch -d @1795000000 only .
+"""
+replace = [["EntryProcessor {", "%include \"/src/doc/templates/includes/rmdir.inc\"\nrmdir_parameters { nb_threads = 1; }\nrmdir_rules { rule default { condition { last_mod > 1h and dircount == 0 } } }\n\nEntryProcessor {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+tripwire = false
+args = ["--run=rmdir", "--target=all"]
+[[case.step]]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+touch -d @1795000000 .
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+tripwire = false
+args = ["--run=rmdir", "--target=all"]
+[case.step.fix_ref]
+
+[[case]]
+name = "lhsm release"
+tree = "ldel4"
+own_trees = true
+prepare = """
+for f in rel1 rel2 norel new1 dirty gone; do echo $f > $f; done
+touch -d @1795000000 rel1
+touch -d @1795100000 rel2
+touch -d @1795200000 norel
+touch -d @1795300000 new1
+touch -d @1795400000 dirty
+touch -d @1795500000 gone
+touch -d @1795000000 .
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+hsm = """rel1 0x9 1
+rel2 0x9 2
+norel 0x19 1
+new1 0x1 0
+dirty 0xb 1
+gone 0xd 1
+"""
+replace = [["EntryProcessor {", "%include \"/src/doc/templates/includes/lhsm.inc\"\nlhsm_release_parameters { nb_threads = 1; }\nlhsm_release_rules { rule default { condition { last_access > 1h } } }\nlhsm_remove_parameters { nb_threads = 1; }\nlhsm_remove_rules { rule default { condition { rm_time > 30min } } }\n\nEntryProcessor {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+tree_files = true
+args = ["--run=lhsm_release", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+tree_files = true
+args = ["--run=lhsm_release", "--target=all"]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "lhsm release: a failed request"
+tree = "ldel5"
+own_trees = true
+prepare = """
+for f in rel1 rel2 norel new1 dirty gone; do echo $f > $f; done
+touch -d @1795000000 rel1
+touch -d @1795100000 rel2
+touch -d @1795200000 norel
+touch -d @1795300000 new1
+touch -d @1795400000 dirty
+touch -d @1795500000 gone
+touch -d @1795000000 .
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+hsm = """rel1 0x9 1
+rel2 0x9 2
+norel 0x19 1
+new1 0x1 0
+dirty 0xb 1
+gone 0xd 1
+"""
+replace = [["EntryProcessor {", "%include \"/src/doc/templates/includes/lhsm.inc\"\nlhsm_release_parameters { nb_threads = 1; }\nlhsm_release_rules { rule default { condition { last_access > 1h } } }\nlhsm_remove_parameters { nb_threads = 1; }\nlhsm_remove_rules { rule default { condition { rm_time > 30min } } }\n\nEntryProcessor {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+tree_files = true
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+echo "$(fid rel2) 16" > "$HSMREQ_ERR"
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--run=lhsm_release", "--target=all"]
+
+[[case]]
+name = "lhsm remove: deleted entries' archives"
+tree = "ldel6"
+own_trees = true
+prepare = """
+for f in s1 s2 s3 n1 keep; do echo $f > $f; done
+touch -d @1795000000 s1 s2 s3 n1 keep .
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+hsm = """s1 0x9 3
+s2 0x9 1
+s3 0x9 2
+n1 0x1 0
+keep 0x9 1
+"""
+replace = [["EntryProcessor {", "%include \"/src/doc/templates/includes/lhsm.inc\"\nlhsm_release_parameters { nb_threads = 1; }\nlhsm_release_rules { rule default { condition { last_access > 1h } } }\nlhsm_remove_parameters { nb_threads = 1; }\nlhsm_remove_rules { rule default { condition { rm_time > 30min } } }\n\nEntryProcessor {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+echo "$(fid s2) 16" > "$HSMREQ_ERR"
+rm s1 s2 s3 n1
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+tree_files = true
+args = ["--run=lhsm_remove", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+tree_files = true
+args = ["--run=lhsm_remove", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+tree_files = true
+args = ["--run=lhsm_remove", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "hsmreq"]
+tree_files = true
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+: > "$HSMREQ_ERR"
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--run=lhsm_remove", "--target=all"]
+
+[[case]]
+name = "backup remove: deleted entries' copies"
+tree = "ldel7"
+own_trees = true
+prepare = """
+mkdir -p d e
+for f in d/one d/two e/five; do echo "$f" > $f; done
+ln -s one d/lnk
+touch -h -d @1790000000 d/* e/*
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+log_replace = [['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>']]
+replace = [["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules { rule default { condition = true; } }\nbackup_remove_parameters { nb_threads = 1; }\nbackup_remove_rules { rule default { condition = true; } }\n\nEntryProcessor {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf /dev/shm/lamplighter-backend-$SIDE && mkdir -p /dev/shm/lamplighter-backend-$SIDE
+ln -sfn /dev/shm/lamplighter-backend-$SIDE /build/difftest-env/scan/logs-$SIDE/backend
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+[[case.step]]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm d/one d/lnk e/five
+rm /build/difftest-env/scan/logs-$SIDE/backend/e/five__*
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+copies = ["backend"]
+args = ["--run=backup_remove", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+copies = ["backend"]
+args = ["--run=backup_remove", "--target=all"]
+[[case.step]]
+args = ["--scan", "--once"]

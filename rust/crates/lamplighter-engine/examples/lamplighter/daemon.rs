@@ -14,8 +14,10 @@
 //! reading (the main thread, or the signal handler on a termination) can
 //! acknowledge the last records (cl_reader_done).
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use lamplighter_engine::policy::PolicyInfo;
 
 use lamplighter_config::logs::{self, LogState, LVL_CRIT, LVL_EVENT, LVL_MAJOR, LVL_VERB};
 use lamplighter_config::modules::LmgrConfig;
@@ -31,6 +33,7 @@ const RELOAD_TAG: &str = "ReloadConfig";
 pub const MODULE_MASK_FS_SCAN: i32 = 0x01;
 pub const MODULE_MASK_ENTRY_PROCESSOR: i32 = 0x02;
 pub const MODULE_MASK_EVENT_HDLR: i32 = 0x04;
+pub const MODULE_MASK_POLICY_RUN: i32 = 0x08;
 
 /// terminate_sig, reload_sig, dump_sig (set by the signal handlers)
 static TERMINATE_SIG: AtomicI32 = AtomicI32::new(0);
@@ -66,6 +69,10 @@ pub struct Daemon {
     pub cur: Mutex<Current>,
     /// the modules loaded (parsing_mask)
     pub wanted: &'static [&'static str],
+    /// the policy runs started (policy_run), by their index in the runs
+    pub policy_runs: Mutex<Vec<(usize, Arc<PolicyInfo>)>>,
+    /// policy_run_mask: the runs that are running
+    pub policy_run_mask: AtomicU64,
 }
 
 extern "C" fn terminate_handler(sig: libc::c_int) {
@@ -105,6 +112,18 @@ impl Daemon {
         logs::display(&self.log, level, tag, msg);
     }
 
+    /// The policy runs started so far
+    pub fn set_policy_runs(&self, runs: &[(usize, Arc<PolicyInfo>)]) {
+        *self.policy_runs.lock().unwrap_or_else(|e| e.into_inner()) = runs.to_vec();
+    }
+
+    /// The policy runs that are running (in policy_run_mask)
+    fn running_policies(&self) -> Vec<Arc<PolicyInfo>> {
+        let mask = self.policy_run_mask.load(Ordering::SeqCst);
+        self.policy_runs.lock().unwrap_or_else(|e| e.into_inner()).iter()
+            .filter(|(k, _)| mask & (1 << k) != 0).map(|(_, p)| p.clone()).collect()
+    }
+
     /// running_mask2str
     pub fn running_mask2str(&self) -> String {
         let mask = self.running_mask.load(Ordering::SeqCst);
@@ -114,6 +133,11 @@ impl Daemon {
         }
         if mask & MODULE_MASK_EVENT_HDLR != 0 {
             s.push_str("log_reader,");
+        }
+        if mask & MODULE_MASK_POLICY_RUN != 0 {
+            let names: Vec<String> = self.running_policies().iter()
+                .map(|p| String::from_utf8_lossy(&p.descr.name).into_owned()).collect();
+            s.push_str(&format!("policy_run({}),", names.join(",")));
         }
         // (the final comma is removed)
         s.pop();
@@ -147,6 +171,11 @@ impl Daemon {
         if mask & MODULE_MASK_ENTRY_PROCESSOR != 0 {
             if let Some(ep) = self.entryproc.get() {
                 ep.dump_current_stages();
+            }
+        }
+        if mask & MODULE_MASK_POLICY_RUN != 0 {
+            for p in self.running_policies() {
+                p.dump_stats();
             }
         }
     }
@@ -265,6 +294,13 @@ impl Daemon {
                     self.display(LVL_MAJOR, SIGHDL_TAG, format!("WARNING: Failed to get termination mutex: {}",
                         std::io::Error::from_raw_os_error(libc::ETIMEDOUT)).as_bytes());
                 }
+                // first ask the policy runs to stop submitting actions
+                if self.running_mask.load(Ordering::SeqCst) & MODULE_MASK_POLICY_RUN != 0 {
+                    for p in self.running_policies() {
+                        p.stop();
+                    }
+                    logs::flush_all();
+                }
                 // stop feeding with changelogs (cl_reader_terminate: the
                 // readers stop at their next record or poll, and are
                 // waited for)
@@ -300,6 +336,15 @@ impl Daemon {
                     }
                     logs::flush_all();
                 }
+                // wait for the policy runs
+                if self.running_mask.fetch_and(!MODULE_MASK_POLICY_RUN, Ordering::SeqCst) & MODULE_MASK_POLICY_RUN
+                    != 0 {
+                    for p in self.running_policies() {
+                        p.wait();
+                    }
+                    self.policy_run_mask.store(0, Ordering::SeqCst);
+                    logs::flush_all();
+                }
                 drop(lmgr.take());
                 self.display(LVL_MAJOR, SIGHDL_TAG, b"Exiting.");
                 // the process terminated because of a signal
@@ -314,6 +359,14 @@ impl Daemon {
                     // the threads read the new values from now on
                     if let Some(l) = reload::live() {
                         l.apply(&cur);
+                    }
+                    // the running policies wait for the GCD of their
+                    // triggers' new check intervals. C left this undone
+                    // (a FIXME in policy_run_cfg_reload): a reloaded
+                    // interval shorter than the old GCD was checked only
+                    // every old GCD (doc/RUST-PLAN.md)
+                    for p in self.running_policies() {
+                        lamplighter_engine::policy::update_check_interval(&p);
                     }
                     rc
                 };

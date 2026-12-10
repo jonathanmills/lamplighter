@@ -71,7 +71,31 @@ fn size_compare(log: &LogState, a: u64, op: Comp, b: u64) -> bool {
     }
 }
 
+/// time_modifier_t: a policy run's time conditions scaled down before a
+/// maintenance (policy_triggers.c, check_maintenance_mode)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeMod {
+    pub time_factor: f64,
+    pub time_min: i64,
+}
+
+/// time_modify: a duration of a time condition, with the run's modifier
+pub fn time_modify(log: &LogState, orig: i64, m: Option<&TimeMod>) -> i64 {
+    let Some(m) = m else { return orig };
+    if orig <= m.time_min {
+        return orig;
+    }
+    let mut newtime = (orig as f64 * m.time_factor) as i64;
+    if newtime < m.time_min {
+        newtime = m.time_min;
+    }
+    logs::display(log, lamplighter_config::logs::LVL_FULL, "Policy",
+        format!("Policy modifier enabled: time condition changed: {} -> {}", orig as u32, newtime as u32).as_bytes());
+    newtime
+}
+
 /// The context of a match.
+#[derive(Clone, Copy)]
 pub struct MatchCtx<'a> {
     pub log: &'a LogState,
     pub uid_gid_as_numbers: bool,
@@ -83,6 +107,8 @@ pub struct MatchCtx<'a> {
     pub fs_path: &'a [u8],
     /// the status managers, for their attributes (SmInfo conditions)
     pub reg: Option<&'a lamplighter_config::smi::Registry>,
+    /// a policy run's time modifier (None elsewhere)
+    pub time_mod: Option<&'a TimeMod>,
 }
 
 fn missing(ctx: &MatchCtx, id: &EntryId, attr: &str) -> Match {
@@ -177,11 +203,13 @@ fn parent_dir(path: &[u8]) -> Vec<u8> {
     }
 }
 
-/// time(NULL) - attr, compared as C ints
+/// time(NULL) - attr, compared as C ints with the duration (modified by
+/// the run's time modifier)
 fn time_compare(ctx: &MatchCtx, v: u64, t: &Triplet) -> bool {
     // SAFETY: time(NULL)
     let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
-    int_compare(ctx.log, now.wrapping_sub(v as u32 as i64) as i32, t.op, int_of(&t.val) as i32)
+    let dur = time_modify(ctx.log, int_of(&t.val), ctx.time_mod);
+    int_compare(ctx.log, now.wrapping_sub(v as u32 as i64) as i32, t.op, dur as i32)
 }
 
 /// lgetxattr on the entry's path: the value, "" when absent, or None on
@@ -249,6 +277,7 @@ fn compare_generic(ctx: &MatchCtx, def: &lamplighter_config::smi::InfoDef, t: &T
                 }
                 // SAFETY: time(NULL)
                 let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+                let dur = time_modify(ctx.log, dur, ctx.time_mod);
                 b2m(int_compare(ctx.log, now.wrapping_sub(v as i64) as i32, t.op, dur as i32))
             } else if def.crit_type == CritType::Int {
                 let Some(v) = val else { return Match::MissingAttr };
@@ -436,9 +465,7 @@ fn eval(ctx: &MatchCtx, id: &EntryId, a: &AttrSet, t: &Triplet) -> Match {
                 return missing(ctx, id, name);
             }
             // int_compare(time(NULL) - attr, op, duration), in C ints
-            // SAFETY: time(NULL)
-            let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
-            b2m(int_compare(ctx.log, now.wrapping_sub(v as u32 as i64) as i32, t.op, int_of(&t.val) as i32))
+            b2m(time_compare(ctx, v as u64, t))
         }
         Crit::Fileclass => {
             // match_fileclass_list: any '+'-separated class matching the pattern
@@ -517,7 +544,7 @@ pub fn entry_matches(ctx: &MatchCtx, id: &EntryId, a: &AttrSet, n: &Node) -> Mat
 }
 
 /// status_def: the "status" attribute, as sm_attr_get describes it
-static STATUS_DEF: lamplighter_config::smi::InfoDef = lamplighter_config::smi::InfoDef {
+pub(crate) static STATUS_DEF: lamplighter_config::smi::InfoDef = lamplighter_config::smi::InfoDef {
     user_name: "status",
     db_name: "status",
     db_type: lamplighter_config::smi::DbType::Text,
@@ -537,7 +564,8 @@ pub fn match_classes(log: &LogState, s: &crate::schema::Schema, pols: &lamplight
     if let Some(c) = cached {
         crate::attrset::merge(s, &mut merged, c, false);
     }
-    let ctx = MatchCtx { log, uid_gid_as_numbers: numbers, smi: None, no_warning: true, fs_path, reg: Some(s.reg) };
+    let ctx = MatchCtx { log, uid_gid_as_numbers: numbers, smi: None, no_warning: true, fs_path, reg: Some(s.reg),
+                         time_mod: None };
     // the result, in a 1024-byte buffer as C builds it
     let mut out: Vec<u8> = Vec::new();
     let mut left: i64 = 1024;
@@ -595,7 +623,7 @@ pub fn add_matching_scopes_mask(log: &LogState, s: &crate::schema::Schema, pols:
             continue;
         }
         let ctx = MatchCtx { log, uid_gid_as_numbers: numbers, smi: Some(smi), no_warning: tolerant, fs_path,
-                             reg: Some(s.reg) };
+                             reg: Some(s.reg), time_mod: None };
         let m = entry_matches(&ctx, id, attrs, &p.scope);
         if log.debug_level() >= lamplighter_config::logs::LVL_FULL {
             let name = String::from_utf8_lossy(lamplighter_config::cstr(&p.name)).into_owned();
@@ -624,4 +652,196 @@ pub fn add_matching_scopes_mask(log: &LogState, s: &crate::schema::Schema, pols:
 /// "%#X": 0 alone, 0X... otherwise
 fn hex(v: u64) -> String {
     if v == 0 { "0".to_string() } else { format!("0X{v:X}") }
+}
+
+// --- a policy's rules (policy_matching.c) ---------------------------------------
+
+/// F_ENT_ID/P_ENT_ID: the entry's id with FIDs, its quoted path without
+fn ent_id(id: &EntryId, a: &AttrSet) -> Vec<u8> {
+    if cfg!(feature = "lustre") {
+        id.to_str().into_bytes()
+    } else {
+        lamplighter_config::cat!(b"'", a.fullpath, b"'")
+    }
+}
+
+fn is_default(rule_id: &[u8]) -> bool {
+    lamplighter_config::cstr(rule_id).eq_ignore_ascii_case(b"default")
+}
+
+/// _is_whitelisted: whether `ignore` rules or `ignore_fileclass` classes
+/// (with the class that matched) exclude the entry; `ctx` has the
+/// policy's status manager, no time modifier, and `no_warning`.
+pub fn is_whitelisted(ctx: &MatchCtx, pols: &lamplighter_config::policies::Policies,
+                      p: &lamplighter_config::policies::PolicyDescr, id: &EntryId, a: &AttrSet) -> (Match, Option<usize>) {
+    let mut rc = Match::NoMatch;
+    for w in &p.whitelist {
+        match entry_matches(ctx, id, a, &w.expr) {
+            Match::Match => return (Match::Match, None),
+            Match::MissingAttr => {
+                if !ctx.no_warning {
+                    let mut e = lamplighter_config::boolexpr::to_str(&w.expr, ctx.uid_gid_as_numbers).unwrap_or_default();
+                    e.truncate(1023);
+                    logs::display(ctx.log, LVL_MAJOR, "Policy", &lamplighter_config::cat!(
+                        format!("{}: attribute is missing for checking whitelist rule '", id.to_str()).as_bytes(), e, b"'"));
+                }
+                if rc != Match::Err {
+                    rc = Match::MissingAttr;
+                }
+            }
+            Match::Err => {
+                let mut e = lamplighter_config::boolexpr::to_str(&w.expr, ctx.uid_gid_as_numbers).unwrap_or_default();
+                e.truncate(1023);
+                logs::display(ctx.log, LVL_CRIT, "Policy", &lamplighter_config::cat!(
+                    format!("{}: an error occurred while checking this whitelist rule: ", id.to_str()).as_bytes(), e));
+                rc = Match::Err;
+            }
+            Match::NoMatch => {}
+        }
+    }
+    for &f in &p.ignore_list {
+        match entry_matches(ctx, id, a, &pols.filesets[f].definition) {
+            Match::Match => return (Match::Match, Some(f)),
+            Match::MissingAttr => {
+                if !ctx.no_warning {
+                    logs::display(ctx.log, LVL_MAJOR, "Policy", format!(
+                        "{}: attribute is missing for checking ignore_fileclass rule", id.to_str()).as_bytes());
+                }
+                if rc != Match::Err {
+                    rc = Match::MissingAttr;
+                }
+            }
+            Match::Err => {
+                logs::display(ctx.log, LVL_CRIT, "Policy", format!(
+                    "{}: an error occurred when checking ignore_fileclass rule", id.to_str()).as_bytes());
+                rc = Match::Err;
+            }
+            Match::NoMatch => {}
+        }
+    }
+    (rc, None)
+}
+
+/// policy_case: the first rule whose target fileclasses the entry
+/// matches (with that class), else the default rule, else None; `ctx` has
+/// the policy's status manager, no time modifier, warnings.
+pub fn policy_case(ctx: &MatchCtx, pols: &lamplighter_config::policies::Policies,
+                   p: &lamplighter_config::policies::PolicyDescr, id: &EntryId, a: &AttrSet) -> Option<(usize, Option<usize>)> {
+    let mut default = None;
+    for (i, r) in p.rules.iter().enumerate() {
+        if is_default(&r.id) {
+            default = Some(i);
+            continue;
+        }
+        for &f in &r.targets {
+            let fid = &pols.filesets[f].id;
+            match entry_matches(ctx, id, a, &pols.filesets[f].definition) {
+                Match::Match => {
+                    logs::display(ctx.log, lamplighter_config::logs::LVL_FULL, "Policy", &lamplighter_config::cat!(
+                        b"Entry ", ent_id(id, a), b" matches target file class '", fid, b"' of policy '", r.id, b"'"));
+                    return Some((i, Some(f)));
+                }
+                Match::NoMatch => {}
+                Match::MissingAttr => logs::display(ctx.log, LVL_MAJOR, "Policy", &lamplighter_config::cat!(
+                    b"Attributes are missing to check if entry ", ent_id(id, a), b" matches file class '", fid,
+                    b"' (in policy '", r.id, b"')")),
+                Match::Err => logs::display(ctx.log, LVL_CRIT, "Policy", &lamplighter_config::cat!(
+                    b"Error while checking if entry ", ent_id(id, a), b" matches file class '", fid,
+                    b"' (in policy '", r.id, b"')")),
+            }
+        }
+    }
+    if let Some(d) = default {
+        return Some((d, None));
+    }
+    logs::display(ctx.log, lamplighter_config::logs::LVL_DEBUG, "Policy", &lamplighter_config::cat!(
+        b"Entry ", ent_id(id, a), b" matches no policy case: not applying ", p.name, b" policy to it."));
+    None
+}
+
+/// policy_match_all: could an entry with these attributes match any rule
+/// of the policy? (`ctx`: the policy's status manager and the run's time
+/// modifier; no warnings)
+pub fn policy_match_all(ctx: &MatchCtx, pols: &lamplighter_config::policies::Policies,
+                        p: &lamplighter_config::policies::PolicyDescr, id: &EntryId, a: &AttrSet) -> Match {
+    use lamplighter_config::logs::{LVL_DEBUG, LVL_FULL};
+    let wctx = MatchCtx { time_mod: None, no_warning: true, ..*ctx };
+    let mut could_not_match = false;
+    match is_whitelisted(&wctx, pols, p, id, a).0 {
+        Match::Match => return Match::NoMatch,
+        Match::MissingAttr => could_not_match = true,
+        Match::NoMatch => {}
+        Match::Err => return Match::Err,
+    }
+    let ctx = MatchCtx { no_warning: true, ..*ctx };
+    let mut default = None;
+    for (i, r) in p.rules.iter().enumerate() {
+        if is_default(&r.id) {
+            default = Some(i);
+            continue;
+        }
+        let (mut matched, mut all_no_match, mut missing_attr) = (false, !r.targets.is_empty(), false);
+        for &f in &r.targets {
+            let fid = &pols.filesets[f].id;
+            match entry_matches(&ctx, id, a, &pols.filesets[f].definition) {
+                Match::Match => {
+                    logs::display(ctx.log, LVL_FULL, "Policy", &lamplighter_config::cat!(
+                        b"Entry matches target file class '", fid, b"' of policy '", r.id, b"'"));
+                    all_no_match = false;
+                    matched = true;
+                }
+                Match::NoMatch => {}
+                Match::MissingAttr => {
+                    all_no_match = false;
+                    missing_attr = true;
+                    logs::display(ctx.log, LVL_FULL, "Policy", &lamplighter_config::cat!(
+                        b"Attributes are missing to check if entry matches file class '", fid, b"' (in policy '",
+                        r.id, b"')"));
+                }
+                Match::Err => {
+                    logs::display(ctx.log, LVL_CRIT, "Policy", &lamplighter_config::cat!(
+                        b"Error while checking if entry matches file class '", fid, b"' (in policy '", r.id, b"')"));
+                    return Match::Err;
+                }
+            }
+            if matched || missing_attr {
+                break;
+            }
+        }
+        if all_no_match {
+            continue;
+        }
+        match entry_matches(&ctx, id, a, &r.condition) {
+            Match::NoMatch => {}
+            Match::Match => {
+                logs::display(ctx.log, LVL_DEBUG, "Policy", &lamplighter_config::cat!(
+                    b"Entry matches the condition for policy '", r.id, b"'."));
+                return if missing_attr || could_not_match { Match::MissingAttr } else { Match::Match };
+            }
+            Match::MissingAttr => return Match::MissingAttr,
+            Match::Err => {
+                logs::display(ctx.log, LVL_MAJOR, "Policy", &lamplighter_config::cat!(
+                    b"Error checking if entry matches the condition for policy '", r.id, b"'."));
+                return Match::Err;
+            }
+        }
+        if matched {
+            return Match::NoMatch;
+        }
+    }
+    if let Some(d) = default {
+        return match entry_matches(&ctx, id, a, &p.rules[d].condition) {
+            Match::NoMatch => Match::NoMatch,
+            Match::Match => {
+                logs::display(ctx.log, LVL_DEBUG, "Policy", b"Entry matches the condition for default policy");
+                if could_not_match { Match::MissingAttr } else { Match::Match }
+            }
+            Match::MissingAttr => Match::MissingAttr,
+            Match::Err => {
+                logs::display(ctx.log, LVL_MAJOR, "Policy", b"Error checking if entry matches the condition for default");
+                Match::Err
+            }
+        };
+    }
+    Match::NoMatch
 }

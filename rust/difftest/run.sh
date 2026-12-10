@@ -124,6 +124,15 @@ python3.12 "$here/scantest.py" --ref "$eref" --cand "${SCAN_CANDIDATE:-$target/r
     --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
     "$here/config-cases/defs/*.conf" "$here/config-cases/policies/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
 
+# Stage 6a: the policy run module (run parameters, schedulers, triggers)
+(cd "$here/config-cases/inc" && \
+ RBH_TEST_POLICIES=/build/difftest-env/policies-tmpfs.inc RH_ROOT=/tmp/mnt.rbh FS_TYPE=ext4 RH_DB=robinhood_test \
+ RBH_TEST_LAST_ACCESS_ONLY_ATIME=no RBH_NUM_UIDGID=no LD_LIBRARY_PATH="$ref/src/modules/.libs" \
+ python3.12 "$here/fuzz_config.py" \
+    --cdump /build/difftest-c/cfgload --rdump "$target/release/examples/cfgload" --args global,log,updt,lmgr,policies,smi,runcfg \
+    --iterations "${FUZZ_ITERATIONS:-10000}" --seed "${FUZZ_SEED:-1}" \
+    "$here/config-cases/runcfg/*.conf" "$here/config-cases/runcfg-fixed/*.conf" "$src/doc/templates/**/*.conf" "$src/tests/**/*.conf")
+
 # The Lustre flavour (cases-lustre/): the Lustre builds of the reference and
 # of the Rust tools, on the Lustre test database, with c/fakelustre.so
 # standing in for a mounted Lustre. LUSTRE_TESTS=no skips it.

@@ -1,0 +1,737 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6d (doc/RUST-POLICY-RUNS.md): policy runs whose actions change no
+# data, side by side with the C engine (v1.2.0): common.log, external
+# commands (act.sh, which changes nothing), the checker status manager
+# with Lamplighter's checksum script (no xattrs), the alerter (alerts one
+# by one and batched, into the alert file; never mailed), the basic status
+# manager, and modeguard.enforce_mode (a chmod: the only case without the
+# tripwire). As in stage6c-dryrun.toml: a scan, then runs on the running
+# clock; compared: the logs, the report and alert files, the database after
+# each run, the exit codes. Commands carry no quotes of their own (C
+# parses them with an uninitialised GError, doc/RUST-PLAN.md, stage 5b).
+
+
+# C's POSIX policy runs did not read the entries' parents: an update
+# after a check left the entry's name alone, with a warning, when the
+# policy used the name (doc/RUST-PLAN.md; Rust reads them, stage 6f)
+[fix_all]
+fixed = "C's POSIX policy runs did not read the entries' parents: an update after a check left the entry's name alone, with a warning, when the policy used the name; Rust reads them and updates the name"
+[fix_all.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+
+[[case]]
+name = "actions: a periodic trigger, then again"
+tree = "act1"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--once"]
+
+[[case]]
+name = "actions: a manual run on all"
+tree = "act2"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: user, fileclass and file targets"
+tree = "act3"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=user:bin"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=class:logs"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=file:/build/scantree/act3/old.dat"]
+
+[[case]]
+name = "actions: report_actions = no"
+tree = "act4"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    report_actions = no;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: a command as the default action"
+tree = "act5"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = cmd(\"/src/rust/difftest/act.sh {path} {fsname} {fid} {size}\");\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: a command that fails for every entry, with the error limit"
+tree = "act6"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = cmd(\"/src/rust/difftest/act.sh FAIL {path}\");\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    suspend_error_pct = 50%;\n    suspend_error_min = 2;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: a command not found"
+tree = "act7"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = cmd(\"/nonexistent/act {path}\");\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: the default action none"
+tree = "act8"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = none;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: max-count with actions"
+tree = "act9"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup(all,max-count=2)"]
+
+[[case]]
+name = "actions: entries changed after the scan"
+tree = "act10"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+run = "rm mid.dat && mv old.dat moved.dat && touch -d @1795000000 new.dat"
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: two policies"
+tree = "act11"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path} {rule} {fileclass} {arg} {from_class}\");\n        action_params { arg = \"{name}\"; }\n        condition { last_access > 1d }\n    }\n    rule deep_rule {\n        target_fileclass = deep;\n        action = none;\n        condition { last_access > 1h }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=cleanup,alert", "--target=all"]
+
+[[case]]
+name = "actions: basic: ok and failed"
+tree = "act12"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = basic;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    rule failing {\n        target_fileclass = logs;\n        action = cmd(\"/src/rust/difftest/act.sh {path}\");\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h and cleanup.status != ok } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all"]
+
+[[case]]
+name = "actions: checker: checksums, again (ignored: checked recently), then forced"
+tree = "act13"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+find . -type f -exec touch -a -d @$(( $(date +%s) + 86400 )) {} +
+"""
+replace = [["FS_Scan {", "\nFileClass logs { definition { name == \"*.log\" } }\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy checksum {\n    status_manager = checker;\n    scope { type == file }\n    default_lru_sort_attr = none;\n    default_action = cmd(\"/build/reference/v1.2.0/scripts/lamplighter-cksum.sh {output} {path}\");\n}\nchecksum_parameters { nb_threads = 1; }\nchecksum_rules {\n    ignore { last_check < 7d }\n    rule default { condition = true; }\n}\nchecksum_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["debug_level = DEBUG;", "debug_level = EVENT;"]]
+env = { LAMPLIGHTER_CKSUM_XATTR = "" }
+fixed = "C never passed the previous checksum ({output}) to lamplighter-cksum.sh: each check was a new checksum; with it, an unchanged file is 'cksum OK'"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=checksum", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=checksum", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=checksum", "--target=all", "--force-all"]
+[case.step.fix_ref]
+log = [["^(cmd_stderr \\| \\S+:) new cksum: ", "\\1 cksum OK: "]]
+
+[[case]]
+name = "actions: checker: the previous output passed to the command, a function action"
+tree = "act14"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs { definition { name == \"*.log\" } }\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy checksum {\n    status_manager = checker;\n    scope { type == file }\n    default_lru_sort_attr = none;\n    default_action = cmd(\"/src/rust/difftest/act.sh {path} {output} {checksum.output}\");\n}\nchecksum_parameters { nb_threads = 1; }\nchecksum_rules {\n    ignore { last_check < 7d }\n    rule logs { target_fileclass = logs; action = common.log; condition = true; }\n    rule default { condition = true; }\n}\nchecksum_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "C never read from the database the status managers' attributes that an action's command names ({output}, {checksum.output}: its params_mask knows only the standard placeholders), so they were always empty: lamplighter-cksum.sh without xattrs never saw the previous checksum, and a corrupted file passed as a new checksum"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=checksum", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=checksum", "--target=all", "--force-all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=checksum", "--target=all", "--force-all"]
+[case.step.fix_ref]
+log = [["^cmd_stderr \\| act: (\\S+)  $", "cmd_stderr | act: \\1 \\1 \\1"], ["^(run_command \\| \\S+: check action: cmd\\(\\S+) (\\S+)  \\)$", "\\1 \\2 \\2 \\2)"]]
+
+[[case]]
+name = "actions: checker: a command that fails"
+tree = "act15"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs { definition { name == \"*.log\" } }\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy checksum {\n    status_manager = checker;\n    scope { type == file }\n    default_lru_sort_attr = none;\n    default_action = cmd(\"/src/rust/difftest/act.sh FAIL {path}\");\n}\nchecksum_parameters { nb_threads = 1; }\nchecksum_rules {\n    ignore { last_check < 7d }\n    rule default { condition = true; }\n}\nchecksum_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=checksum", "--target=all"]
+
+[[case]]
+name = "actions: alerter: one alert at a time"
+tree = "act16"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+
+[[case]]
+name = "actions: alerter: one alert at a time, with attributes"
+tree = "act17"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    alert_show_attrs = yes;"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+[case.step.fix_ref]
+logfiles = [['^(Path:     ".*")$', "\\1\nParent:   <parent>"]]
+
+[[case]]
+name = "actions: alerter: batched"
+tree = "act18"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 0;"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+
+[[case]]
+name = "actions: alerter: batched, with attributes"
+tree = "act19"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 0;\n    alert_show_attrs = yes;"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+[case.step.fix_ref]
+logfiles = [['^(Path:     ".*")$', "\\1\nParent:   <parent>"]]
+
+[[case]]
+name = "actions: alerter: batches of 2"
+tree = "act20"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 2;"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+
+[[case]]
+name = "actions: alerter: the periodic trigger"
+tree = "act21"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;\n    batch_alert_max = 0;"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--once"]
+
+[[case]]
+name = "actions: alerter: an invalid alert parameter"
+tree = "act22"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["action_params { title = \"stale data\"; }", "action_params { title = \"stale data\"; alert = maybe; }"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+
+[[case]]
+name = "actions: alerter: clear"
+tree = "act23"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["action_params { title = \"stale data\"; }", "action_params { title = \"stale data\"; alert = CLEAR; }"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+
+[[case]]
+name = "actions: alerter: a command as a rule's action"
+tree = "act24"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["alert_rules {", "FileClass large { definition { type == file and size > 1MB } }\nFileClass datafiles { definition { type == file and name == \"*.dat\" } }\nalert_rules {\n    rule untitled {\n        target_fileclass = large;\n        condition = true;\n    }\n    rule stale {\n        target_fileclass = datafiles;\n        action_params { title = \"stale data\"; }\n        condition { last_access > 2d }\n    }"], ["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["    rule stale {", "    rule stale {\n        action = cmd(\"/src/rust/difftest/act.sh {path} {title}\");"]]
+# (and an alert's parent: its id, which C's POSIX runs did not read,
+# varies from run to run)
+log_replace = [["(alert\\.last_check) [0-9.]+[a-z]+ ago", "\\1 <t> ago"], ["^Parent:   \\S+$", "Parent:   <parent>"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report", "alerts"]
+args = ["--run=alert", "--target=all"]
+
+[[case]]
+name = "actions: modeguard: modes put right, then scanned"
+tree = "act25"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+chmod 0777 c && chmod 0755 d && chmod 2755 a/b
+"""
+replace = [["FS_Scan {", "\nFileClass logs { definition { name == \"*.log\" } }\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy modeguard {\n    status_manager = modeguard;\n    scope { type == directory }\n    default_action = modeguard.enforce_mode;\n    default_lru_sort_attr = last_mod;\n}\nmodeguard_config {\n    set_mask = \"2000\";\n    clear_mask = \"0002\";\n}\nmodeguard_parameters { nb_threads = 1; }\nmodeguard_rules {\n    rule default { condition { modeguard.status != ok } }\n}\nmodeguard_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tripwire = false
+reset_tree = true
+args = ["--run=modeguard", "--target=all"]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tripwire = false
+reset_tree = true
+args = ["--run=modeguard", "--target=all"]
+
+[[case]]
+name = "actions: modeguard: a directory removed after the scan"
+tree = "act26"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+chmod 0777 c
+"""
+replace = [["FS_Scan {", "\nFileClass logs { definition { name == \"*.log\" } }\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy modeguard {\n    status_manager = modeguard;\n    scope { type == directory }\n    default_action = modeguard.enforce_mode;\n    default_lru_sort_attr = last_mod;\n}\nmodeguard_config {\n    set_mask = \"2000\";\n    clear_mask = \"0002\";\n}\nmodeguard_parameters { nb_threads = 1; }\nmodeguard_rules {\n    rule default { condition { modeguard.status != ok } }\n}\nmodeguard_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tripwire = false
+reset_tree = true
+run = "rm -r a/b"
+args = ["--run=modeguard", "--target=all"]

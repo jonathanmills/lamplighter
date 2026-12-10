@@ -140,6 +140,10 @@ def known_divergence(c: tuple[int, bytes, bytes], r: tuple[int, bytes, bytes]) -
 EOF_LINE = re.compile(rb"(unexpected \$end[^\n]*? at '' line )(\d+)")
 
 
+# the message a scheduler's missing sub-block left in C's error buffer
+STALE_SCHED = re.compile(rb"(reading policy run configuration:\\x0a)Missing configuration block '[^']*'")
+
+
 def fixed_divergence(data: bytes, path: str, cmd: list[str], c, r) -> str | None:
     """A difference that is a C bug the Rust code fixes (doc/RUST-PLAN.md,
     "C bugs fixed in the Rust code"), shown by an input on which C is
@@ -155,6 +159,25 @@ def fixed_divergence(data: bytes, path: str, cmd: list[str], c, r) -> str | None
                      fixed[2])
             if fixed == r:
                 return "comment at the end of the file"
+        finally:
+            Path(path).write_bytes(data)
+    # a scheduler that cannot be loaded: C's error kept the message a
+    # previous scheduler's missing (optional) block left in the buffer
+    def unstale(x):
+        return (x[0], STALE_SCHED.sub(rb"\1", x[1]), x[2])
+    if b"Failed to load scheduler '" in r[2] and unstale(c) == r:
+        return "stale message after a scheduler that cannot be loaded"
+    # a scheduler list with spaces after a name or an empty name: C is
+    # right once the names are trimmed and the empty ones dropped
+    sched = re.compile(rb'(schedulers\s*=\s*")([^"\n]*)(")')
+    if sched.search(data):
+        def trim(m):
+            names = [n.strip() for n in m.group(2).split(b",")]
+            return m.group(1) + b",".join(n for n in names if n) + m.group(3)
+        Path(path).write_bytes(sched.sub(trim, data))
+        try:
+            if unstale(run([*rest, path])) == r:
+                return "scheduler names with spaces or empty names"
         finally:
             Path(path).write_bytes(data)
     # a value longer than 1023 bytes, which C cut: Rust with C's cut of the

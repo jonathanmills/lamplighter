@@ -1,0 +1,559 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6f (doc/RUST-POLICY-RUNS.md): policy actions that delete, side by
+# side with the C engine (v1.2.0): common.unlink (the templates' cleanup
+# policy, tmpfs.inc), common.rmdir (rmdir.inc, rmdir_old.inc), the
+# recursive rmdir command, and common.move. Each side has a tree of its
+# own (`own_trees`: a deletion cannot be put back with the same inode, the
+# entry's id), built and changed by the same commands; the ids are
+# compared as the paths they name. A dry run first, on the tripwire (no
+# call that changes the tree); then the real run, and the trees as each
+# side left them (`tree_files`), and a scan after it. Entries have
+# distinct sort times (ties would come in either side's inode order).
+
+
+[[case]]
+name = "unlink: the cleanup template"
+tree = "del1"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\nFileClass lnks { definition { type == symlink } }\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule links { target_fileclass = lnks; condition { last_mod > 1h } }\n    rule default { condition { last_access > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:old1>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""], ["^<id:a/old3>\\t<sha1>\\t.*$", ""], ["^<id:a/b/old4>\\t<sha1>\\t.*$", ""], ["^<id:lnk>\\t<sha1>\\t.*$", ""], ["^<id:c/hardN>\\t<sha1>\\t.*$", "", 1]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "unlink: max-count and max-vol"
+tree = "del2"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\nFileClass lnks { definition { type == symlink } }\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule links { target_fileclass = lnks; condition { last_mod > 1h } }\n    rule default { condition { last_access > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup(all,max-count=2)"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:old1>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup(all,max-vol=6K)"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:old1>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""], ["^<id:a/old3>\\t<sha1>\\t.*$", ""], ["^<id:a/b/old4>\\t<sha1>\\t.*$", ""]]
+
+[[case]]
+name = "unlink: targets"
+tree = "del3"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\nFileClass lnks { definition { type == symlink } }\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule links { target_fileclass = lnks; condition { last_mod > 1h } }\n    rule default { condition { last_access > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=user:daemon"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:a/b/old4>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=group:bin"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:a/b/old4>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""], ["^<id:a/old3>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=class:lnks"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:a/b/old4>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""], ["^<id:a/old3>\\t<sha1>\\t.*$", ""], ["^<id:lnk>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=file:{tree}/new"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:a/b/old4>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""], ["^<id:a/old3>\\t<sha1>\\t.*$", ""], ["^<id:lnk>\\t<sha1>\\t.*$", ""], ["^<id:new>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=file:{tree}/c/hard2"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:a/b/old4>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""], ["^<id:a/old3>\\t<sha1>\\t.*$", ""], ["^<id:lnk>\\t<sha1>\\t.*$", ""], ["^<id:new>\\t<sha1>\\t.*$", ""], ["^<id:c/hardN>\\t<sha1>\\t.*$", "", 1]]
+
+[[case]]
+name = "unlink: entries changed after the scan"
+tree = "del4"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\nFileClass lnks { definition { type == symlink } }\ncleanup_parameters { nb_threads = 1; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule links { target_fileclass = lnks; condition { last_mod > 1h } }\n    rule default { condition { last_access > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+run = """
+touch -a -d @1795990000 old2 && echo more >> a/old3 && rm a/b/old4
+"""
+args = ["--run=cleanup", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:old1>\\t<sha1>\\t.*$", ""], ["^<id:lnk>\\t<sha1>\\t.*$", ""], ["^<id:c/hardN>\\t<sha1>\\t.*$", "", 1]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "unlink: invalidate_dbentry"
+tree = "del5"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\nFileClass lnks { definition { type == symlink } }\ncleanup_parameters { nb_threads = 1; action_params { invalidate_dbentry = yes; } }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule links { target_fileclass = lnks; condition { last_mod > 1h } }\n    rule default { condition { last_access > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=cleanup", "--target=all"]
+tripwire = false
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "unlink: the entry replaced after the scan"
+tree = "del6"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C removed whatever the path named at the time of the action (the entries' metadata not read again: pre/post_sched_match = cache_only): a file put in the place of the one the run selected, and one in a directory put in the place of the one above it. Rust checks the entry's identity in its directory before removing it: another entry there is left alone, and the entry skipped and tagged invalid. And: C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\nFileClass lnks { definition { type == symlink } }\ncleanup_parameters { nb_threads = 1; pre_sched_match = cache_only; post_sched_match = cache_only; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule links { target_fileclass = lnks; condition { last_mod > 1h } }\n    rule default { condition { last_access > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+run = """
+mv old2 old2.was && echo imposter > old2 && touch -d @1795100000 old2
+mv a a.was && mkdir -p a/b && echo z > a/old3 && touch -d @1795200000 a/old3
+rm old1
+"""
+args = ["--run=cleanup", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""], ["^cleanup \\| cleanup success for '\\S+/(a/old3|old2)', .*$", ""], ["^(cleanup \\| Starting policy run)$", "\\1\\ncleanup | '/build/scantree/del6/a/old3' is no longer entry <id:a.was/old3> (it is now <id:a/old3>): not removed; entry skipped and tagged invalid\\ncleanup | '/build/scantree/del6/old2' is no longer entry <id:old2.was> (it is now <id:old2>): not removed; entry skipped and tagged invalid"], ["^(cleanup \\| Policy run summary: time=<t>; target=all; )6 successful actions \\(<rate>/sec\\); volume: 13\\.68 KB \\(<rate>/sec\\); 1 entries skipped; 0 errors\\.$", "\\g<1>4 successful actions (<rate>/sec); volume: 8.80 KB (<rate>/sec); 3 entries skipped; 0 errors."], ["^cleanup \\| done: 6 entries, total volume 13\\.68 KB \\(0 blocks\\)$", "cleanup | done: 4 entries, total volume 8.80 KB (0 blocks)"]]
+database = [["^<id:a\\.was/b/old4>\\t<sha1>\\t.*$", ""], ["^<id:old1>\\t<sha1>\\t.*$", ""], ["^<id:lnk>\\t<sha1>\\t.*$", ""], ["^<id:c/hardN>\\t<sha1>\\t.*$", "", 1], ["^(<id:(a\\.was/old3|old2\\.was)>\\t.*\\tfile\\t420\\t)0(\\t\\d+\\t)0(\\t\\+small_files\\+.*)$", "\\g<1>1\\g<3>1\\g<4>"], ["^cleanup_status\\t6 successful actions, volume: 13\\.68 KB; 1 entries skipped; 0 errors$", "cleanup_status\t4 successful actions, volume: 8.80 KB; 3 entries skipped; 0 errors"]]
+logfiles = [["^cleanup success for '\\S+/(a/old3|old2)', .*$", ""]]
+copies = [["^(a/b dir .*)$", "\\1\\na/old3 file 0644 0:0 2 1795200000 3a710d2a84f856bc4e1c0bbb93ca517893c48691"], ["^(old2\\.was file .*)$", "\\1\\nold2 file 0644 0:0 9 1795100000 fe2f9f53b250a9619ccfcf109fa6f6968ca8eba9"]]
+
+[[case]]
+name = "unlink: an error"
+tree = "del7"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C's unlink and rmdir returned positive errnos, which the run took for a command's failure: its debug line said 'command execution failed'; Rust gives the error. And: C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/tmpfs.inc\"\nFileClass lnks { definition { type == symlink } }\ncleanup_parameters { nb_threads = 1; pre_sched_match = cache_only; post_sched_match = cache_only; }\ncleanup_rules {\n    ignore { tree == \"keep\" }\n    rule links { target_fileclass = lnks; condition { last_mod > 1h } }\n    rule default { condition { last_access > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+run = """
+rm -r c && echo x > c && touch -d @1795000000 c
+"""
+args = ["--run=cleanup", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""], ["^(cleanup \\| Error applying action on entry \\S+/c/hardN: )command execution failed$", "\\1Not a directory"]]
+database = [["^<id:old1>\\t<sha1>\\t.*$", ""], ["^<id:old2>\\t<sha1>\\t.*$", ""], ["^<id:a/old3>\\t<sha1>\\t.*$", ""], ["^<id:a/b/old4>\\t<sha1>\\t.*$", ""], ["^<id:lnk>\\t<sha1>\\t.*$", ""]]
+
+[[case]]
+name = "rmdir: the rmdir template"
+tree = "del8"
+own_trees = true
+prepare = """
+mkdir -p e1 e2 full/sub late deep/x/y keep/e3
+echo f > full/f && touch -d @1795000000 full/f
+touch -d @1795000000 e1
+touch -d @1795100000 e2
+touch -d @1795150000 full/sub
+touch -d @1795200000 full
+touch -d @1795300000 late
+touch -d @1795350000 deep/x/y
+touch -d @1795360000 deep/x
+touch -d @1795370000 deep
+touch -d @1795380000 keep/e3
+touch -d @1795390000 keep
+touch -d @1795400000 .
+"""
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/rmdir.inc\"\nrmdir_parameters { nb_threads = 1; }\nrmdir_rules {\n    ignore { tree == \"keep\" }\n    rule default { condition { last_mod > 1h and dircount == 0 } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=rmdir", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=rmdir", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:e1>\\t<sha1>\\t.*$", ""], ["^<id:e2>\\t<sha1>\\t.*$", ""], ["^<id:full/sub>\\t<sha1>\\t.*$", ""], ["^<id:late>\\t<sha1>\\t.*$", ""], ["^<id:deep/x/y>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "rmdir: directories with entries"
+tree = "del9"
+own_trees = true
+prepare = """
+mkdir -p e1 e2 full/sub late deep/x/y keep/e3
+echo f > full/f && touch -d @1795000000 full/f
+touch -d @1795000000 e1
+touch -d @1795100000 e2
+touch -d @1795150000 full/sub
+touch -d @1795200000 full
+touch -d @1795300000 late
+touch -d @1795350000 deep/x/y
+touch -d @1795360000 deep/x
+touch -d @1795370000 deep
+touch -d @1795380000 keep/e3
+touch -d @1795390000 keep
+touch -d @1795400000 .
+"""
+fixed = "C's unlink and rmdir returned positive errnos, which the run took for a command's failure: its debug line said 'command execution failed'; Rust gives the error. And: C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/rmdir.inc\"\nrmdir_parameters { nb_threads = 1; }\nrmdir_rules {\n    ignore { tree == \"keep\" }\n    rule default { condition { last_mod > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+run = """
+touch late/new && touch -d @1795300000 late/new
+"""
+args = ["--run=rmdir", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""], ["^(rmdir \\| Error applying action on entry \\S+/(full|deep): )command execution failed$", "\\1Directory not empty"]]
+database = [["^<id:e1>\\t<sha1>\\t.*$", ""], ["^<id:e2>\\t<sha1>\\t.*$", ""], ["^<id:full/sub>\\t<sha1>\\t.*$", ""], ["^<id:deep/x/y>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "rmdir: the filesystem's root"
+tree = "del10"
+own_trees = true
+prepare = """
+mkdir only && touch -d @1795000000 only . 
+"""
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/rmdir.inc\"\nrmdir_parameters { nb_threads = 1; }\nrmdir_rules {\n    ignore { tree == \"keep\" }\n    rule default { condition { last_mod > 1h and dircount == 0 } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=rmdir", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:only>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+args = ["--scan", "--once"]
+run = """
+touch -d @1795000000 .
+"""
+[case.step.fix_ref]
+log = []
+database = [["^<id:only>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=rmdir", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = []
+database = [["^<id:only>\\t<sha1>\\t.*$", ""]]
+
+[[case]]
+name = "rmdir: the recursive template"
+tree = "del11"
+own_trees = true
+prepare = """
+mkdir -p olda/x/y oldb young keep/oldk
+echo f > olda/f && echo g > olda/x/y/g && touch -d @1795000000 olda/f olda/x/y/g
+touch -d @1795000000 olda/x/y olda/x olda
+touch -d @1795100000 oldb
+touch -d @1795999000 young
+touch -d @1795200000 keep/oldk keep
+touch -d @1795300000 .
+"""
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "%include \"/src/doc/templates/includes/rmdir_old.inc\"\nFileClass olddirs { definition { type == directory and name == \"old*\" } }\nrmdir_recurse_parameters { nb_threads = 1; }\nrmdir_recurse_rules {\n    ignore { tree == \"keep\" }\n    rule purge { target_fileclass = olddirs; condition { last_mod > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=rmdir_recurse", "--target=all", "--dry-run"]
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=rmdir_recurse", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "move: to targetpath"
+tree = "del12"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+mkdir arch && echo existing > arch/old2 && touch -d @1795999000 arch/old2 arch
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "define_policy mover {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.move;\n    default_lru_sort_attr = last_mod;\n}\nFileClass deep { definition { tree == \"a\" } }\nmover_parameters { nb_threads = 1;  action_params { targetpath = \"{fsroot}/arch/{name}\"; } }\nmover_rules {\n    ignore { tree == \"arch\" or tree == \"newdir\" or tree == \"keep\" }\n    rule deep {\n        target_fileclass = deep;\n        action_params { targetpath = \"{fsroot}/newdir/sub/{name}\"; }\n        condition { last_mod > 1h }\n    }\n    rule default { condition { last_mod > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=mover", "--target=all", "--dry-run"]
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=mover", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "move: the entry replaced after the scan"
+tree = "del13"
+own_trees = true
+prepare = """
+mkdir -p a/b c keep
+echo 1 > old1 && touch -d @1795000000 old1
+echo k > keep/k1 && touch -d @1795050000 keep/k1
+head -c 5000 /dev/zero > old2 && chown 1:1 old2 && touch -d @1795100000 old2
+echo 3 > a/old3 && chown 1:1 a/old3 && touch -d @1795200000 a/old3
+head -c 9000 /dev/zero > a/b/old4 && chown 2:2 a/b/old4 && touch -d @1795300000 a/b/old4
+ln -s old1 lnk && touch -h -d @1795400000 lnk
+echo h > c/hard1 && ln c/hard1 c/hard2 && touch -d @1795500000 c/hard1
+echo n > new && touch -d @1795999500 new
+touch -d @1795000000 a/b a c keep .
+mkdir arch && echo existing > arch/old2 && touch -d @1795999000 arch/old2 arch
+"""
+log_replace = [["hard[12]\\b", "hardN"]]
+fixed = "C moved whatever the path named at the time of the action (cache_only): Rust checks the entry's identity first, as for unlink. And: C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["FS_Scan {", "define_policy mover {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.move;\n    default_lru_sort_attr = last_mod;\n}\nFileClass deep { definition { tree == \"a\" } }\nmover_parameters { nb_threads = 1; pre_sched_match = cache_only; post_sched_match = cache_only;  action_params { targetpath = \"{fsroot}/arch/{name}\"; } }\nmover_rules {\n    ignore { tree == \"arch\" or tree == \"newdir\" or tree == \"keep\" }\n    rule deep {\n        target_fileclass = deep;\n        action_params { targetpath = \"{fsroot}/newdir/sub/{name}\"; }\n        condition { last_mod > 1h }\n    }\n    rule default { condition { last_mod > 1h } }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+run = """
+mv old2 old2.was && echo imposter > old2 && touch -d @1795100000 old2
+"""
+args = ["--run=mover", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""], ["^mover \\| mover success for '\\S+/old2', .*$", ""], ["^(mover \\| Starting policy run)$", "\\1\\nmover | '/build/scantree/del13/old2' is no longer entry <id:old2.was> (it is now <id:old2>): not moved; entry skipped and tagged invalid"], ["^(mover \\| Policy run summary: time=<t>; target=all; )5 successful actions \\(<rate>/sec\\); volume: 13\\.68 KB \\(<rate>/sec\\); 1 entries skipped; 0 errors\\.$", "\\g<1>4 successful actions (<rate>/sec); volume: 8.79 KB (<rate>/sec); 2 entries skipped; 0 errors."], ["^mover \\| done: 5 entries, total volume 13\\.68 KB \\(0 blocks\\)$", "mover | done: 4 entries, total volume 8.79 KB (0 blocks)"]]
+database = [["^(<id:old2\\.was>\\t.*\\tfile\\t420\\t1\\t1796000000\\t)0(\\t\\+small_files\\+\\t)<now>(\\t.*)$", "\\g<1>1\\g<2>1796000000\\g<3>"], ["^<id:old2\\.was>\\t<sha1>\\t<id:arch>\\told2\\t1796000000$", "<id:arch/old2>\t<sha1>\t<id:arch>\told2\t1796000000"], ["^mover_status\\t5 successful actions, volume: 13\\.68 KB; 1 entries skipped; 0 errors$", "mover_status\t4 successful actions, volume: 8.79 KB; 2 entries skipped; 0 errors"]]
+logfiles = [["^mover success for '\\S+/old2', .*$", ""]]
+copies = [["^arch/old2 file 0644 0:0 9 1795100000 fe2f9f53b250a9619ccfcf109fa6f6968ca8eba9$", "arch/old2 file 0644 0:0 9 1795999000 0148f8f7002da481badae6043ecd6a98f8d38e7d\nold2 file 0644 0:0 9 1795100000 fe2f9f53b250a9619ccfcf109fa6f6968ca8eba9"]]
+
+[[case]]
+name = "end to end: a Policy Editor purge policy"
+tree = "del14"
+own_trees = true
+prepare = """
+mkdir -p scratch/sub home
+head -c 4000 /dev/zero > scratch/a && touch -d @1795000000 scratch/a
+echo s > scratch/small && touch -d @1795100000 scratch/small
+head -c 3000 /dev/zero > scratch/sub/b && touch -d @1795600000 scratch/sub/b
+head -c 3000 /dev/zero > scratch/recent && touch -d @1795900000 scratch/recent
+echo h > home/ancient && touch -d @1794000000 home/ancient
+echo m > home/mid && touch -d @1795300000 home/mid
+touch -d @1795000000 scratch/sub scratch home .
+"""
+fixed = "C's POSIX policy runs did not read the entries' parents: an entry removed left its name in NAMES (both names of a hard link one of whose names was removed), after a warning, and an update after a check left the name alone (another warning) when the policy used it; Rust reads them, and removes or updates the names"
+replace = [["tree == \"/data/scratch\"", "tree == \"scratch\""], ["FS_Scan {", "# Generated by the Lamplighter Policy Editor. Do not edit by hand;\n# changes will be overwritten. Edit this policy in the web UI.\n# Policy: purge_scratch (Purge)\n# Description: Scratch files nobody has read for 3 days\n# lamplighter-policy-doc: eyJkZXNjcmlwdGlvbiI6IlNjcmF0Y2ggZmlsZXMgbm9ib2R5IGhhcyByZWFkIGZvciAzIGRheXMiLCJlbmFibGVkIjp0cnVlLCJpZCI6InB1cmdlX3NjcmF0Y2giLCJwYXJhbXMiOnsibHJ1X3NvcnRfYXR0ciI6bnVsbCwibWF4X2FjdGlvbl9jb3VudCI6MTAwLCJtYXhfYWN0aW9uX3ZvbHVtZSI6bnVsbCwibmJfdGhyZWFkcyI6bnVsbH0sInJ1bGVzIjpbeyJjb25kaXRpb24iOnsiaXRlbXMiOlt7ImF0dHIiOiJsYXN0X2FjY2VzcyIsIm9wIjoiPiIsInZhbHVlIjoiM2QifSx7ImF0dHIiOiJzaXplIiwib3AiOiI+PSIsInZhbHVlIjoiMUtCIn1dLCJtYXRjaCI6ImFsbCJ9LCJmaWxlY2xhc3NlcyI6WyJzY3JhdGNoIl0sIm5hbWUiOiJvbGQifSx7ImNvbmRpdGlvbiI6eyJpdGVtcyI6W3siYXR0ciI6Imxhc3RfYWNjZXNzIiwib3AiOiI+IiwidmFsdWUiOiIxMGQifV0sIm1hdGNoIjoiYWxsIn0sImZpbGVjbGFzc2VzIjpbXSwibmFtZSI6ImRlZmF1bHQifV0sInNjaGVtYV92ZXJzaW9uIjoxLCJ0cmlnZ2VycyI6W10sInR5cGUiOiJwdXJnZSJ9\n\ndefine_policy purge_scratch {\n    scope { type != directory }\n    status_manager = none;\n    default_action = common.unlink;\n    default_lru_sort_attr = last_access;\n}\n\npurge_scratch_parameters {\n    max_action_count = 100;\n}\n\npurge_scratch_rules {\n    rule old {\n        target_fileclass = scratch;\n        condition { last_access > 3d and size >= 1KB }\n    }\n    rule default {\n        condition { last_access > 10d }\n    }\n}\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=purge_scratch", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tree_files = true
+args = ["--run=purge_scratch", "--target=all"]
+tripwire = false
+[case.step.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute\\(s\\) to delete entry from NAMES: parent name$", ""]]
+database = [["^<id:scratch/a>\\t<sha1>\\t.*$", ""], ["^<id:scratch/sub/b>\\t<sha1>\\t.*$", ""], ["^<id:home/ancient>\\t<sha1>\\t.*$", ""]]
+[[case.step]]
+args = ["--scan", "--once"]

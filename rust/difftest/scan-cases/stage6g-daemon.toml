@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6g (doc/RUST-POLICY-RUNS.md): policy runs in the daemon (no
+# --once), side by side with the C engine (v1.2.0): the triggers checked
+# again every check interval, next to the scan; SIGTERM while an action
+# runs (the runs are stopped, then waited for); SIGUSR1 (the policies'
+# statistics in the dump); SIGHUP (the run parameters and the triggers'
+# intervals reloaded). On the real clock, as stage5d-daemon.toml: the log
+# lines `keep` selects, the report file and the database's contents
+# (without timestamps) are compared. The actions change no data
+# (common.log, act.sh, sleep): the actions themselves were compared in
+# stages 6d to 6f.
+#
+# C counts its wait between trigger passes in seconds slept (rh_intr_sleep:
+# that many rh_sleep(1)), so moving time() forward does not end it; the
+# Rust loop waits until time() has moved by the interval. On a real clock
+# the two are the same; the cases move the clock only for what C reads
+# from time() (the checks of outstanding actions, Lustre cases).
+
+
+# C's POSIX policy runs did not read the entries' parents: an update
+# after a check left the entry's name alone, with a warning, when the
+# policy used the name (doc/RUST-PLAN.md; Rust reads them, stage 6f)
+[fix_all]
+fixed = "C's POSIX policy runs did not read the entries' parents: an update after a check left the entry's name alone, with a warning, when the policy used the name; Rust reads them and updates the name"
+[fix_all.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+
+# a scan and a policy run in one daemon: the trigger is checked every
+# second while the scan fills the database; once the scan is over, every
+# pass sees every entry (the actions' lines, compared as a set, are the
+# same whichever pass logged them first)
+[[case]]
+name = "daemon: a scan and a periodic policy run"
+tree = "pdmn1"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo bad > c/FAIL.log && touch -d @1795200000 c/FAIL.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", """
+FileClass logs { definition { name == "*.log" } }
+
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_parameters { nb_threads = 1; }
+cleanup_rules {
+    ignore { name == "keep*" }
+    rule logs_rule {
+        target_fileclass = logs;
+        action = cmd("/src/rust/difftest/act.sh {path} {rule} {fileclass}");
+        condition { last_access > 1d }
+    }
+    rule default { condition { last_access > 1h } }
+}
+cleanup_trigger { trigger_on = periodic; check_interval = 1s; }
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--run=cleanup"]
+# two passes after the scan, then SIGTERM
+signal = "TERM"
+when = '(?s)Full scan of .* completed.*cleanup \| Policy run summary.*cleanup \| Policy run summary'
+pause = 0.5
+keep = ["^Main \\| Daemon started", "^FS_Scan \\| Full scan", "^SigHdlr", "^LogAction \\|", "^cmd_stderr \\|",
+        "^cleanup \\| (Error applying|Stop requested)"]
+queries = ["SELECT COUNT(*), SUM(size) FROM ENTRIES", "SELECT name FROM NAMES ORDER BY name"]
+
+# SIGTERM while an action runs: the run is asked to stop (no more entries
+# are submitted), the action in progress ends, the run is waited for and
+# reported, then the daemon exits
+[[case]]
+name = "daemon: SIGTERM during an action"
+tree = "pdmn2"
+prepare = """
+for f in f1 f2 f3 f4; do echo $f > $f; done
+touch -d @1795000000 f1 && touch -d @1795100000 f2 && touch -d @1795200000 f3 && touch -d @1795300000 f4
+"""
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = cmd("/bin/sleep 3");
+    default_lru_sort_attr = last_access;
+}
+cleanup_parameters { nb_threads = 1; report_actions = yes; }
+cleanup_rules { rule default { condition { last_access > 1h } } }
+cleanup_trigger { trigger_on = periodic; check_interval = 1h; }
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = EVENT;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+log_replace = [['time=[0-9hmins:]+;', 'time=<t>;'], ['\([0-9.]+/sec\)', '(<rate>/sec)']]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--run=cleanup"]
+signal = "TERM"
+when = "Daemon started"
+pause = 1.0
+keep = ["^Main \\| Daemon started", "^SigHdlr", "^cleanup \\|"]
+logfiles = ["report"]
+
+# SIGUSR1 in a daemon that runs a policy: the dump has the policy's
+# trigger and action statistics
+[[case]]
+name = "daemon: SIGUSR1, the policy statistics"
+tree = "pdmn3"
+prepare = """
+for f in f1 f2 f3; do echo $f > $f; done
+touch -d @1795000000 f1 && touch -d @1795100000 f2 && touch -d @1795200000 f3
+"""
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_parameters { nb_threads = 1; }
+cleanup_rules { rule default { condition { last_access > 1h } } }
+cleanup_trigger { trigger_on = periodic; check_interval = 1h; }
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = EVENT;"]]
+log_replace = [['\(last check: [^)]*\)', '(last check: <t>)'], ['\d+ s ago', '<n> s ago'], ['Dumping stats at [0-9/: ]+ ', 'Dumping stats at <t> ']]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--run=cleanup"]
+then = [{ when = "cleanup \\| Policy run summary", pause = 0.5, signal = "USR1" },
+        { when = "action stats", pause = 0.5, signal = "TERM" }]
+keep = ["^Main \\| Daemon started", "^SigHdlr", "^STATS \\| (=|Trigger|    last run|    total|idle|queued|action status|    |[0-9]+ actions|last action)"]
+
+# SIGHUP: the run parameters that can change are updated, those that
+# cannot are reported; a trigger's check interval is updated, and the
+# wait between passes follows it. C never updated the wait
+# (policy_module_update_check_interval was commented out, a FIXME): with
+# the interval cut from an hour to a second, C waited out the hour, Rust
+# checks the trigger again a second later
+[[case]]
+name = "daemon: SIGHUP, the run parameters and the trigger interval"
+tree = "pdmn4"
+prepare = """
+for f in f1 f2 f3; do echo $f > $f; done
+touch -d @1795000000 f1 && touch -d @1795100000 f2 && touch -d @1795200000 f3
+"""
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_parameters { nb_threads = 1; max_action_count = 100; report_interval = 10min; }
+cleanup_rules { rule default { condition { last_access > 1h } } }
+cleanup_trigger { trigger_on = periodic; check_interval = 1h; }
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+log_replace = [['last check \d+s ago', 'last check <n>s ago']]
+fixed = "C never updated the wait between trigger passes after a reload (policy_module_update_check_interval commented out in policy_run_cfg_reload): a shorter check interval waited out the old one"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--run=cleanup"]
+keep = ["^Main \\| Daemon started", "^SigHdlr", "^PolicyRunCfg \\|", "^ReloadConfig \\|",
+        "^cleanup \\| Checking trigger"]
+[[case.step.then]]
+when = "cleanup \\| Policy run summary"
+pause = 0.5
+signal = "HUP"
+reload = [["nb_threads = 1; max_action_count = 100; report_interval = 10min;", "nb_threads = 2; max_action_count = 2; report_interval = 5min;"],
+          ["check_interval = 1h;", "check_interval = 1s;"]]
+[[case.step.then]]
+when = "check_interval updated"
+pause = 3.0
+signal = "TERM"
+[case.step.fix_ref]
+log = [["^(cleanup \\| Checking trigger #0 \\(scheduled\\), never checked)$", "\\1\ncleanup | Checking trigger #0 (scheduled), last check <n>s ago"]]

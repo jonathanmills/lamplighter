@@ -7,7 +7,7 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-## Where things stand (updated 2026-12-07)
+## Where things stand (updated 2026-12-08)
 
 Start here to pick the work up again.
 
@@ -33,12 +33,21 @@ release.
 
 **Next, in order:**
 1. **The Rust stages (resumed 2026-12-07, `doc/RUST-PLAN.md`).**
-   `rust/5-scan` is current with `master` and green against the new
-   engine reference (v1.2.0). Next: 5b.6 step 3, the log output layer
-   (it also fixes `lux-report` logging to stderr instead of the
-   configured `log_file`, a 1.3.x candidate); then step 4; then 5c (the
-   changelog reader) and the FID parts, on the Lustre stand-in first,
-   then on the test node.
+   Stage 5 (the scan, the changelog readers and the daemon mode) is
+   done and proven on the test node's Lustre; test programs only, the C
+   daemon still runs. Stage 6, the policy runs (design and decisions:
+   `doc/RUST-POLICY-RUNS.md`), is under way on `rust/6-policies`: 6a,
+   the run configuration, 6b, the triggers (`--check-thresholds`), and
+   6c, the dry-run selection, and 6d, the actions that change no data,
+   are done (2026-12-08; 6b fixed a C bug that ran a policy's actions
+   under `--check-thresholds --target`, 6c one that stopped OST runs
+   early, 6d one that kept checksums from detecting corruption without
+   xattrs); 6e, the actions that copy, and 6f, the actions that delete
+   (with the identity check before a removal, and a fix for the names
+   C's POSIX runs left in the database), and 6g, the daemon (2026-12-09),
+   are done too; next is 6h, the test node (dry runs on a copy of its
+   database, then real actions in a test directory). A 1.3.4 release
+   comes when more of stage 6 is done.
 2. **The maintainer's real-node test of the Policy Editor**
    (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for
    the Rust work. Phase D step 6 is archive on Lustre HSM, Phase F the

@@ -475,7 +475,7 @@ impl Rep<'_> {
         };
         let order = if flags & REVERSE != 0 { Sort::Asc } else { Sort::Desc };
         self.iterate(out, &list, filter.expect("set"), Some((attr, order)),
-            Some(IterOpt { list_count_max: count, allow_no_attr: true }), flags, true, true,
+            Some(IterOpt { list_count_max: count, allow_no_attr: true, cursor: None }), flags, true, true,
             b"ERROR: Could not retrieve top directories from database.");
     }
 
@@ -493,7 +493,7 @@ impl Rep<'_> {
         }
         let order = if flags & REVERSE != 0 { Sort::Asc } else { Sort::Desc };
         self.iterate(out, &list, filter.expect("set"), Some((ATTR_INDEX_SIZE, order)),
-            Some(IterOpt { list_count_max: count, allow_no_attr: false }), flags, true, false,
+            Some(IterOpt { list_count_max: count, allow_no_attr: false, cursor: None }), flags, true, false,
             b"ERROR: Could not retrieve top file size from database.");
     }
 
@@ -523,7 +523,7 @@ impl Rep<'_> {
         let attr = if dirs { ATTR_INDEX_LAST_MOD } else { ATTR_INDEX_LAST_ACCESS };
         let order = if flags & REVERSE != 0 { Sort::Desc } else { Sort::Asc };
         self.iterate(out, &list, filter.expect("set"), Some((attr, order)),
-            Some(IterOpt { list_count_max: count, allow_no_attr: false }), flags, true, false,
+            Some(IterOpt { list_count_max: count, allow_no_attr: false, cursor: None }), flags, true, false,
             b"ERROR: Could not retrieve top purge list from database.");
     }
 

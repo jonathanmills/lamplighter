@@ -1,0 +1,461 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6b (doc/RUST-POLICY-RUNS.md), Lustre builds: the OST and pool
+# usage triggers, on c/fakelustre.c's OSTs ($LL_FAKE_OSTS: "<index>=
+# <bsize>,<blocks>,<bfree>,<bavail>,<files>,<ffree>" items, ';'-separated;
+# an index missing below the largest is a gap, "err=<errno>" fails) and
+# pools ($LL_FAKE_POOLS: "<pool>=<index>,<index>..."), and the targeted
+# checks of an OST's or a pool's usage. Compared as in
+# scan-cases/stage6b-triggers.toml.
+
+
+[[case]]
+name = "Lustre triggers: OSTs over a percentage, alert (C kept the last OST's usage)"
+tree = "ltrig1"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = ost_usage;
+    high_threshold_pct = 80%;
+    low_threshold_pct = 70%;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+fixed = """for an OST or pool trigger, C kept the usage of the last OST or pool it \\
+checked (one under the threshold, after those over it) instead of the \\
+highest: "Current usage max" and MaxUsage were too low"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+[case.step.fix_ref]
+log = [["^cleanup \\| Current usage max is 50\\.00%$", "cleanup | Current usage max is 95.00%"]]
+database = [["^MaxUsage\t50\\.00$", "MaxUsage\t95.00"]]
+
+[[case]]
+name = "Lustre triggers: OSTs over a volume"
+tree = "ltrig2"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = ost_usage;
+    high_threshold_vol = 3MB;
+    low_threshold_vol = 2MB;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+fixed = """for an OST or pool trigger, C kept the usage of the last OST or pool it \\
+checked (one under the threshold, after those over it) instead of the \\
+highest: "Current usage max" and MaxUsage were too low"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+[case.step.fix_ref]
+log = [["^cleanup \\| Current usage max is 50\\.00%$", "cleanup | Current usage max is 95.00%"]]
+database = [["^MaxUsage\t50\\.00$", "MaxUsage\t95.00"]]
+
+[[case]]
+name = "Lustre triggers: OSTs over an entry count"
+tree = "ltrig3"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = ost_usage;
+    high_threshold_cnt = 300;
+    low_threshold_cnt = 100;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "Lustre triggers: OSTs over an entry percentage"
+tree = "ltrig4"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = ost_usage;
+    high_threshold_cntpct = 50%;
+    low_threshold_cntpct = 40%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "Lustre triggers: OSTs all under the threshold"
+tree = "ltrig5"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = ost_usage;
+    high_threshold_pct = 99%;
+    low_threshold_pct = 90%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "Lustre triggers: an OST that fails"
+tree = "ltrig6"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=err=5;2=4096,1000,50,50,500,450", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = ost_usage;
+    high_threshold_pct = 80%;
+    low_threshold_pct = 70%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+fixed = """for an OST or pool trigger, C kept the usage of the last OST or pool it \\
+checked (one under the threshold, after those over it) instead of the \\
+highest: "Current usage max" and MaxUsage were too low"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+[case.step.fix_ref]
+log = [["^cleanup \\| Current usage max is 85\\.00%$", "cleanup | Current usage max is 95.00%"]]
+database = [["^MaxUsage\t85\\.00$", "MaxUsage\t95.00"]]
+
+[[case]]
+name = "Lustre triggers: pools over a percentage, alert"
+tree = "ltrig7"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = pool_usage(fast, slow, all);
+    high_threshold_pct = 60%;
+    low_threshold_pct = 50%;
+    alert_high = yes;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+fixed = """for an OST or pool trigger, C kept the usage of the last OST or pool it \\
+checked (one under the threshold, after those over it) instead of the \\
+highest: "Current usage max" and MaxUsage were too low"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+[case.step.fix_ref]
+log = [["^cleanup \\| Current usage max is 60\\.00%$", "cleanup | Current usage max is 90.00%"]]
+database = [["^MaxUsage\t60\\.00$", "MaxUsage\t90.00"]]
+
+[[case]]
+name = "Lustre triggers: pools over a volume and an entry count"
+tree = "ltrig8"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = pool_usage(fast);
+    high_threshold_vol = 1MB;
+    low_threshold_vol = 512KB;
+    check_interval = 5min;
+}
+cleanup_trigger {
+    trigger_on = pool_usage(slow, all);
+    high_threshold_cnt = 100;
+    low_threshold_cnt = 10;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "Lustre triggers: pools that cannot be read"
+tree = "ltrig9"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["alert_file = stderr;", "alert_file = {logs}/alerts;"], ["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = pool_usage(nosuch, bad, odd, fast);
+    high_threshold_pct = 60%;
+    low_threshold_pct = 50%;
+    check_interval = 5min;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds", "--once"]
+logfiles = ["alerts"]
+
+[[case]]
+name = "Lustre triggers: a targeted check: --check-thresholds=cleanup --target=ost:2 --target-usage=90"
+tree = "ltrig10"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=ost:2", "--target-usage=90", "--once"]
+
+[[case]]
+name = "Lustre triggers: a targeted check: --check-thresholds=cleanup --target=ost:1 --target-usage=90"
+tree = "ltrig11"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=ost:1", "--target-usage=90", "--once"]
+
+[[case]]
+name = "Lustre triggers: a targeted check: --check-thresholds=cleanup --target=ost:9 --target-usage=90"
+tree = "ltrig12"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=ost:9", "--target-usage=90", "--once"]
+
+[[case]]
+name = "Lustre triggers: a targeted check: --check-thresholds=cleanup --target=pool:fast --target-usage=50%"
+tree = "ltrig13"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=pool:fast", "--target-usage=50%", "--once"]
+
+[[case]]
+name = "Lustre triggers: a targeted check: --check-thresholds=cleanup --target=pool:nosuch --target-usage=50"
+tree = "ltrig14"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup", "--target=pool:nosuch", "--target-usage=50", "--once"]
+
+[[case]]
+name = "Lustre triggers: a targeted check: --check-thresholds=cleanup(ost:0,target-usage=80)"
+tree = "ltrig15"
+prepare = """
+mkdir -p a b && head -c 40000 /dev/zero > a/f1 && echo two > b/f2 && chown 1:2 a/f1
+"""
+env = { LL_FAKE_OSTS = "0=4096,1000,150,150,500,100;1=4096,1000,500,500,500,300;2=4096,1000,50,50,500,450;4=4096,1000,900,900,500,10", LL_FAKE_POOLS = "fast=0,2;slow=1,4;all=0,1,2,4;bad=lustre-OSTzz_UUID;odd=nodash" }
+replace = [["FS_Scan {", """
+define_policy cleanup {
+    scope { type == file }
+    status_manager = none;
+    default_action = common.log;
+    default_lru_sort_attr = last_access;
+}
+cleanup_rules { rule default { condition = true; } }
+cleanup_trigger {
+    trigger_on = periodic;
+    check_interval = 1h;
+}
+
+FS_Scan {"""], ["debug_level = MAJOR;", "debug_level = DEBUG;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+args = ["--check-thresholds=cleanup(ost:0,target-usage=80)", "--once"]

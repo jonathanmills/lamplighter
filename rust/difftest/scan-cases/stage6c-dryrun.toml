@@ -1,0 +1,953 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6c (doc/RUST-POLICY-RUNS.md): policy runs in dry-run mode, side by
+# side with the C engine (v1.2.0). Each case scans a tree whose files have
+# set times, then runs a policy with --dry-run on the running clock
+# (`run_clock`), with the tripwire set: the tree must not change. Compared:
+# the logs (the entries each run would act on, with their rules,
+# fileclasses and parameters; the summaries), the report file, the
+# database after the run (a dry run updates what it checked) and the exit
+# codes. Workers run one at a time (nb_threads = 1) where the order decides
+# what a limit selects.
+
+
+# C's POSIX policy runs did not read the entries' parents: an update
+# after a check left the entry's name alone, with a warning, when the
+# policy used the name (doc/RUST-PLAN.md; Rust reads them, stage 6f)
+[fix_all]
+fixed = "C's POSIX policy runs did not read the entries' parents: an update after a check left the entry's name alone, with a warning, when the policy used the name; Rust reads them and updates the name"
+[fix_all.fix_ref]
+log = [["^ListMgr \\| WARNING: missing attribute to update name information \\(entry '[^']*'\\): name is set, parent_id is not set$", ""]]
+
+[[case]]
+name = "dry run: a periodic trigger"
+tree = "drun1"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--dry-run", "--once"]
+
+[[case]]
+name = "dry run: a manual run on all"
+tree = "drun2"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: a manual run, then a second one (the first eligible entry)"
+tree = "drun3"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: a user target"
+tree = "drun4"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=user:root", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=user:bi*", "--dry-run"]
+
+[[case]]
+name = "dry run: a group target"
+tree = "drun5"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=group:daemon", "--dry-run"]
+
+[[case]]
+name = "dry run: a fileclass target"
+tree = "drun6"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=class:logs", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=class:lo*", "--dry-run"]
+
+[[case]]
+name = "dry run: a file target"
+tree = "drun7"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=file:/build/scantree/drun7/old.dat", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=file:/build/scantree/drun7/d/keep.txt", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+run = "echo z > late.dat"
+args = ["--run=cleanup", "--target=file:/build/scantree/drun7/late.dat", "--dry-run"]
+
+[[case]]
+name = "dry run: users as numbers"
+tree = "drun8"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["fs_type = tmpfs;", "fs_type = tmpfs;\n    uid_gid_as_numbers = yes;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=user:1", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=group:0", "--dry-run"]
+
+[[case]]
+name = "dry run: max-count and max-vol"
+tree = "drun9"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup(all,max-count=2)", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup(all,max-vol=1000)", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup(all,max-count=2)", "--dry-run", "--no-limit"]
+
+[[case]]
+name = "dry run: the policy's and the trigger's limits"
+tree = "drun10"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    max_action_count = 3;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; max_action_count = 2; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--dry-run", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: a usage level on the filesystem"
+tree = "drun11"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+env = { LL_FAKE_STATFS = "/build/scantree/drun11=4096,1000,500,500,1000,900" }
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--target-usage=40%", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--target-usage=95", "--dry-run"]
+
+[[case]]
+name = "dry run: a usage trigger"
+tree = "drun12"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = global_usage; high_threshold_pct = 45%; low_threshold_pct = 40%; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+env = { LL_FAKE_STATFS = "/build/scantree/drun12=4096,1000,500,500,1000,900" }
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--dry-run", "--once"]
+
+[[case]]
+name = "dry run: a user usage trigger"
+tree = "drun13"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = user_usage; high_threshold_vol = 1MB; low_threshold_vol = 10KB; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--dry-run", "--once"]
+
+[[case]]
+name = "dry run: errors suspend the run"
+tree = "drun14"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    suspend_error_pct = 50%;\n    suspend_error_min = 2;\n    action_params { bad = \"{nosuch}\"; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: ignore conditions, force"
+tree = "drun15"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run", "-I"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run", "--force-all"]
+
+[[case]]
+name = "dry run: no scan was done"
+tree = "drun16"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run", "-F"]
+
+[[case]]
+name = "dry run: small requests, sorted"
+tree = "drun17"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    db_result_size_max = 2;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: small requests, unsorted (the primary-key cursor)"
+tree = "drun18"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    db_result_size_max = 2;\n    lru_sort_attr = none;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: sorted by size, descending"
+tree = "drun19"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    lru_sort_attr = size(desc);\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: sorted by creation"
+tree = "drun20"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    lru_sort_attr = creation;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: sorted by last_mod"
+tree = "drun21"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_mod;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: max_per_run scheduler"
+tree = "drun22"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    schedulers = common.max_per_run;\n    max_per_run { max_count = 2; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: rate_limit and max_per_run schedulers"
+tree = "drun23"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    schedulers = \"common.rate_limit, common.max_per_run\";\n    rate_limit { max_count = 1000; period_ms = 1000; }\n    max_per_run { max_vol = 1KB; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: pre and post run commands"
+tree = "drun24"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_run_command = \"echo pre {fsname}\";\n    post_run_command = \"ls /nonexistent-{fsname}\";\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: a pre run command that fails"
+tree = "drun25"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_run_command = \"false\";\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: pre_sched_match = none, post_sched_match = none"
+tree = "drun26"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_sched_match = none;\n    post_sched_match = none;\n    schedulers = common.max_per_run;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: pre_sched_match = cache_only, post_sched_match = auto_update"
+tree = "drun27"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_sched_match = cache_only;\n    post_sched_match = auto_update;\n    schedulers = common.max_per_run;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: pre_sched_match = force_update, post_sched_match = cache_only"
+tree = "drun28"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_sched_match = force_update;\n    post_sched_match = cache_only;\n    schedulers = common.max_per_run;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: pre_sched_match = auto_update_all, post_sched_match = force_update"
+tree = "drun29"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_sched_match = auto_update_all;\n    post_sched_match = force_update;\n    schedulers = common.max_per_run;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: files changed since the scan"
+tree = "drun30"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    post_sched_match = force_update;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+run = "echo more >> mid.dat && touch -d @1795900000 mid.dat && rm new.dat && touch -d @1795999600 c/one.log && mv a/b/deep.dat a/moved.dat"
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: recheck ignored entries, no report"
+tree = "drun31"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    recheck_ignored_entries = yes;\n    report_actions = no;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: ignore_fileclass, and rules SQL cannot express"
+tree = "drun32"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore_fileclass = deep;\n    rule logs_rule {\n        target_fileclass = logs;\n        condition { xattr.user.foo == \"\" or last_access > 1d }\n    }\n    rule default { condition { (size > 10 and (name == \"*.dat\" or (last_access > 1h and depth < 3))) } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: parameters from the policy, the rule, the fileclass"
+tree = "drun33"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    action_params { a = \"{fsname}:{path}\"; b = \"x,y\"; c = \"{a}+{b}\"; }\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: a maintenance window"
+tree = "drun34"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_maintenance_window = 1d;\n    maint_min_apply_delay = 30min;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+sql = ["INSERT INTO VARS VALUES ('NextMaintenance', '1796008200')"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: a maintenance date in the past"
+tree = "drun35"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n    pre_maintenance_window = 1d;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+sql = ["INSERT INTO VARS VALUES ('NextMaintenance', '1795992800')"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: the alert policy (status manager attributes)"
+tree = "drun36"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=alert", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: two policies"
+tree = "drun37"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_access;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup,alert", "--target=all", "--dry-run"]
+
+[[case]]
+name = "dry run: a policy sorted by last_mdchange is refused"
+tree = "drun38"
+prepare = """
+mkdir -p a/b c d
+head -c 40000 /dev/zero > old.dat && touch -d @1795000000 old.dat
+head -c 100 /dev/zero > mid.dat && touch -d @1795900000 mid.dat
+echo x > new.dat && touch -d @1795999000 new.dat
+head -c 2000000 /dev/zero > a/big.dat && chown 1:2 a/big.dat && touch -d @1795500000 a/big.dat
+echo y > a/b/deep.dat && touch -d @1795990000 a/b/deep.dat
+echo l1 > c/one.log && touch -d @1795100000 c/one.log
+echo l2 > c/two.log && touch -d @1795950000 c/two.log
+echo k > d/keep.txt && touch -d @1795000000 d/keep.txt
+ln -s old.dat lnk
+"""
+replace = [["FS_Scan {", "\nFileClass logs {\n    definition { name == \"*.log\" }\n    cleanup_action_params { from_class = \"logs:{name}\"; }\n}\nFileClass deep { definition { tree == \"a/b\" } }\n\ndefine_policy cleanup {\n    scope { type == file }\n    status_manager = none;\n    default_action = common.log;\n    default_lru_sort_attr = last_mdchange;\n}\ncleanup_parameters {\n    nb_threads = 1;\n}\ncleanup_rules {\n    ignore { name == \"keep*\" }\n    rule logs_rule {\n        target_fileclass = logs;\n        action_params { arg = \"{path}\"; who = \"{rule}\"; }\n        condition { last_access > 1d }\n    }\n    rule default { condition { last_access > 1h } }\n}\ncleanup_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "C accepts a policy sorted by last_mdchange, but its runs cannot read that value and skip every entry, so the policy never acts; the Rust daemon refuses the run instead (the maintainer's decision, 2026-12-08), so that such a policy does not start acting after the switch"
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+args = ["--run=cleanup", "--target=all", "--dry-run"]
+[case.step.expect]
+rc = 22
+[case.step.fix_ref]
+log = [["^(?!(CfgLoader|mod_mgt) \\|).*$", ""], ["^(CfgLoader \\| Loading updt params config)$", "\\g<1>\nERROR: policy 'cleanup' is sorted by last_mdchange (lru_sort_attr): policy runs do not support this attribute (Robinhood's C engine accepted it, but its runs never acted on any entry). Use last_access, last_mod, creation or size."]]
+database = [["^((?:[^\\t]*\\t){13})<now>(\\t[^\\t]*\\t[^\\t]*\\t)<now>", "\\g<1>1796000000\\g<2>1796000000"], ["^cleanup_(end|start|status|trigger)\t.*$", ""]]

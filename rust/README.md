@@ -20,6 +20,7 @@ stage, from the outside in. The plan, rules and stages are in
 | `tools/check_licences.py` | Fails on any crate whose licence is not on the allowlist (run by `make check`) |
 | `tools/gen_parser_tables.py` | Copies Bison's parse tables from the committed `src/cfg_parsing/conf_yacc.c` into `lamplighter-config/src/tables.rs`; `--check` verifies the copy |
 | `difftest/` | The side-by-side tests: the C references (`v1.0.0` for the tools, `v1.2.0` for the engine) against the candidates, on the same data |
+| `nodekit/` | The test-node kit (stage 6h): the Rust policy engine against the installed C engine on a real Lustre test filesystem, run by hand phase by phase (`README.md` there); `devenv.sh nodekit-test` runs it on the fake Lustre |
 
 ## Building and testing
 
