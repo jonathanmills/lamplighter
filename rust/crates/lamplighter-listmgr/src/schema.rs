@@ -150,6 +150,11 @@ fn test_flag(i: u32, flags: u32) -> bool {
     i < ATTR_COUNT && FIELD_INFOS[i as usize].flags & flags != 0
 }
 
+/// is_indexed_field
+pub fn is_indexed_field(i: u32) -> bool {
+    test_flag(i, INDEXED)
+}
+
 pub fn is_status_field(i: u32) -> bool {
     i & ATTR_INDEX_FLG_STATUS != 0
 }

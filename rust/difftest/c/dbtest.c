@@ -13,7 +13,8 @@
  *   escaped), or an action run as lux-du runs it: @initfs (InitFS),
  *   @lmgrinit (ListMgr_Init, report-only), @checklastfs (CheckLastFS);
  *   and @lmgrcreate (ListMgr_Init creating the missing tables, to set up
- *   test databases: the Lustre one of setup_lustre.sh).
+ *   test databases: the Lustre one of setup_lustre.sh), @lmgralter
+ *   (ListMgr_Init with LIF_ALTER_DB, as lamplighter --alter-db).
  */
 
 #include "config.h"
@@ -82,6 +83,14 @@ int main(int argc, char **argv)
             if (rc == 0)
                 rc = ListMgr_Init(0);
             printf("lmgrcreate rc=%d\n", rc);
+            continue;
+        }
+        if (!strcmp(argv[i], "@lmgralter")) {
+            /* ListMgr_Init as lamplighter --alter-db runs it */
+            rc = InitializeLogs("dbtest");
+            if (rc == 0)
+                rc = ListMgr_Init(LIF_ALTER_DB);
+            printf("lmgralter rc=%d\n", rc);
             continue;
         }
         if (!strcmp(argv[i], "@checklastfs")) {

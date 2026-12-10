@@ -181,8 +181,10 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
      LAMPLIGHTER_LUSTRE_VERSION="$(sed -n 's/^LVERSION = //p' "$lref/Makefile")" CARGO_TARGET_DIR="$target-lustre" \
      RUSTFLAGS="-L $L/lib64 -C link-arg=-Wl,-rpath,$L/lib64" \
      cargo build -q --release --locked --workspace --bins --examples --features "$features")
+    # (stage 6i: the Lustre build's schema cases, on the Lustre test database)
+    bash "$here/schema_cases_lustre.sh"
     python3.12 "$here/difftest.py" --ref "$lref" --cur "$cur" --rust "$target-lustre/release" \
-        --cload /build/difftest-c-lustre/cfgload "$here"/cases-lustre/*.toml
+        --cload /build/difftest-c-lustre/cfgload --cdb /build/difftest-c-lustre/dbtest "$here"/cases-lustre/*.toml
     # Stage 5c: differential fuzzing of the ChangeLog module (Lustre builds)
     (cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
         --cdump /build/difftest-c-lustre/cfgload --rdump "$target-lustre/release/examples/cfgload" --args chglog \

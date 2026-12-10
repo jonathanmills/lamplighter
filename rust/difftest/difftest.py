@@ -32,6 +32,10 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
     logfiles = ["log", "report"]   # optional: files in {logs} whose
                         # contents are compared (normalized as the logs;
                         # a missing file is a difference)
+    setup = "bash {here}/schema_reset.sh {file}"
+                        # optional: a shell command run before each side's
+                        # command (data both sides change: each starts
+                        # from the same state)
 
 Placeholders: {ref} the C reference build, {cur} the current C build,
 {rust} cargo's release directory, {conf} the harness's engine config,
@@ -206,6 +210,9 @@ def main() -> int:
             sql = case.get("sql", False)
             argv0 = case.get("argv0")
             logfiles = case.get("logfiles", [])
+            def setup():
+                if case.get("setup"):
+                    subprocess.run(["bash", "-ec", case["setup"].format(**subst, file=file or "")], check=True)
             if "replace" in case or logfiles:
                 # each side its own {logs} and {lconf}, made just before it runs
                 def side_cmd(cmd, side):
@@ -213,13 +220,18 @@ def main() -> int:
                     fill = lambda x: x.replace("{logs}", d).replace("{lconf}", d + "/difftest.conf")
                     return [fill(x) for x in cmd], {k: fill(v) for k, v in env.items()}, d
                 rcmd, renv, rdir = side_cmd(expand_keep(case["reference"], rfile) + expand_keep(case.get("args", []), rfile), "ref")
+                setup()
                 r = run(rcmd, libs(rcmd), renv, sql, argv0)
                 rlogs = read_logfiles(rdir, logfiles)
                 ccmd, cenv, cdir = side_cmd(expand_keep(case["candidate"], file) + expand_keep(case.get("args", []), file), "cand")
+                setup()
                 c = run(ccmd, libs(ccmd), cenv, sql, argv0)
                 clogs = read_logfiles(cdir, logfiles)
             else:
-                r, c = run(ref, libs(ref), env, sql, argv0), run(cand, libs(cand), env, sql, argv0)
+                setup()
+                r = run(ref, libs(ref), env, sql, argv0)
+                setup()
+                c = run(cand, libs(cand), env, sql, argv0)
                 rlogs = clogs = []
             if rfile != file:
                 # the copy's path, where the reference names its file

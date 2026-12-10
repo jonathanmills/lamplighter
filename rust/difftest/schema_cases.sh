@@ -15,10 +15,13 @@ out=/build/difftest-env/schema
 src_db=robinhood_difftest
 sql() { mysql -h mariadb -u root -pdevroot "$@" 2>/dev/null; }
 
-rm -rf "$out" && mkdir -p "$out"
+base=/build/difftest-env/schema-base
+out2=/build/difftest-env/schema-init
+rm -rf "$out" "$out2" "$base" && mkdir -p "$out" "$out2" "$base"
 sql -N -e "SHOW DATABASES LIKE 'robinhood\_schema\_%'" | while read -r db; do sql -e "DROP DATABASE $db"; done
-mysqldump -h mariadb -u root -pdevroot --no-data --routines --triggers "$src_db" > "$out/schema.sql" 2>/dev/null
-mysqldump -h mariadb -u root -pdevroot --no-create-info "$src_db" VARS > "$out/vars.sql" 2>/dev/null
+mysqldump -h mariadb -u root -pdevroot --no-data --routines --triggers "$src_db" > "$base/schema.sql" 2>/dev/null
+mysqldump -h mariadb -u root -pdevroot --no-create-info "$src_db" VARS > "$base/vars.sql" 2>/dev/null
+mysqldump -h mariadb -u root -pdevroot --routines --triggers "$src_db" > "$base/data.sql" 2>/dev/null
 
 # case name, then the SQL that introduces its defect
 cases=(
@@ -61,11 +64,12 @@ conf() {   # conf CASE DB [EXTRA GENERAL LINES]
     sed -e "s/db = robinhood_difftest;/db = $2;/" \
         -e "s|^    fs_type = tmpfs;|    fs_type = tmpfs;\n$3|" "$here/difftest.conf" > "$out/$1.conf"
 }
-mk() {   # mk DB SQL
-    sql -e "CREATE DATABASE $1; GRANT ALL PRIVILEGES ON $1.* TO 'robinhood'@'%'"
-    sql "$1" < "$out/schema.sql"
-    sql "$1" < "$out/vars.sql"
-    [[ -z $2 ]] || sql "$1" -e "$2"
+mk() {   # mk DB SQL [KIND]: KIND schema (default), data (with entries), empty
+    # (the recipe, for schema_reset.sh: a database ListMgr_Init changes is
+    # made again before each side's run)
+    mkdir -p "$base/db"
+    { echo "${3:-schema}"; echo "$2"; } > "$base/db/$1"
+    bash "$here/schema_reset.sh" --db "$1"
 }
 i=0
 while (( i < ${#cases[@]} )); do
@@ -94,7 +98,27 @@ CFG
 conf "cfg_no_policy" robinhood_schema_ok ""
 sed -i 's|^%include "/src/doc/templates/includes/alerts.inc"||; /^alert_rules {/,$d' "$out/cfg_no_policy.conf"
 conf "cfg_no_db" robinhood_schema_none ""
-sql -e "CREATE DATABASE robinhood_schema_nothing; GRANT ALL PRIVILEGES ON robinhood_schema_nothing.* TO 'robinhood'@'%'"
+mk robinhood_schema_nothing "" empty
 conf "cfg_nothing" robinhood_schema_nothing ""
-rm -f "$out/schema.sql" "$out/vars.sql"
-echo "schema cases: $(ls "$out"/*.conf | wc -l) configurations"
+
+# Stage 6i: ListMgr_Init as the daemon runs it (creating, and with
+# --alter-db altering), on cases of their own (schema-init/), besides the
+# ones above
+conf2() {   # conf2 CASE DB [EXTRA LISTMANAGER LINES]
+    sed -e "s/db = robinhood_difftest;/db = $2;/" \
+        -e "s|^    MySQL {|$3\n    MySQL {|" "$here/difftest.conf" > "$out2/$1.conf"
+}
+mk2() {   # mk2 CASE SQL [KIND] [EXTRA LISTMANAGER LINES]
+    mk "robinhood_schema_i_$1" "$2" "${3:-schema}"
+    conf2 "$1" "robinhood_schema_i_$1" "${4:-}"
+}
+mk2 default_changed "ALTER TABLE ENTRIES ALTER COLUMN type SET DEFAULT 'dir'"
+mk2 default_null "ALTER TABLE ENTRIES ALTER COLUMN size DROP DEFAULT; INSERT INTO ENTRIES (id, size) VALUES ('nullsize', NULL)"
+mk2 two_missing "ALTER TABLE ENTRIES DROP COLUMN last_access, DROP COLUMN last_mod"
+mk2 trig_version "UPDATE VARS SET value='1.5' WHERE varname='VersionTriggerSet'"
+mk2 trig_missing "DROP TRIGGER ACCT_ENTRY_UPDATE"
+mk2 acct_off "" schema "    accounting = no;"
+mk2 data_no_acct "DROP TABLE ACCT_STAT" data
+mk2 data_acct_pk "ALTER TABLE ACCT_STAT DROP PRIMARY KEY, DROP COLUMN type" data
+mk2 data_extra "ALTER TABLE ENTRIES ADD COLUMN foo INT AFTER size, ADD COLUMN bar INT" data
+echo "schema cases: $(ls "$out"/*.conf | wc -l) configurations, $(ls "$out2"/*.conf | wc -l) for the daemon's init"

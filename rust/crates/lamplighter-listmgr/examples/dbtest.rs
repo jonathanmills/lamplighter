@@ -5,7 +5,8 @@
 //! argument in order, as rust/difftest/c/dbtest.c does with the C list
 //! manager: an SQL query (connecting first, if needed), "esc:TEXT", or an
 //! action run as lux-du runs it: @initfs, @lmgrinit (report-only),
-//! @checklastfs.
+//! @checklastfs; or as the daemon runs it: @lmgrcreate (ListMgr_Init:
+//! create what is missing), @lmgralter (with --alter-db).
 
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -67,6 +68,12 @@ fn main() {
             b"@lmgrinit" => {
                 let rc = lamplighter_listmgr::init::init_report_only(lmgr, &mut schema, &log);
                 let _ = writeln!(out, "lmgrinit rc={rc} acct={}", (lmgr.acct && !schema.acct_disabled) as i32);
+                continue;
+            }
+            b"@lmgrcreate" | b"@lmgralter" => {
+                let flags = if q == b"@lmgralter" { lamplighter_listmgr::init::LIF_ALTER_DB } else { 0 };
+                let rc = lamplighter_listmgr::init::init(lmgr, &mut schema, &log, flags);
+                let _ = writeln!(out, "{} rc={rc}", if flags != 0 { "lmgralter" } else { "lmgrcreate" });
                 continue;
             }
             b"@checklastfs" => {

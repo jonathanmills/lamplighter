@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6i (doc/RUST-POLICY-RUNS.md): ListMgr_Init as the daemon runs it,
+# creating what is missing (@lmgrcreate), and as `lamplighter --alter-db`
+# runs it (@lmgralter), side by side with the C list manager, on every
+# schema case (schema_cases.sh: a missing or extra column, a renamed or
+# retyped one, missing tables, functions and triggers, other policies,
+# numeric uids...) and on cases of the daemon's own (schema-init/: a
+# changed default, two missing columns, accounting off, accounting
+# repopulated from entries). Each side starts from the case's database
+# made afresh (`setup`); compared: the messages, the SQL, then the schema
+# each left: columns (types, defaults, keys), indexes, triggers and
+# functions (their bodies' MD5), VARS and ACCT_STAT.
+
+[[case]]
+name = "init: creating what is missing"
+setup = "bash {here}/schema_reset.sh {file}"
+reference = ["{cdb}", "{file}", "@lmgrcreate"]
+candidate = ["{rust}/examples/dbtest", "{file}", "@lmgrcreate"]
+args = ["SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IFNULL(COLUMN_DEFAULT,'<NULL>'), COLUMN_KEY FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION",
+        "SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
+        "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, MD5(ACTION_STATEMENT) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME",
+        "SELECT ROUTINE_NAME, MD5(ROUTINE_DEFINITION) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE() ORDER BY ROUTINE_NAME",
+        "SELECT varname, value FROM VARS ORDER BY varname",
+        "SELECT * FROM ACCT_STAT ORDER BY 1, 2, 3",
+        "SELECT id, size FROM ENTRIES WHERE id='nullsize'"]
+fixed = "Two C bugs in ListMgr_Init: after a column was added in the place of a missing one, the next one missing was added after the same column (its previous column never moved on), so two missing columns, or two new policies' status columns, came in reverse order; and a new default meant to replace NULL values was announced but never applied (the UPDATE was not run). Rust adds the columns in order and runs the UPDATE."
+stderr = true
+sql = true
+files = ["/build/difftest-env/schema/*.conf", "/build/difftest-env/schema-init/*.conf"]
+[case.fix_ref."default_null.conf"]
+stdout = [['^row "nullsize"$', 'row "nullsize" "0"']]
+sql = [['^(ALTER TABLE ENTRIES ALTER COLUMN size SET DEFAULT 0)$', '\1\nUPDATE ENTRIES SET size=0 WHERE size is NULL']]
+
+[[case]]
+name = "init: --alter-db"
+setup = "bash {here}/schema_reset.sh {file}"
+reference = ["{cdb}", "{file}", "@lmgralter"]
+candidate = ["{rust}/examples/dbtest", "{file}", "@lmgralter"]
+args = ["SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IFNULL(COLUMN_DEFAULT,'<NULL>'), COLUMN_KEY FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION",
+        "SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
+        "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, MD5(ACTION_STATEMENT) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME",
+        "SELECT ROUTINE_NAME, MD5(ROUTINE_DEFINITION) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE() ORDER BY ROUTINE_NAME",
+        "SELECT varname, value FROM VARS ORDER BY varname",
+        "SELECT * FROM ACCT_STAT ORDER BY 1, 2, 3",
+        "SELECT id, size FROM ENTRIES WHERE id='nullsize'"]
+fixed = "Two C bugs in ListMgr_Init: after a column was added in the place of a missing one, the next one missing was added after the same column (its previous column never moved on), so two missing columns, or two new policies' status columns, came in reverse order; and a new default meant to replace NULL values was announced but never applied (the UPDATE was not run). Rust adds the columns in order and runs the UPDATE."
+stderr = true
+sql = true
+files = ["/build/difftest-env/schema/*.conf", "/build/difftest-env/schema-init/*.conf"]
+[case.fix_ref."default_null.conf"]
+stdout = [['^row "nullsize"$', 'row "nullsize" "0"']]
+sql = [['^(ALTER TABLE ENTRIES ALTER COLUMN size SET DEFAULT 0)$', '\1\nUPDATE ENTRIES SET size=0 WHERE size is NULL']]
+[case.fix_ref."two_missing.conf"]
+stdout = [['^(row "ENTRIES" "last_mod" .*)$', 'row "ENTRIES" "last_access" "int(10) unsigned" "NULL" ""\n\1'], ['^row "ENTRIES" "last_access" .*$', '']]
+stderr = [["^(<log> ListMgr \\| => Inserting field 'last_mod' in table ENTRIES after )'creation_time'$", "\\1'last_access'"]]
+sql = [['^ALTER TABLE ENTRIES ADD last_mod INT UNSIGNED AFTER creation_time$', 'ALTER TABLE ENTRIES ADD last_mod INT UNSIGNED AFTER last_access']]
+[case.fix_ref."cfg_extra_policy.conf"]
+stdout = [["^(row \"ENTRIES\" \"mg_status\" .*)$", "row \"ENTRIES\" \"chk_status\" \"enum('','ok','failed')\" \"''\" \"\"\\n\\1"], ["^row \"ENTRIES\" \"chk_status\" .*$", ""]]
+stderr = [["^(<log> ListMgr \\| => Inserting field 'mg_status' in table ENTRIES after )'alert_status'$", "\\1'chk_status'"]]
+sql = [["^(ALTER TABLE ENTRIES ADD mg_status ENUM\\('', 'ok','invalid'\\) DEFAULT '' AFTER )alert_status$", "\\1chk_status"]]
