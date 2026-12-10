@@ -1,5 +1,98 @@
 # Lamplighter release notes
 
+## 1.4.0 (2026-12-10)
+
+Lamplighter is now written entirely in Rust. The daemon, `lamplighter-diff`,
+`lamplighter-undelete`, `lamplighter-rebind` and `lhsmtool_cmd` replace
+Robinhood's C programs, as `lux-find`, `lux-du` and `lux-report` did in
+1.1.0. The commands, their options, the configuration files, the database
+and the output stay the same. Each program was compared side by side with
+the C engine on the same input before it replaced it (`doc/RUST-PLAN.md`),
+and where the C code was wrong, the Rust code does what is correct.
+
+### What changes for a site
+
+- **Nothing to change in the configuration or the database.** The same
+  `/etc/lamplighter.d` files, the same Robinhood 3 schema; `--alter-db`
+  upgrades an older schema as before.
+- **No more module files.** The status managers and actions (`common`,
+  `basic`, `checker`, `alerter`, `modeguard`, `lhsm`, `backup`) are part
+  of the programs: the packages no longer install
+  `/usr/lib64/lamplighter/librbh_mod_*.so` or
+  `/etc/ld.so.conf.d/lamplighter.conf`, and no longer need jemalloc.
+- **Not supported:** shook (CEA's, built only with its own library; the
+  daemon refuses a configuration that uses it), third-party engine
+  modules, and the test module's scheduler. The `recov-tools` and
+  `mod-shook` packages are gone; the MDT recovery tools they held were
+  never built for a Lustre newer than 2.3.
+- **Policies sorted by `last_mdchange` are refused** (`lru_sort_attr`):
+  Robinhood's C runs accepted the setting but never acted on any entry.
+  Use `last_access`, `last_mod`, `creation` or `size`.
+
+### Bugs fixed
+
+The Rust engine fixes the C engine's bugs rather than copying them; all of
+them are listed in `doc/RUST-PLAN.md` ("C bugs fixed in the Rust code"),
+each with the case that checks it. Among those that matter most to sites:
+
+- **Actions act only on the entry they selected.** A deletion
+  (`common.unlink`, `common.rmdir`, `common.move`) checks the entry's
+  identity in its directory and leaves alone a file that has taken its
+  name since; so does `lamplighter-diff --apply=fs`, which removed
+  whatever the path named. `lamplighter-diff --from-backend` no longer
+  removes the entry it failed to bring back.
+- **`--check-thresholds --target` no longer runs a policy's actions**,
+  OST runs no longer stop early, and the checks of outstanding actions
+  run once per interval (they ran at every trigger pass).
+- **`--alter-db`** adds missing columns in the right order, and sets a
+  changed default where the values were NULL (it said it did, and did
+  not).
+- **`lamplighter-undelete` from a backup backend** stores a recovered
+  link's content (it stored it empty) and sets a recovered directory's
+  mode (it could set 0); **`lamplighter-rebind`** keeps the values it is
+  given (`backup.backend_path=...` reached the backend empty, the rebind
+  failed and the command still exited 0).
+
+### Not tested on real hardware yet
+
+- **Lustre/HSM and backup** (the `lhsm` and `backup` status managers,
+  their archive, release, removal, undelete and rebind) were proven
+  against the C engine on a stand-in Lustre only: the test filesystem has
+  no HSM.
+- **`lhsmtool_cmd`** was translated but only its command line, its
+  configuration and its start-up errors were compared with C: the
+  stand-in has no copytool protocol.
+- **The daemon on a real Lustre filesystem** is next: the test-node kit
+  (`rust/nodekit`) compares it with the 1.3.4 C engine on a test node,
+  phase by phase, without touching production data. Bugs found there ship
+  as 1.4.x.
+
+### Upgrading from 1.3.x
+
+Rebuild the engine's source RPM (it now needs `rust-toolset`,
+`glib2-devel`, `zlib-devel` and `mariadb-connector-c-devel`; no longer
+bison, flex or jemalloc) and `dnf upgrade`; the daemons restart on their
+own. The web UI needs no change.
+
+### How 1.4.0 was tested
+
+- The side-by-side tests (`devenv.sh rust-test`) on a build from scratch
+  with the new `configure`: the tools and the command lines, 3665 of 3665
+  cases; the engine, 415 of 415 POSIX steps and 197 of 197 Lustre steps
+  (scans, changelogs, policy runs, `lamplighter-diff`, `-undelete` and
+  `-rebind`), the fixed ones checked against the correct result instead
+  of C's; the Lustre build's cases, 480 of 480; the changelog replays, 22
+  of 22 for C and for Rust; configuration fuzzing, 60,000 mutants with no
+  difference.
+- The test-node kit on the stand-in Lustre (`devenv.sh nodekit-test`),
+  with its C reference given by `c_libdir` as from an unpacked package.
+- The web UI's tests (443 passed; the Policy Editor's syntax checker is
+  now the Rust daemon), the Checkmk plugin's (22 passed) and the smoke
+  test (19 passed, after a scan of the dev data by the Rust daemon).
+- Both source RPMs built, rebuilt and installed from a clean clone in a
+  fresh Rocky Linux 9.7 container; the installed programs run and link
+  only GLib, MariaDB's client, zlib and the C library.
+
 ## 1.3.4 (2026-12-09)
 
 A fix in the web UI's jobstats, and the Rust policy engine's progress.

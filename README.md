@@ -13,7 +13,7 @@ Lamplighter is a policy engine and metadata mirror for large Lustre and POSIX fi
 
 **Lamplighter is a fork of the [Robinhood Policy Engine](https://github.com/cea-hpc/robinhood)**, created by CEA in France. The engine at its heart is Robinhood's, and we intend to keep it that way.
 
-> **Status: Lamplighter 1.3.4 is the current release.** The web UI is feature-complete with Robinhood's PHP GUI, and the engine is Robinhood 3.2.0's, under Lamplighter's names (`lamplighter`, `lamplighter-*`, `lux-find`, `lux-du`), with fixes from the first runs on real Lustre. New in 1.2: the **Policy Editor** (create, preview and approve policies in the web UI), not yet tested on a real filesystem, and roles that say exactly [who can delete data](#who-can-do-what-and-who-can-delete-data). Scale has so far been measured only in a development environment, and the Checkmk plugin has not yet run on a live site. See [Status](#status) and the [release notes](doc/RELEASE-NOTES.md).
+> **Status: Lamplighter 1.4.0 is the current release.** The web UI is feature-complete with Robinhood's PHP GUI, and the engine is Robinhood 3.2.0's translated to Rust, under Lamplighter's names (`lamplighter`, `lamplighter-*`, `lux-find`, `lux-du`, `lux-report`): each program was compared side by side with the C engine before it replaced it, and the C engine's bugs are fixed. Its first runs on a real Lustre filesystem come next, and Lustre/HSM has not yet run against a real HSM. New in 1.2: the **Policy Editor** (create, preview and approve policies in the web UI), not yet tested on a real filesystem, and roles that say exactly [who can delete data](#who-can-do-what-and-who-can-delete-data). Scale has so far been measured only in a development environment, and the Checkmk plugin has not yet run on a live site. See [Status](#status) and the [release notes](doc/RELEASE-NOTES.md).
 
 ## Standing on the shoulders of Robinhood
 
@@ -202,11 +202,11 @@ Perl build helpers are being replaced with Python, and the kernel's `checkpatch.
 
 ## Status
 
-**Lamplighter 1.3.4** is the current release: see the [release notes](doc/RELEASE-NOTES.md).
+**Lamplighter 1.4.0** is the current release: see the [release notes](doc/RELEASE-NOTES.md).
 
 | Area | Where it stands |
 |---|---|
-| Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine under Lamplighter's names, with fixes from the first runs on a real Lustre filesystem (1.2.0); `lux-find`, `lux-du` and `lux-report` are Rust translations, identical to the C tools in side-by-side tests. |
+| Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine translated to Rust (1.4.0; `lux-find`, `lux-du` and `lux-report` since 1.1.0), each program compared side by side with the C engine before it replaced it, the C engine's bugs fixed (`doc/RUST-PLAN.md`). Tested on a stand-in Lustre; the first runs on a real Lustre test filesystem come next, and Lustre/HSM and backup have not run against a real HSM. |
 | Rename to Lamplighter (`lamplighter`, `lamplighter-*`, `lux-find`/`lux-du`, `/etc/lamplighter.d`, packages, `lamplighter-compat`) | Done, following [doc/COMPATIBILITY.md](doc/COMPATIBILITY.md). Upgrading over installed Robinhood RPMs and the engine's full integration suite still need testing on a Linux host with Lustre. |
 | Web UI | Feature-complete with Robinhood's PHP GUI: overview, users and groups, triage with Lustre jobstats, cold data, fileclasses and policies, search, browsing, scheduled reports and graphs, CSV/JSON export, sign-in (OIDC and LDAP), roles and the audit log. |
 | Policy Editor | New in 1.2: report, purge, empty-directory (rmdir), checksum and archive (Lustre HSM) policies from the web UI, checked by the engine's own parser, with an impact preview and two-person approval for anything that deletes. Tested in the development environment (approved purge and rmdir policies, run by the real daemon, removed exactly what was predicted and nothing else); the first test on a real filesystem is planned ([doc/policy-editor.md](doc/policy-editor.md), Part 2). |
@@ -219,7 +219,7 @@ The design for everything web-related is in [doc/webui-design.md](doc/webui-desi
 
 ## Building and installing
 
-You build RPMs from a git clone (for 1.3.4, check out the tag `v1.3.4`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
+You build RPMs from a git clone (for 1.4.0, check out the tag `v1.4.0`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
 
 ### The engine
 

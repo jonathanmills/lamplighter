@@ -9,7 +9,7 @@ AC_PREREQ(2.59)
 # the C engine's configure decided (Lustre, FID, changelog and Lustre/HSM
 # support), which cargo gets as the crates' features (RUST_FEATURES), and
 # the installation directories; cargo builds the programs.
-AC_INIT( [lamplighter], [1.3.4], [https://github.com/jonathanmills/lamplighter/issues])
+AC_INIT( [lamplighter], [1.4.0], [https://github.com/jonathanmills/lamplighter/issues])
 RELEASE="1"
 AC_SUBST(RELEASE)
 
