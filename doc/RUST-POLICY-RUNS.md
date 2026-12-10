@@ -446,8 +446,21 @@ next starts. The first three cannot change a file.
      one until the next scan (Lustre builds), so a later run may report
      either path; the kit rescans after the move. Not changed: the
      behaviour is C's.
-9. **6i, ship.** The Rust `lamplighter` replaces the C binary, after the
-   soak (question 5).
+9. **6i, ship.** The Rust `lamplighter` replaces the C binary in 1.4.0,
+   with the other C programs (stage 7, `doc/RUST-PLAN.md`), without a
+   soak before the release (question 5, decided): 6h runs on the test
+   node's 1.4.0, and what it finds ships as 1.4.x. What 6i adds: the
+   database schema's creation and upgrade (the test daemon only opens an
+   existing one) and `--alter-db`; the options the test daemon lacks
+   (`--test-syntax`, `--version`, `--help`, `--defaults`, `--template`,
+   and Robinhood's older ones: `--purge`, `--migrate`, `--release`,
+   `--archive`, `--hsm-remove`, `--rmdir` and their `-fs`, `-ost`,
+   `-user`, `-group`, `-class`, `-file` forms, `--read-log`,
+   `--handle-events`, `--diff`), each compared with C; the daemon built
+   as a binary and installed in place of C's, with the modules
+   (`librbh_mod_*`) gone (built in); shook refused with a message. From
+   1.4.0 the node kit carries its own C reference (built from `v1.3.4`),
+   since the node's installed engine is then Rust.
 
 ## How a run that changes files is compared
 
@@ -507,7 +520,14 @@ proposed (6f starts after the maintainer's review of 6c to 6e and of
 line, and never sends mail (`alert_mail` is not used by the Rust
 action); 3. `shook` is not ported: a configuration that names it is
 refused with a clear message; 6. the identity check before `unlink`
-and `rmdir` is a C bug fixed. Open until the end of the stage: 4 and 5.
+and `rmdir` is a C bug fixed.
+
+**Decided 2026-12-09 (maintainer):** 4. no stage 7 after this one:
+`lamplighter-diff`, `-undelete` and `-rebind` are ported for 1.4.0 too,
+with `lhsmtool_cmd` (untested: the release notes say so) and the
+recovery tools; 1.4.0 has no C code. 5. no soak before the release: the
+node kit (6h) runs on the test node's 1.4.0, and its findings ship as
+1.4.x point releases.
 
 **Decided 2026-12-09 (maintainer):** 7. `lhsm` and `backup` ship with
 the rest, on their proof side by side with C on the stand-in (option
