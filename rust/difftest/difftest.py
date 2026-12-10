@@ -34,6 +34,9 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
     logfiles = ["log", "report"]   # optional: files in {logs} whose
                         # contents are compared (normalized as the logs;
                         # a missing file is a difference)
+    normalize = [["^\\d+\\.\\d+ ", "<time> "]]   # optional: substitutions
+                        # on both sides' output (a program's own clock or
+                        # thread ids in its messages)
     setup = "bash {here}/schema_reset.sh {file}"
                         # optional: a shell command run before each side's
                         # command (data both sides change: each starts
@@ -290,6 +293,17 @@ def main() -> int:
                 return x
 
             parts = [(what, corrected(what, x), y) for what, x, y in parts]
+            # `normalize`: what differs between any two runs of a program
+            # (its clock, its thread ids), on both sides
+            if case.get("normalize"):
+                def norm(lines):
+                    out = []
+                    for line in lines:
+                        for pat, repl in case["normalize"]:
+                            line = re.sub(pat, repl, line)
+                        out.append(line)
+                    return out
+                parts = [(what, norm(x), norm(y)) for what, x, y in parts]
             bad = [(what, x, y) for what, x, y in parts if x != y]
             if not bad:
                 if not a.quiet:

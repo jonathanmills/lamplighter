@@ -39,3 +39,18 @@ candidate = ["{rust}/examples/lamplighter-rebind"]
 argv0 = "lamplighter-rebind"
 stderr = true
 argsets = [["--help"], ["--version"], ["a", "b"]]
+
+# lhsmtool_cmd (stage 7): its command line, configuration and start-up
+# errors (the copytool itself needs a Lustre with HSM: not tested). Its
+# messages start with the time and the thread id.
+[[case]]
+name = "lhsmtool_cmd CLI (Lustre)"
+reference = ["{ref}/src/tools/lhsmtool_cmd"]
+candidate = ["{rust}/examples/lhsmtool_cmd"]
+argv0 = "lhsmtool_cmd"
+stderr = true
+normalize = [['\d+\.\d{6} lhsmtool_cmd\[\d+\]: ', '<time> lhsmtool_cmd[<tid>]: ']]
+argsets = [["--help"], ["-h"], [], ["a", "b"], ["--frobnicate"], ["-A", "40", "/mnt"], ["--fanout=0", "/mnt"],
+           ["-u", "-1", "/mnt"], ["-c", "/nonexistent.conf", "/mnt"], ["-c", "{here}/difftest.conf", "/mnt"],
+           ["-c", "/dev/null", "/mnt"], ["-q", "-c", "/dev/null", "/mnt"], ["--update_interval"],
+           ["-c", "{here}/lhsm_cmd.conf", "/nonexistent"], ["-v", "-c", "{here}/lhsm_cmd.conf", "/tmp"]]

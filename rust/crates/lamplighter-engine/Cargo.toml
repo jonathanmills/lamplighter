@@ -22,3 +22,8 @@ lamplighter-common = { path = "../lamplighter-common" }
 lamplighter-config = { path = "../lamplighter-config" }
 lamplighter-listmgr = { path = "../lamplighter-listmgr" }
 lamplighter-tools = { path = "../lamplighter-tools" }
+
+# the Lustre/HSM copytool: with lhsm only, as C builds it
+[[example]]
+name = "lhsmtool_cmd"
+required-features = ["lhsm"]
