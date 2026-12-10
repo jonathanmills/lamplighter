@@ -56,3 +56,26 @@ stderr = true
 argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--apply=bogus"], ["--diff=bogus"], ["-b"],
            ["-o", "/tmp", "-f", "/nonexistent.conf"], ["extra"], ["-l", "LOUD"], ["--frobnicate"],
            ["-f", "/nonexistent.conf"], ["--apply", "--dry-run", "-f", "/nonexistent.conf"], ["--sca"]]
+
+# lamplighter-undelete and lamplighter-rebind's command lines (stage 7);
+# a POSIX build has no status manager that undeletes
+[[case]]
+name = "lamplighter-undelete CLI"
+reference = ["{ref}/src/robinhood/lamplighter-undelete"]
+candidate = ["{rust}/examples/lamplighter-undelete"]
+argv0 = "lamplighter-undelete"
+stderr = true
+argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--frobnicate"], ["-Z"], ["-l", "LOUD"], ["a", "b"],
+           ["--lis"], ["-L", "-R", "-f", "/nonexistent.conf"], ["-R", "-L", "-f", "/nonexistent.conf"],
+           ["-s", "a", "--status-mgr=b", "-f", "/nonexistent.conf"], ["-s"], ["-f", "/nonexistent.conf"],
+           ["-L", "-f", "{here}/difftest.conf"], ["-L", "-s", "lhsm", "-f", "{here}/difftest.conf"]]
+
+[[case]]
+name = "lamplighter-rebind CLI"
+reference = ["{ref}/src/robinhood/lamplighter-rebind"]
+candidate = ["{rust}/examples/lamplighter-rebind"]
+argv0 = "lamplighter-rebind"
+stderr = true
+argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--frobnicate"], ["-l", "LOUD"], ["a", "b"], [],
+           ["a", "b", "c", "d", "e"], ["-s", "x", "--statusmgr=y", "a=1", "b=2", "/tmp", "-f", "/nonexistent.conf"],
+           ["a=1", "b=2", "/tmp", "-f", "{here}/difftest.conf"]]

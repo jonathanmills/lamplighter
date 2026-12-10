@@ -549,6 +549,44 @@ fn interpret_condition(ctx: &Ctx, name: &[u8], op: Op, value: &[u8], mask: &mut 
     }
 }
 
+/// What set_attr_value_from_strings sets
+pub enum AttrValue {
+    /// the status manager's status (its instance), the value as given
+    Status(u32, Vec<u8>),
+    /// a status manager attribute (its index among all of them), parsed
+    Info(u32, Value),
+}
+
+/// set_attr_value_from_strings (lamplighter-rebind's "<attr>=<value>"):
+/// only a status manager's status or attributes can be set; Err: the
+/// message (C logs it at CRIT, tagged with the function) and the error
+pub fn attr_value_from_strings(ctx: &Ctx, name: &[u8], val: &[u8]) -> Result<AttrValue, (i32, Vec<u8>)> {
+    let inval = |m: Vec<u8>| Err((-22, m));
+    match str2criteria(ctx.reg, ctx.log, ctx.smi, name) {
+        None => inval(cat!(b"Unknown or unsupported criteria '", name, b"'")),
+        Some(Criteria::Std(Crit::Status)) => match ctx.smi {
+            Some(smi) => Ok(AttrValue::Status(smi, val.to_vec())),
+            None => inval(cat!(b"Failed to parse value '", val, b"'")),
+        },
+        Some(Criteria::SmInfo(SmAttr::Status { smi })) => Ok(AttrValue::Status(smi, val.to_vec())),
+        Some(Criteria::SmInfo(a)) => {
+            let SmAttr::Info { index, .. } = a else { unreachable!() };
+            let mut m = AttrMask::NULL;
+            match interpret_condition(ctx, name, Op::Equal, val, &mut m) {
+                Ok(t) => Ok(AttrValue::Info(index, t.val)),
+                Err(_) => inval(cat!(b"Failed to parse value '", val, b"'")),
+            }
+        }
+        Some(Criteria::Std(crit)) => {
+            let mut m = AttrMask::NULL;
+            match interpret_condition(ctx, name, Op::Equal, val, &mut m) {
+                Err(_) => inval(cat!(b"Failed to parse value '", val, b"'")),
+                Ok(_) => Err((-95, cat!(b"Attibute ", descr(crit).name, b" not supported in set_attr_value_from_strings"))),
+            }
+        }
+    }
+}
+
 /// build_bool_expr
 fn build(ctx: &Ctx, e: &tree::BoolExpr, mask: &mut AttrMask) -> Result<Node, CfgError> {
     Ok(match e {

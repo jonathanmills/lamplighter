@@ -23,3 +23,19 @@ candidate = ["{rust}/examples/lamplighter-diff"]
 argv0 = "lamplighter-diff"
 stderr = true
 argsets = [["--help"], ["--version"], ["-o", "/tmp", "-f", "/nonexistent.conf"], ["-b"]]
+
+[[case]]
+name = "lamplighter-undelete CLI (Lustre)"
+reference = ["{ref}/src/robinhood/lamplighter-undelete"]
+candidate = ["{rust}/examples/lamplighter-undelete"]
+argv0 = "lamplighter-undelete"
+stderr = true
+argsets = [["--help"], ["--version"], ["a", "b"], ["-L", "-R", "-f", "/nonexistent.conf"]]
+
+[[case]]
+name = "lamplighter-rebind CLI (Lustre)"
+reference = ["{ref}/src/robinhood/lamplighter-rebind"]
+candidate = ["{rust}/examples/lamplighter-rebind"]
+argv0 = "lamplighter-rebind"
+stderr = true
+argsets = [["--help"], ["--version"], ["a", "b"]]

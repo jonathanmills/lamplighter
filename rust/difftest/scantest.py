@@ -905,8 +905,10 @@ def main() -> int:
                     raise SystemExit(f"{name}: `run_clock` is for steps without signals (those run on the real clock)")
                 trip = {s: trees.get(s) for s in DBS} if running and step.get("tripwire", True) else {s: None for s in DBS}
                 state = tree_state(tree) if step.get("reset_tree") else None
-                # ("{tree}" in an argument: the side's tree)
-                targs = lambda side, args: [x.replace("{tree}", str(trees.get(side, tree))) for x in args]
+                # ("{tree}" in an argument: the side's tree; "{logs}": its
+                # logs directory)
+                targs = lambda side, args: [x.replace("{tree}", str(trees.get(side, tree)))
+                                            .replace("{logs}", str(logs_dir(side))) for x in args]
                 # (a `shell` action may change the HSM states while the
                 # reference runs: the candidate starts from the step's)
                 hsm_states = (ENV / "hsm").read_text() if a.lustre else None

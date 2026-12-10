@@ -593,7 +593,7 @@ fn keep_changed(op: &mut Op, loc: &AttrMask, keep: &AttrMask) {
 }
 
 /// attr_mask_unset_readonly
-fn unset_readonly(mask: &mut AttrMask) {
+pub fn unset_readonly(mask: &mut AttrMask) {
     for i in 0..32 {
         if is_read_only_field(i) {
             unset(mask, i);

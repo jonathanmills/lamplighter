@@ -97,7 +97,7 @@ fn mkdir_recurse(log: &LogState, fs_path: &[u8], full: &[u8], mode: u32) -> i32 
 }
 
 /// create_parent_of
-fn create_parent_of(log: &LogState, fs_path: &[u8], child: &[u8]) -> i32 {
+pub(crate) fn create_parent_of(log: &LogState, fs_path: &[u8], child: &[u8]) -> i32 {
     let dir = match child.iter().rposition(|&c| c == b'/') {
         None => b".".to_vec(),
         Some(0) => b"/".to_vec(),
@@ -107,7 +107,12 @@ fn create_parent_of(log: &LogState, fs_path: &[u8], child: &[u8]) -> i32 {
 }
 
 /// The owner and group to set from the database's (-1: unchanged)
-fn ids_of(log: &LogState, a: &AttrSet, numbers: bool, warn: bool) -> (libc::uid_t, libc::gid_t) {
+pub(crate) fn ids_of(log: &LogState, a: &AttrSet, numbers: bool, warn: bool) -> (libc::uid_t, libc::gid_t) {
+    ids_of_tag(log, CREAT_TAG, a, numbers, warn)
+}
+
+/// ids_of, its warnings with this tag
+pub(crate) fn ids_of_tag(log: &LogState, tag: &str, a: &AttrSet, numbers: bool, warn: bool) -> (libc::uid_t, libc::gid_t) {
     let mut uid = libc::uid_t::MAX;
     let mut gid = libc::gid_t::MAX;
     let mut buf = vec![0 as libc::c_char; 4096];
@@ -123,7 +128,7 @@ fn ids_of(log: &LogState, a: &AttrSet, numbers: bool, warn: bool) -> (libc::uid_
                 if libc::getpwnam_r(n.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut r) == 0 && !r.is_null() {
                     uid = pw.pw_uid;
                 } else if warn {
-                    logs::display(log, LVL_MAJOR, CREAT_TAG, &cat!(b"Warning: couldn't resolve uid for user '",
+                    logs::display(log, LVL_MAJOR, tag, &cat!(b"Warning: couldn't resolve uid for user '",
                         lamplighter_config::cstr(&a.uid.txt), b"'"));
                 }
             }
@@ -141,7 +146,7 @@ fn ids_of(log: &LogState, a: &AttrSet, numbers: bool, warn: bool) -> (libc::uid_
                 if libc::getgrnam_r(n.as_ptr(), &mut gr, buf.as_mut_ptr(), buf.len(), &mut r) == 0 && !r.is_null() {
                     gid = gr.gr_gid;
                 } else if warn {
-                    logs::display(log, LVL_MAJOR, CREAT_TAG, &cat!(b"Warning: couldn't resolve gid for group '",
+                    logs::display(log, LVL_MAJOR, tag, &cat!(b"Warning: couldn't resolve gid for group '",
                         lamplighter_config::cstr(&a.gid.txt), b"'"));
                 }
             }

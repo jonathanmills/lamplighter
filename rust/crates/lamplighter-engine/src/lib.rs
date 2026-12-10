@@ -24,6 +24,7 @@ pub mod entryproc;
 pub mod pipeline;
 pub mod policy;
 pub mod restore;
+pub mod undelete;
 pub mod run;
 pub mod scan;
 pub mod status;
@@ -55,7 +56,7 @@ pub fn rh_sleep(seconds: i64) {
     }
 }
 
-pub(crate) fn strerror(e: i32) -> String {
+pub fn strerror(e: i32) -> String {
     // SAFETY: strerror returns a valid C string.
     unsafe { std::ffi::CStr::from_ptr(libc::strerror(e)).to_string_lossy().into_owned() }
 }

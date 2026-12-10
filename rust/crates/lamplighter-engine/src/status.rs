@@ -938,11 +938,13 @@ pub(crate) mod backup {
         Ok((bkpath, is_link, moved))
     }
 
-    /// get_orig_dir_md(TO_BACKEND): the metadata of the filesystem's
-    /// directory that a backend directory copies
-    fn orig_dir_md(log: &LogState, root: &[u8], fs_path: &[u8], dir: &[u8]) -> Option<libc::stat> {
-        let rel = relative_path(log, dir, root)?;
-        let orig = cat!(fs_path, b"/", rel);
+    /// get_orig_dir_md: the metadata of the directory that a directory
+    /// copies (TO_BACKEND: the filesystem's, for a backend directory;
+    /// `to_fs`: the backend's, for a directory of the filesystem)
+    fn orig_dir_md(log: &LogState, root: &[u8], fs_path: &[u8], dir: &[u8], to_fs: bool) -> Option<libc::stat> {
+        let (dest, src) = if to_fs { (fs_path, root) } else { (root, fs_path) };
+        let rel = relative_path(log, dir, dest)?;
+        let orig = cat!(src, b"/", rel);
         logs::display(log, LVL_FULL, TAG, &cat!(b"Target directory: ", dir, b", source directory: ", orig.as_slice()));
         match lstat(&orig) {
             Ok(st) => Some(st),
@@ -954,10 +956,10 @@ pub(crate) mod backup {
         }
     }
 
-    /// mkdir(2) of a backend directory, with its filesystem directory's
-    /// mode and owner when there is one
-    fn mkdir_clone(log: &LogState, root: &[u8], fs_path: &[u8], dir: &[u8], default_mode: u32) -> i32 {
-        let orig = orig_dir_md(log, root, fs_path, dir);
+    /// mkdir(2) of a directory, with the mode and owner of the one it
+    /// copies when there is one
+    fn mkdir_clone(log: &LogState, root: &[u8], fs_path: &[u8], dir: &[u8], default_mode: u32, to_fs: bool) -> i32 {
+        let orig = orig_dir_md(log, root, fs_path, dir, to_fs);
         let mode = orig.map_or(default_mode, |st| st.st_mode & 0o7777);
         logs::display(log, LVL_FULL, TAG, &cat!(b"mkdir(", dir, b")"));
         let cp = c(dir);
@@ -976,31 +978,38 @@ pub(crate) mod backup {
         0
     }
 
-    /// create_parent_in_backend (mkdir_recurse_clone_attrs, TO_BACKEND):
-    /// the backend directories above `child`, with the modes and owners of
-    /// the filesystem's
-    pub(crate) fn create_parent_in_backend(log: &LogState, cfg: &SmConfig, fs_path: &[u8], child: &[u8]) -> i32 {
-        let root = cfg_of(cfg).root;
-        let dir = match child.iter().rposition(|&x| x == b'/') {
+    /// dirname(3) of a path
+    fn dirname(child: &[u8]) -> Vec<u8> {
+        match child.iter().rposition(|&x| x == b'/') {
             None => b".".to_vec(),
             Some(0) => b"/".to_vec(),
             Some(i) => child[..i].to_vec(),
-        };
-        if !dir.starts_with(root) {
-            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error: '", dir.as_slice(), b"' is not under backend root '", root,
-                b"'"));
-            return -libc::EINVAL;
         }
-        let rest = &dir[root.len()..];
-        if rest.is_empty() {
-            return 0;
+    }
+
+    /// mkdir_recurse_clone_attrs: `dir` and the directories above it,
+    /// below the backend's root (TO_BACKEND) or the filesystem's
+    /// (`to_fs`), with the modes and owners of those they copy
+    fn mkdir_recurse_clone(log: &LogState, root: &[u8], fs_path: &[u8], dir: &[u8], to_fs: bool) -> i32 {
+        let base = if to_fs { fs_path } else { root };
+        let mut pos = 0;
+        if !(to_fs && !dir.is_empty() && dir[0] != b'/') {
+            if !dir.starts_with(base) {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error: '", dir, b"' is not under ",
+                    if to_fs { b"filesystem".as_slice() } else { b"backend" }, b" root '", base, b"'"));
+                return -libc::EINVAL;
+            }
+            let rest = &dir[base.len()..];
+            if rest.is_empty() {
+                return 0;
+            }
+            if rest[0] != b'/' {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error: '", dir, b"' is not under backend root '", base,
+                    b"'"));
+                return -libc::EINVAL;
+            }
+            pos = base.len() + 1;
         }
-        if rest[0] != b'/' {
-            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error: '", dir.as_slice(), b"' is not under backend root '", root,
-                b"'"));
-            return -libc::EINVAL;
-        }
-        let mut pos = root.len() + 1;
         while let Some(o) = dir[pos..].iter().position(|&x| x == b'/') {
             let part = &dir[..pos + o];
             match lstat(part) {
@@ -1016,7 +1025,7 @@ pub(crate) mod backup {
                     return -e;
                 }
                 Err(_) => {
-                    let rc = mkdir_clone(log, root, fs_path, part, 0o750);
+                    let rc = mkdir_clone(log, root, fs_path, part, 0o750, to_fs);
                     if rc != 0 {
                         return rc;
                     }
@@ -1024,7 +1033,14 @@ pub(crate) mod backup {
             }
             pos += o + 1;
         }
-        mkdir_clone(log, root, fs_path, &dir, 0o750)
+        mkdir_clone(log, root, fs_path, dir, 0o750, to_fs)
+    }
+
+    /// create_parent_in_backend (mkdir_recurse_clone_attrs, TO_BACKEND):
+    /// the backend directories above `child`, with the modes and owners of
+    /// the filesystem's
+    pub(crate) fn create_parent_in_backend(log: &LogState, cfg: &SmConfig, fs_path: &[u8], child: &[u8]) -> i32 {
+        mkdir_recurse_clone(log, cfg_of(cfg).root, fs_path, &dirname(child), false)
     }
 
     /// backup_symlink: a symbolic link's copy in the backend
@@ -1255,5 +1271,525 @@ pub(crate) mod backup {
             _ => {}
         }
         0
+    }
+
+    // --- undelete and rebind (stage 7): backup.c's backup_recover ---------------
+
+    use crate::undelete::{RecovStatus, UndelEnv};
+    use lamplighter_config::attrs::{ATTR_INDEX_GID, ATTR_INDEX_LINK, ATTR_INDEX_MODE, ATTR_INDEX_PARENT_ID,
+                                    ATTR_INDEX_SIZE, ATTR_INDEX_UID};
+    use lamplighter_config::logs::LVL_DEBUG as DBG;
+
+    fn is_zip_name(p: &[u8]) -> bool {
+        p.last() == Some(&b'z')
+    }
+
+    fn nobrace(id: &EntryId) -> String {
+        id.to_str().trim_start_matches('[').trim_end_matches(']').to_string()
+    }
+
+    /// The backup instance's configuration, with `compress` as given
+    fn cfg_z(cfg: &SmConfig, compress: bool) -> Cfg<'_> {
+        Cfg { compress, ..cfg_of(cfg) }
+    }
+
+    /// backup_rebind: a recovered file's copy moved in the backend to the
+    /// name of its new FID; its new backend path (the old one when it could
+    /// not move), or an error
+    fn rebind(env: &UndelEnv, smi: &SmInstance, cfg: &SmConfig, fs_path: &[u8], old_bk: &[u8], new_id: &EntryId)
+              -> Result<Vec<u8>, i32> {
+        let log = env.log;
+        let compressed = is_zip_name(old_bk);
+        let fidpath = env.fs.fid_path(new_id);
+        let st = match lstat(&fidpath) {
+            Ok(st) => st,
+            Err(e) => {
+                logs::display(log, LVL_CRIT, TAG, format!("ERROR: lstat() failed on target {}: {}", new_id.to_str(),
+                    crate::strerror(e)).as_bytes());
+                return Err(-e);
+            }
+        };
+        if st.st_mode & libc::S_IFMT != libc::S_IFREG {
+            logs::display(log, LVL_MAJOR, TAG, b"backup_rebind() is only supported for files");
+            return Err(-libc::ENOTSUP);
+        }
+        let mut a = AttrSet::default();
+        lamplighter_listmgr::attrset::stat2attrs(&st, &mut a, env.numbers, env.only_atime);
+        a.fullpath = fs_path.to_vec();
+        a.mask.set_index(ATTR_INDEX_FULLPATH);
+        let mut new_bk = backend_path_for(log, smi, &cfg_z(cfg, compressed), new_id, env.fs_path, &a, true);
+        if compressed && !is_zip_name(&new_bk) {
+            new_bk.push(b'z');
+        }
+        let rc = create_parent_in_backend(log, cfg, env.fs_path, &new_bk);
+        if rc != 0 {
+            return Err(rc);
+        }
+        let mut retry = false;
+        loop {
+            logs::display(log, DBG, TAG, &cat!(b"Moving entry in the backend: '", old_bk, b"'->'", new_bk.as_slice(),
+                b"'"));
+            let (co, cn) = (c(old_bk), c(&new_bk));
+            // SAFETY: rename(2) on C strings
+            if unsafe { libc::rename(co.as_ptr(), cn.as_ptr()) } == 0 {
+                return Ok(new_bk);
+            }
+            let e = errno();
+            if !retry && e == libc::EXDEV {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Could not move entry in the backend because target path is \
+                    in different device (error EXDEV): '", old_bk, b"'->'", new_bk.as_slice(), b"'"));
+                // the same directory in the backend, a new name
+                let fname = fs_path.rsplit(|&x| x == b'/').next().unwrap_or(fs_path);
+                new_bk = cat!(dirname(old_bk), b"/", fname, b"__", nobrace(new_id).as_bytes());
+                retry = true;
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Trying to rename to '", new_bk.as_slice(), b"' instead"));
+                continue;
+            }
+            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Could not move entry in the backend ('", old_bk, b"'->'",
+                new_bk.as_slice(), format!("'): {}", crate::strerror(e)).as_bytes()));
+            return Err(-e);
+        }
+    }
+
+    /// recov_dir
+    fn recov_dir(log: &LogState, fspath: &[u8], a: &AttrSet, set_mode: &mut bool) -> RecovStatus {
+        let mode = if a.has(ATTR_INDEX_MODE) { a.mode } else { 0o750 };
+        let cp = c(fspath);
+        // SAFETY: mkdir(2) on a C string
+        if unsafe { libc::mkdir(cp.as_ptr(), mode as libc::mode_t) } != 0 {
+            let e = errno();
+            if e != libc::EEXIST {
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR: cannot create directory '", fspath,
+                    format!("': {}", crate::strerror(e)).as_bytes()));
+                return RecovStatus::Error;
+            }
+            *set_mode = true;
+        }
+        RecovStatus::NonFile
+    }
+
+    /// recov_symlink: its content from the database, or else from the
+    /// backend's copy
+    fn recov_symlink(log: &LogState, bkpath: &[u8], fspath: &[u8], a: &AttrSet) -> (RecovStatus, Vec<u8>) {
+        let link = if a.has(ATTR_INDEX_LINK) {
+            lamplighter_config::cstr(&a.link).to_vec()
+        } else {
+            match readlink(bkpath) {
+                Ok(l) => l,
+                Err(e) => {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error reading symlink contents (", bkpath,
+                        format!("): {}", crate::strerror(e)).as_bytes()));
+                    return (if e == libc::ENOENT { RecovStatus::NoBackup } else { RecovStatus::Error }, Vec::new());
+                }
+            }
+        };
+        let (cl, cf) = (c(&link), c(fspath));
+        // SAFETY: symlink(2) on C strings
+        if unsafe { libc::symlink(cl.as_ptr(), cf.as_ptr()) } != 0 {
+            logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error creating symlink ", fspath, b"->\"", link.as_slice(),
+                format!("\" in filesystem: {}", crate::strerror(errno())).as_bytes()));
+            return (RecovStatus::Error, link);
+        }
+        (RecovStatus::NonFile, link)
+    }
+
+    /// What recov_file learnt of the backend's copy
+    struct BkState {
+        st: Option<libc::stat>,
+        compressed: bool,
+        no_copy: bool,
+    }
+
+    /// recov_file: the file created, then its data copied back from the
+    /// backend by the recovery action (an empty file with no copy is only
+    /// created); its mode is the database's, else the copy's
+    #[allow(clippy::too_many_arguments)]
+    fn recov_file(env: &UndelEnv, smi: &SmInstance, cfg: &SmConfig, old_id: &EntryId, bkpath: &[u8], fspath: &[u8],
+                  a: &mut AttrSet, set_mode: &mut bool, bk: &mut BkState) -> RecovStatus {
+        let log = env.log;
+        let _ = smi;
+        if bk.st.is_none() {
+            let (r, z) = bk_lstat(bkpath, true);
+            bk.compressed = z;
+            match r {
+                Ok(st) => bk.st = Some(st),
+                Err(e) if e != libc::ENOENT => {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(b"Cannot stat '", bkpath,
+                        format!("' in backend: {}", crate::strerror(e)).as_bytes()));
+                    return RecovStatus::Error;
+                }
+                Err(_) => {}
+            }
+        }
+        if bk.st.is_none() {
+            if !a.has(ATTR_INDEX_SIZE) || a.size != 0 {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(fspath, b" has no backup copy (", bkpath, b" not found)"));
+                return RecovStatus::NoBackup;
+            }
+            bk.no_copy = true;
+        }
+        if let Some(st) = &bk.st {
+            if st.st_mode & libc::S_IFMT != libc::S_IFREG {
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR: recovering file from non-file object ", bkpath));
+                return RecovStatus::Error;
+            }
+            // the copy's attributes, where the database has none
+            let mut from_bk = AttrSet::default();
+            lamplighter_listmgr::attrset::stat2attrs(st, &mut from_bk, env.numbers, env.only_atime);
+            lamplighter_listmgr::attrset::merge(env.schema, a, &from_bk, false);
+        }
+        match lstat(fspath) {
+            Ok(_) => {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Error: cannot recover '", fspath, b"': already exists"));
+                return RecovStatus::Error;
+            }
+            Err(e) if e != libc::ENOENT => {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Unexpected error performing lstat(", fspath,
+                    format!("): {}", crate::strerror(e)).as_bytes()));
+                return RecovStatus::Error;
+            }
+            Err(_) => {}
+        }
+        let SmConfig::Backup { root, check_mounted, recovery_action, .. } = cfg else { return RecovStatus::Error };
+        if let (Some(st), true) = (&bk.st, *check_mounted) {
+            let backend_dev = lstat(lamplighter_config::cstr(root)).map(|s| s.st_dev).unwrap_or(0);
+            if backend_dev != st.st_dev {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Source file ", bkpath, b" is not in the same device as target ",
+                    lamplighter_config::cstr(root)));
+                return RecovStatus::Error;
+            }
+        }
+        let mode = if a.has(ATTR_INDEX_MODE) {
+            a.mode
+        } else if let Some(st) = &bk.st {
+            st.st_mode
+        } else {
+            0o640
+        };
+        if a.has(lamplighter_config::attrs::ATTR_INDEX_STRIPE_INFO) {
+            // (C ignores its result: the copy fails next if it did)
+            let _ = lamplighter_listmgr::lustre::create_striped(log, fspath, &a.stripe_info, false);
+            *set_mode = true;
+        } else {
+            let cp = c(fspath);
+            // SAFETY: creat(2) on a C string, the descriptor closed
+            let fd = unsafe { libc::creat(cp.as_ptr(), (mode & 0o7777) as libc::mode_t) };
+            if fd < 0 {
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR: couldn't create '", fspath,
+                    format!("': {}", crate::strerror(errno())).as_bytes()));
+                return RecovStatus::Error;
+            }
+            unsafe { libc::close(fd) };
+        }
+        let cf = c(fspath);
+        let restore_times = |what: &str, at: i64, mt: i64| {
+            logs::display(log, LVL_FULL, TAG, &cat!(format!("Restoring times from {what} for '").as_bytes(), fspath,
+                format!("': atime={at}, mtime={mt}").as_bytes()));
+            let tb = libc::utimbuf { actime: at as libc::time_t, modtime: mt as libc::time_t };
+            // SAFETY: utime(2) on a C string
+            if unsafe { libc::utime(cf.as_ptr(), &tb) } != 0 {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Warning: couldn't restore times for '", fspath,
+                    format!("': {}", crate::strerror(errno())).as_bytes()));
+            }
+        };
+        if let Some(st) = bk.st {
+            // the recovery action: from the backend's copy (fullpath) to
+            // the file (targetpath), "copyback" (and "compress")
+            let mut params = crate::run::ParamTable::new();
+            params.set(b"copyback", b"1");
+            if bk.compressed {
+                params.set(b"compress", b"1");
+            }
+            let old_size = (!bk.compressed).then(|| std::mem::replace(&mut a.size, st.st_size as u64));
+            params.set(b"targetpath", fspath);
+            let saved = std::mem::replace(&mut a.fullpath, bkpath.to_vec());
+            let had_path = a.has(ATTR_INDEX_FULLPATH);
+            a.mask.set_index(ATTR_INDEX_FULLPATH);
+            let rc = recovery(env, smi, recovery_action, old_id, a, &params);
+            if let Some(s) = old_size {
+                a.size = s;
+            }
+            a.fullpath = saved;
+            if !had_path {
+                a.mask.std &= !(1 << ATTR_INDEX_FULLPATH);
+            }
+            if rc != 0 {
+                return RecovStatus::Error;
+            }
+            restore_times("backend", st.st_atime, st.st_mtime);
+        } else if a.has(ATTR_INDEX_LAST_MOD) {
+            let mt = a.last_mod as i64;
+            let at = if a.has(lamplighter_config::attrs::ATTR_INDEX_LAST_ACCESS) { a.last_access as i64 } else { mt };
+            restore_times("DB", at, mt);
+        }
+        if bk.no_copy { RecovStatus::FileEmpty } else { RecovStatus::FileOk }
+    }
+
+    /// action_helper(recovery_action, "recover"): the configured copy, or
+    /// a command
+    fn recovery(env: &UndelEnv, smi: &SmInstance, action: &lamplighter_config::policies::Action, id: &EntryId,
+                a: &mut AttrSet, params: &crate::run::ParamTable) -> i32 {
+        use lamplighter_config::policies::Action;
+        let log = env.log;
+        match action {
+            Action::Command(cmd) => {
+                let user = |k: &[u8]| params.get(k);
+                let ctx = lamplighter_tools::exec::SubstCtx { log, reg: env.schema.reg, id: Some(id), attrs: Some(a),
+                    addl: &[], fsname: env.fsname, fs_path: env.fs_path, cfg_path: env.cfg_path, user: Some(&user),
+                    smi: Some(smi.smi_index) };
+                let c = match lamplighter_tools::exec::subst_shell_params(&ctx, cmd, "command") {
+                    Ok(c) => c,
+                    Err(rc) => return rc,
+                };
+                if log.debug_level() >= DBG {
+                    logs::display(log, DBG, "run_command", &cat!(format!("{}: recover action: cmd(", id.to_str())
+                        .as_bytes(), c.join(&b' '), b")"));
+                }
+                let l2 = log.clone();
+                lamplighter_tools::exec::execute_shell_command_cb(log, &c,
+                    &mut |stream, line| lamplighter_tools::exec::cb_stderr_to_log(&l2, DBG, stream, line))
+            }
+            Action::Function(f) => {
+                logs::display(log, DBG, "action_helper",
+                    &cat!(format!("{}: recover action: ", id.to_str()).as_bytes(), f));
+                let extra = match f.as_slice() {
+                    b"common.copy" => 0,
+                    b"common.sendfile" => crate::actions::CP_USE_SENDFILE,
+                    b"common.gzip" => crate::actions::CP_COMPRESS,
+                    _ => {
+                        // (the recovery copies data back: other functions
+                        // are not translated for it)
+                        logs::display(log, LVL_CRIT, TAG, &cat!(b"Unsupported recovery_action '", f.as_slice(),
+                            b"': common.copy, common.sendfile, common.gzip or a command expected"));
+                        return -libc::ENOTSUP;
+                    }
+                };
+                let copier = crate::actions::Copier { log, fs_path: env.fs_path };
+                let mut after = crate::run::PostAction::None;
+                copier.common_copy(a, params, &mut after, extra)
+            }
+            Action::None => {
+                logs::display(log, DBG, "action_helper", format!("recover({}): noop", id.to_str()).as_bytes());
+                0
+            }
+            Action::Unset => {
+                logs::display(log, LVL_EVENT, "action_helper",
+                    format!("recover({}): no action specified", id.to_str()).as_bytes());
+                0
+            }
+        }
+    }
+
+    /// backup_recover: a removed entry recovered from the backend (a
+    /// directory or a link made again, a file copied back), its owner and
+    /// mode set, then its copy renamed after its new FID; `already`: only
+    /// that renaming (lamplighter-rebind). (C: a directory that existed
+    /// already, or a striped file, had its mode set to 0, an uninitialized
+    /// variable's; the mode is the entry's. A link's content was stored
+    /// empty in the database; it is the link's. A failed rebind returned
+    /// its error as a status, which lamplighter-rebind printed as
+    /// "ERROR: unexpected status" and counted a success; it is an error.)
+    pub(crate) fn recover(env: &UndelEnv, si: u32, old_id: Option<&EntryId>, old: &AttrSet, new_id: &mut EntryId,
+                          new: &mut AttrSet, already: bool) -> RecovStatus {
+        let log = env.log;
+        let smi = env.schema.reg.smi(si);
+        let cfg = &env.sm_cfgs[si as usize];
+        let c0 = cfg_of(cfg);
+        let oid = old_id.copied().unwrap_or_default();
+        let mut a = old.clone();
+        let valid = |x: &AttrSet| x.has(ATTR_INDEX_FULLPATH) && !lamplighter_config::cstr(&x.fullpath).is_empty();
+        let fspath = if already && valid(new) {
+            lamplighter_config::cstr(&new.fullpath).to_vec()
+        } else if valid(&a) {
+            lamplighter_config::cstr(&a.fullpath).to_vec()
+        } else {
+            logs::display(log, LVL_MAJOR, TAG, format!("Missing mandatory attribute 'fullpath' for recover entry {}",
+                oid.to_str()).as_bytes());
+            return RecovStatus::Error;
+        };
+        let bkpath = match bk_path_of(smi, &a) {
+            Some(p) => p.to_vec(),
+            None => {
+                let lvl = if a.has(ATTR_INDEX_TYPE) && lamplighter_config::cstr(&a.type_).eq_ignore_ascii_case(b"file") {
+                    LVL_EVENT
+                } else {
+                    LVL_VERB
+                };
+                let p = backend_path_for(log, smi, &c0, &oid, env.fs_path, &a, false);
+                logs::display(log, lvl, TAG, &cat!(b"No backend path is set for '", fspath.as_slice(),
+                    b"', guess it could be '", p.as_slice(), b"'"));
+                p
+            }
+        };
+        if already {
+            return match rebind(env, smi, cfg, &fspath, &bkpath, new_id) {
+                Ok(p) => {
+                    set_bkpath(smi, new, &p);
+                    RecovStatus::FileOk
+                }
+                Err(_) => RecovStatus::Error,
+            };
+        }
+        let mut bk = BkState { st: None, compressed: false, no_copy: false };
+        if !a.has(ATTR_INDEX_TYPE) {
+            let (r, z) = bk_lstat(&bkpath, true);
+            bk.compressed = z;
+            let st = match r {
+                Ok(st) => st,
+                Err(e) => {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(format!("Cannot restore entry {}: '", oid.to_str()).as_bytes(),
+                        bkpath.as_slice(), b"' not found in backend."));
+                    return if e == libc::ENOENT { RecovStatus::NoBackup } else { RecovStatus::Error };
+                }
+            };
+            bk.st = Some(st);
+            match lamplighter_listmgr::attrset::mode2type(st.st_mode) {
+                Some(t) => {
+                    a.type_ = t.as_bytes().to_vec();
+                    a.mask.set_index(ATTR_INDEX_TYPE);
+                }
+                None => {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(bkpath.as_slice(), b" has unsupported type"));
+                    return RecovStatus::NoBackup;
+                }
+            }
+        }
+        // the parent directory, in the filesystem
+        let pdir = dirname(&fspath);
+        if mkdir_recurse_clone(log, c0.root, env.fs_path, &pdir, true) != 0 {
+            return RecovStatus::Error;
+        }
+        let parent_id = match env.fs.path2id(log, &pdir) {
+            Ok(p) => p,
+            Err(_) => return RecovStatus::Error,
+        };
+        let t = lamplighter_config::cstr(&a.type_).to_ascii_lowercase();
+        let mut set_mode = false;
+        let mut link = Vec::new();
+        let mut status = match t.as_slice() {
+            b"dir" => recov_dir(log, &fspath, &a, &mut set_mode),
+            b"symlink" => {
+                let (s, l) = recov_symlink(log, &bkpath, &fspath, &a);
+                link = l;
+                s
+            }
+            b"file" => recov_file(env, smi, cfg, &oid, &bkpath, &fspath, &mut a, &mut set_mode, &mut bk),
+            _ => {
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"Error: cannot restore entries with type '",
+                    lamplighter_config::cstr(&a.type_), b"' (", fspath.as_slice(), b")"));
+                return RecovStatus::NoBackup;
+            }
+        };
+        if !matches!(status, RecovStatus::NonFile | RecovStatus::FileOk | RecovStatus::FileEmpty) {
+            return status;
+        }
+        // the mode to set: the entry's, else the copy's, else the default
+        let mode_create = if a.has(ATTR_INDEX_MODE) {
+            a.mode
+        } else if let Some(st) = &bk.st {
+            st.st_mode
+        } else if t == b"dir" {
+            0o750
+        } else {
+            0o640
+        };
+        let cf = c(&fspath);
+        if a.has(ATTR_INDEX_UID) || a.has(ATTR_INDEX_GID) {
+            let (uid, gid) = crate::restore::ids_of_tag(log, TAG, &a, env.numbers, true);
+            logs::display(log, LVL_FULL, TAG, &cat!(b"Restoring owner/group for '", fspath.as_slice(),
+                format!("': uid={uid}, gid={gid}").as_bytes()));
+            // SAFETY: lchown(2) on a C string
+            if unsafe { libc::lchown(cf.as_ptr(), uid, gid) } != 0 {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Warning: cannot set owner/group for '", fspath.as_slice(),
+                    format!("': {}", crate::strerror(errno())).as_bytes()));
+            } else if !set_mode && mode_create & 0o7000 != 0 {
+                // (chown may clear the special bits)
+                set_mode = true;
+            }
+        }
+        if set_mode && t != b"symlink" {
+            logs::display(log, LVL_FULL, TAG, &cat!(b"Restoring mode for '", fspath.as_slice(),
+                format!("': mode={:#o}", mode_create & 0o7777).as_bytes()));
+            // SAFETY: chmod(2) on a C string
+            if unsafe { libc::chmod(cf.as_ptr(), (mode_create & 0o7777) as libc::mode_t) } != 0 {
+                logs::display(log, LVL_MAJOR, TAG, &cat!(b"Warning: couldn't restore mode for '", fspath.as_slice(),
+                    format!("': {}", crate::strerror(errno())).as_bytes()));
+            }
+        }
+        let st_dest = match lstat(&fspath) {
+            Ok(st) => st,
+            Err(e) => {
+                logs::display(log, LVL_CRIT, TAG, &cat!(b"ERROR: lstat() failed on restored entry '", fspath.as_slice(),
+                    format!("': {}", crate::strerror(e)).as_bytes()));
+                return RecovStatus::Error;
+            }
+        };
+        let is_dir = st_dest.st_mode & libc::S_IFMT == libc::S_IFDIR;
+        if !is_dir {
+            logs::display(log, DBG, TAG, format!("old size: {}, bk size: {}, fs size: {}",
+                if a.has(ATTR_INDEX_SIZE) { a.size } else { 0 }, bk.st.map_or(0, |s| s.st_size), st_dest.st_size)
+                .as_bytes());
+            if a.has(ATTR_INDEX_SIZE) && st_dest.st_size as u64 != a.size {
+                if !bk.compressed {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(fspath.as_slice(), format!(": the restored size ({}) is \
+                        different from the last known size in filesystem ({}): it may have been modified in filesystem \
+                        after the last backup.", st_dest.st_size, a.size).as_bytes()));
+                    status = RecovStatus::FileDelta;
+                } else {
+                    status = RecovStatus::FileOk;
+                }
+            }
+        }
+        // the new entry's attributes
+        *new = AttrSet::default();
+        lamplighter_listmgr::attrset::stat2attrs(&st_dest, new, env.numbers, env.only_atime);
+        new.fullpath = fspath.clone();
+        new.mask.set_index(ATTR_INDEX_FULLPATH);
+        *new_id = match env.fs.path2id(log, &fspath) {
+            Ok(id) => id,
+            Err(_) => return RecovStatus::Error,
+        };
+        new.parent_id = parent_id;
+        new.mask.set_index(ATTR_INDEX_PARENT_ID);
+        if let Some(i) = fspath.iter().rposition(|&x| x == b'/') {
+            if i + 1 < fspath.len() {
+                new.name = fspath[i + 1..].to_vec();
+                new.mask.set_index(ATTR_INDEX_NAME);
+            }
+        }
+        if !new.has(ATTR_INDEX_TYPE) || lamplighter_config::cstr(&new.type_) == b"file" {
+            if let Ok((si, items)) = lamplighter_listmgr::lustre::stripe_by_path(log, &fspath) {
+                new.stripe_info = si;
+                new.stripe_items = items;
+                new.mask.set_index(lamplighter_config::attrs::ATTR_INDEX_STRIPE_INFO);
+                new.mask.set_index(lamplighter_config::attrs::ATTR_INDEX_STRIPE_ITEMS);
+            }
+        }
+        let is_lnk = st_dest.st_mode & libc::S_IFMT == libc::S_IFLNK;
+        if is_lnk {
+            new.link = link;
+            new.mask.set_index(ATTR_INDEX_LINK);
+        }
+        let is_reg = st_dest.st_mode & libc::S_IFMT == libc::S_IFREG;
+        if !bk.no_copy && (is_reg || is_lnk) {
+            set_status_attr(smi, new, SYNCHRO);
+            let p = backend_path_for(log, smi, &cfg_z(cfg, bk.compressed), new_id, env.fs_path, new, true);
+            set_bkpath(smi, new, &p);
+            if create_parent_in_backend(log, cfg, env.fs_path, &p) != 0 {
+                return RecovStatus::Error;
+            }
+            if p != bkpath {
+                logs::display(log, DBG, TAG, &cat!(b"Moving the entry in backend: '", bkpath.as_slice(), b"'->'",
+                    p.as_slice(), b"'"));
+                let (co, cn) = (c(&bkpath), c(&p));
+                // SAFETY: rename(2) on C strings
+                if unsafe { libc::rename(co.as_ptr(), cn.as_ptr()) } != 0 {
+                    logs::display(log, LVL_MAJOR, TAG, &cat!(b"Could not move entry in backend ('", bkpath.as_slice(),
+                        b"'->'", p.as_slice(), format!("'): {}", crate::strerror(errno())).as_bytes()));
+                    set_bkpath(smi, new, &bkpath);
+                }
+            }
+        }
+        status
     }
 }
