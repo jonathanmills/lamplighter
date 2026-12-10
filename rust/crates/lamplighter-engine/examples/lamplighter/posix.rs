@@ -255,6 +255,32 @@ fn create_pid_file(log: &logs::LogState, path: &[u8]) {
     }
 }
 
+/// do_write_template: to the file given, or to stdout
+fn write_template(file: &[u8]) -> i32 {
+    let text: &str = if cfg!(feature = "lustre") {
+        include_str!("cfgtext/template-lustre.txt")
+    } else {
+        include_str!("cfgtext/template-posix.txt")
+    };
+    if file.is_empty() {
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        return 0;
+    }
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(file));
+    match std::fs::write(path, text) {
+        Ok(()) => {
+            err(&cat!(b"Configuration template successfully written to '", file, b"'.\n"));
+            0
+        }
+        Err(e) => {
+            let rc = e.raw_os_error().unwrap_or(libc::EIO);
+            err(&cat!(b"Error opening file '", file, b"' for writing: ", lamplighter_tools::strerror(rc).as_bytes(),
+                b".\n"));
+            rc
+        }
+    }
+}
+
 pub fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.as_bytes().to_vec()).collect();
     // (rh_basename(argv[0]))
@@ -265,9 +291,18 @@ pub fn main() {
         Err(-1) => std::process::exit(0),
         Err(rc) => std::process::exit(rc),
     };
-    if o.write_template || o.write_defaults {
-        eprintln!("lamplighter (Rust): --template and --defaults are not translated yet (stage 6i)");
-        std::process::exit(95);
+    // --template[=file], --defaults: fixed text (cfgtext/README.md)
+    if o.write_template {
+        std::process::exit(write_template(&o.template_file));
+    }
+    if o.write_defaults {
+        let text: &str = if cfg!(feature = "lustre") {
+            include_str!("cfgtext/defaults-lustre.txt")
+        } else {
+            include_str!("cfgtext/defaults-posix.txt")
+        };
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        std::process::exit(0);
     }
     if o.diff_mask != lamplighter_config::attrs::AttrMask::NULL {
         eprintln!("lamplighter (Rust): --diff is not translated yet (stage 7, with lamplighter-diff)");

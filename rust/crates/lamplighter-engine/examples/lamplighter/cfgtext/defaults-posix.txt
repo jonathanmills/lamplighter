@@ -1,0 +1,108 @@
+# Default configuration values
+General
+{
+    fs_path       :  [MANDATORY]
+    fs_type       :  [MANDATORY]
+    fs_key        :  fsname
+    stay_in_fs    :  yes
+    check_mounted :  yes
+    last_access_only_atime :  no
+    uid_gid_as_numbers     :  no
+}
+
+Log
+{
+    debug_level    :   EVENT
+    log_file       :   "/var/log/lamplighter.log"
+    report_file    :   "/var/log/lamplighter_actions.log"
+    alert_file     :   "/var/log/lamplighter_alerts.log"
+    syslog_facility:   local1.info
+    stats_interval :   15min
+    batch_alert_max:   1 (no batching)
+    alert_show_attrs: no
+    log_procname: no
+    log_hostname: no
+}
+
+db_update_params
+{
+    md_update        : always;
+    fileclass_update : always;
+}
+
+ListManager
+{
+    commit_behavior             : transaction
+    connect_retry_interval_min  : 1s
+    connect_retry_interval_max  : 30s
+    accounting  : enabled
+
+    MySQL
+    {
+        server  :   localhost
+        db      :   [MANDATORY]
+        user    :   robinhood
+        password|password_file : [MANDATORY]
+        port    :   (MySQL default)
+        socket  :   NONE
+        engine  :   InnoDB
+    }
+}
+
+EntryProcessor
+{
+    nb_threads             :  16
+    max_pending_operations :  100
+    max_batch_size         :  100
+    match_classes          :  yes
+    detect_fake_mtime      :  no
+}
+
+FS_Scan
+{
+    min_scan_interval      :    1d
+    max_scan_interval      :    7d
+    scan_retry_delay       :    1h
+    nb_threads_scan        :     2
+    scan_op_timeout        :     0 (disabled)
+    exit_on_timeout        :    no
+    spooler_check_interval :  1min
+    nb_prealloc_tasks      :   256
+    ignore                 :  NONE
+    dir_list               :  NONE
+    completion_command     :  NONE
+}
+
+Filesets
+{
+    # none
+}
+
+
+<policy>_parameters
+{
+    lru_sort_attr           : default_lru_sort_attr (from 'define_policy' block)
+    schedulers              : none
+    max_action_count        : 0 (unlimited)
+    max_action_volume       : 0 (unlimited)
+    pre_run_command         : none
+    post_run_command        : none
+    suspend_error_pct       : disabled (0)
+    suspend_error_min       : disabled (0)
+    report_interval         : 10min
+    check_actions_on_startup: no
+    check_actions_interval  : 0 (disabled)
+    action_timeout          : 2h
+    recheck_ignored_entries : no
+    report_actions          : yes
+    nb_threads              : 4
+    reschedule_delay_ms     : 100
+    queue_size              : 4096
+    db_result_size_max      : 100000
+    pre_maintenance_window  : 0 (disabled)
+    maint_min_apply_delay   : 30min
+    pre_sched_match         : cache_only
+    post_sched_match        : auto_update
+}
+
+

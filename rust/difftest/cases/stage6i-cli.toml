@@ -14,7 +14,8 @@ reference = ["{ref}/src/robinhood/lamplighter"]
 candidate = ["{rust}/examples/lamplighter"]
 argv0 = "lamplighter"
 stderr = true
-argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--hel"],
+argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--hel"], ["--template"], ["-T", "/nonexistent/dir/t.conf"],
+           ["--defaults"], ["-D"], ["--templ"],
            ["--test-syntax", "-f", "/nonexistent.conf"],
            ["-P"], ["-R"], ["-M"], ["-i"], ["--purge"], ["--release"], ["--migrate"], ["--archive"], ["--hsm-remove"],
            ["--hsm-rm"], ["--rmdir"], ["--sync"], ["-s"], ["--purge-ost=1"], ["--release-ost=1"], ["--purge-fs=80"],

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6i (doc/RUST-POLICY-RUNS.md): the Lustre build of the daemon's
+# command line, side by side with the C daemon's Lustre build: the text
+# that differs by build (--help, --version, --template, --defaults) and the
+# changelog reader's options.
+
+[[case]]
+name = "daemon CLI (Lustre)"
+reference = ["{ref}/src/robinhood/lamplighter"]
+candidate = ["{rust}/examples/lamplighter"]
+argv0 = "lamplighter"
+stderr = true
+argsets = [["--help"], ["--version"], ["--template"], ["--defaults"], ["--readlog=x"], ["--read-log=-1"],
+           ["--handle-events"], ["-r", "-f", "/nonexistent.conf"], ["--readlog=0", "-f", "/nonexistent.conf"],
+           ["--diff=stripe", "--run"]]
