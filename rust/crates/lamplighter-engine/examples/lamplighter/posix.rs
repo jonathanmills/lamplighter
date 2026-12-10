@@ -304,10 +304,6 @@ pub fn main() {
         let _ = std::io::stdout().write_all(text.as_bytes());
         std::process::exit(0);
     }
-    if o.diff_mask != lamplighter_config::attrs::AttrMask::NULL {
-        eprintln!("lamplighter (Rust): --diff is not translated yet (stage 7, with lamplighter-diff)");
-        std::process::exit(95);
-    }
     // the configuration file: the one given, or the only one found
     let config = match lamplighter_tools::search_config(&o.config_file) {
         Ok((c, changed)) => {
@@ -545,6 +541,13 @@ pub fn main() {
         ctx.is_lustre = g.fs_type == b"lustre";
         ctx.lustre_projid = g.lustre_projid;
         ctx.last_access_only_atime = g.last_access_only_atime;
+        // --diff: the changes the scan or the changelogs find, on stdout
+        if o.diff_mask != lamplighter_config::attrs::AttrMask::NULL {
+            use lamplighter_engine::diffpipe::{translate_all_status_mask, Apply, DiffArg};
+            ctx.diff = Some(std::sync::Arc::new(DiffArg { mask: translate_all_status_mask(&loaded.registry, o.diff_mask),
+                apply: Apply::None, dry_run: false, db_tag: None, pipeline: false,
+                recov_from_backend: false }));
+        }
         let e: &'static EntryProcessor = Box::leak(Box::new(EntryProcessor::new(ctx)));
         let _ = d.entryproc.set(e);
         e

@@ -19,9 +19,11 @@ pub mod actions;
 pub mod chglog;
 #[cfg(feature = "changelogs")]
 mod clpipe;
+pub mod diffpipe;
 pub mod entryproc;
 pub mod pipeline;
 pub mod policy;
+pub mod restore;
 pub mod run;
 pub mod scan;
 pub mod status;

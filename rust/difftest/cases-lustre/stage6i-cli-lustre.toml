@@ -15,3 +15,11 @@ stderr = true
 argsets = [["--help"], ["--version"], ["--template"], ["--defaults"], ["--readlog=x"], ["--read-log=-1"],
            ["--handle-events"], ["-r", "-f", "/nonexistent.conf"], ["--readlog=0", "-f", "/nonexistent.conf"],
            ["--diff=stripe", "--run"]]
+
+[[case]]
+name = "lamplighter-diff CLI (Lustre)"
+reference = ["{ref}/src/robinhood/lamplighter-diff"]
+candidate = ["{rust}/examples/lamplighter-diff"]
+argv0 = "lamplighter-diff"
+stderr = true
+argsets = [["--help"], ["--version"], ["-o", "/tmp", "-f", "/nonexistent.conf"], ["-b"]]

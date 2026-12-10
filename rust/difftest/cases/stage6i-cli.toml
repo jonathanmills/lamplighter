@@ -45,3 +45,14 @@ files = ["{here}/difftest.conf", "{here}/config-cases/*.conf", "{src}/doc/templa
 # 1.3.3, stage 1): the reference reads the file with a final newline
 fixed = "C's parser stopped on a comment on a configuration file's last line without a newline"
 fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }
+
+# lamplighter-diff's command line (stage 7)
+[[case]]
+name = "lamplighter-diff CLI"
+reference = ["{ref}/src/robinhood/lamplighter-diff"]
+candidate = ["{rust}/examples/lamplighter-diff"]
+argv0 = "lamplighter-diff"
+stderr = true
+argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--apply=bogus"], ["--diff=bogus"], ["-b"],
+           ["-o", "/tmp", "-f", "/nonexistent.conf"], ["extra"], ["-l", "LOUD"], ["--frobnicate"],
+           ["-f", "/nonexistent.conf"], ["--apply", "--dry-run", "-f", "/nonexistent.conf"], ["--sca"]]

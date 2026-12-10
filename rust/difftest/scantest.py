@@ -25,6 +25,8 @@ Cases are TOML files (scan-cases/*.toml), one [[case]] table each:
                            # tree, stage 6d on)
     args = ["--scan", "--once"]    # the engine's arguments (-f added;
                                    # "{tree}": the side's tree)
+    program = "lamplighter-diff"   # optional: another program of the
+                                   # engine's (each side's own), not the daemon
     signal = "TERM"        # optional: send this signal `after` seconds,
     after = 1.5            # on the real clock; then only the exit code,
     keep = ["^SigHdlr"]    # the log lines matching `keep` and the
@@ -584,7 +586,8 @@ def freeze_atimes(tree: Path) -> None:
 
 
 def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: str,
-        actions: list[dict] | None = None, running: bool = False, tripwire: Path | None = None) -> tuple[int, str, str]:
+        actions: list[dict] | None = None, running: bool = False, tripwire: Path | None = None,
+        argv0: str | None = None) -> tuple[int, str, str]:
     """Run an engine. With `actions` (signals, `open_db`, `clock`, `shell`,
     each after its delay and its `when`), on the real clock: each is done
     after its delay, counted from the previous one (the daemons poll for
@@ -609,8 +612,9 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
         env["LL_TRIPWIRE"] = str(tripwire)
     if not actions:
         env["LL_FAKE_TIME"] = f"{now}+" if running else str(now)
-        p = subprocess.run(cmd + args + ["-f", str(conf)], capture_output=True, text=True, errors="replace", env=env,
-                           timeout=600, cwd="/tmp")
+        full = cmd + args + ["-f", str(conf)]
+        p = subprocess.run(([argv0] + full[1:]) if argv0 else full, executable=full[0], capture_output=True,
+                           text=True, errors="replace", env=env, timeout=600, cwd="/tmp")
         return p.returncode, p.stdout, p.stderr
     import threading
     import time
@@ -618,7 +622,9 @@ def run(cmd: list[str], conf: Path, args: list[str], ref: str, now: int, side: s
     clock_file(side).write_text("0\n")
     env["LL_TIME_OFFSET_FILE"] = str(clock_file(side))
     original = conf.read_text()
-    p = subprocess.Popen(cmd + args + ["-f", str(conf)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    full = cmd + args + ["-f", str(conf)]
+    p = subprocess.Popen(([argv0] + full[1:]) if argv0 else full, executable=full[0], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True,
                          errors="replace", env=env, cwd="/tmp")
     # stdout and stderr read as they come, so `when` can watch the log
     bufs: dict[str, list[str]] = {"out": [], "err": []}
@@ -904,8 +910,14 @@ def main() -> int:
                 # (a `shell` action may change the HSM states while the
                 # reference runs: the candidate starts from the step's)
                 hsm_states = (ENV / "hsm").read_text() if a.lustre else None
-                r = run(ref_cmd, cf["ref"], targs("ref", step.get("fix_args", step["args"])), a.ref, now, "ref", sig,
-                        running, trip["ref"])
+                # `program`: another of the engine's programs (lamplighter-diff),
+                # each side's own, run under its name
+                prog = step.get("program")
+                s_ref = [f"{a.ref}/src/robinhood/{prog}"] if prog else ref_cmd
+                s_cand = ([f"{a.ref}/src/robinhood/{prog}"] if a.cand == "ref" else
+                          [str(Path(cand_cmd[0]).parent / prog)]) if prog else cand_cmd
+                r = run(s_ref, cf["ref"], targs("ref", step.get("fix_args", step["args"])), a.ref, now, "ref", sig,
+                        running, trip["ref"], argv0=prog)
                 if a.lustre and any("changelog_text" in x for x in sends):
                     # (the candidate starts from the step's records alone)
                     (ENV / "changelog").write_text(base)
@@ -917,8 +929,8 @@ def main() -> int:
                     reset_tree(tree, state)
                 if hsm_states is not None:
                     (ENV / "hsm").write_text(hsm_states)
-                c = run(cand_cmd, cf["cand"], targs("cand", step["args"]), a.ref, now, "cand", sig, running,
-                        trip["cand"])
+                c = run(s_cand, cf["cand"], targs("cand", step["args"]), a.ref, now, "cand", sig, running,
+                        trip["cand"], argv0=prog)
                 cfiles = {n: case_subst(case, (logs_dir("cand") / n).read_text(errors="replace"))
                           if (logs_dir("cand") / n).exists() else None for n in step.get("logfiles", [])}
                 ctree = listing(trees["cand"], own) if step.get("tree_files") else []

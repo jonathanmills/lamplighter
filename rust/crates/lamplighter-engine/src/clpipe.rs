@@ -75,17 +75,6 @@ impl<'a> Ctx<'a> {
         lamplighter_config::logs::display(&self.log, level, crate::ENTRYPROC_TAG, msg);
     }
 
-    /// attrs_for_status_mask(mask, fresh)
-    fn attrs_for_status(&self, status: u32, fresh: bool) -> AttrMask {
-        let mut out = AttrMask::NULL;
-        for (i, smi) in self.schema.reg.instances.iter().enumerate() {
-            if status & (1 << i) != 0 {
-                out = out.or(if fresh { &smi.status_mask_fresh } else { &smi.status_mask_cached });
-            }
-        }
-        out
-    }
-
     /// name_status_mask
     fn name_status_mask(&self, status: u32) -> Vec<u8> {
         let mut out = Vec::new();
@@ -174,7 +163,8 @@ impl<'a> Ctx<'a> {
                 op.fs_attrs.type_ = t.to_vec();
             }
         }
-        // (diff_mask: lamplighter-diff's, empty for the daemon)
+        // the daemon's --diff
+        op.db_attr_need = op.db_attr_need.or(&self.diff_mask());
         let check_if_last = op.cl.as_ref().is_some_and(|c| c.check_if_last_entry);
         if rec.type_ == CL_UNLINK && check_if_last {
             op.db_attr_need.set_index(ATTR_INDEX_NLINK);

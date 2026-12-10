@@ -120,48 +120,7 @@ fn err(msg: &[u8]) {
     let _ = std::io::stderr().write_all(msg);
 }
 
-/// diffattrs[]: (name, mask, negate)
-fn diffattrs() -> Vec<(&'static str, AttrMask, bool)> {
-    let m = |i: u32| 1u32 << i;
-    let posix = lamplighter_listmgr::schema::POSIX_ATTR_MASK;
-    let path = m(ATTR_INDEX_FULLPATH) | m(ATTR_INDEX_PARENT_ID) | m(ATTR_INDEX_NAME);
-    let stripe = m(ATTR_INDEX_STRIPE_INFO) | m(ATTR_INDEX_STRIPE_ITEMS);
-    let mut all = AttrMask::std(path | posix | m(ATTR_INDEX_LINK) | m(ATTR_INDEX_CREATION_TIME)
-        | if cfg!(feature = "lustre") { stripe } else { 0 });
-    // (status bit 0 and info bit 0 stand for all statuses and all policies' info)
-    all.status = 1;
-    all.sm_info = 1;
-    let mut status = AttrMask::NULL;
-    status.status = 1;
-    let mut v = vec![("path", AttrMask::std(path), false), ("posix", AttrMask::std(posix | m(ATTR_INDEX_LINK)), false)];
-    if cfg!(feature = "lustre") {
-        v.push(("stripe", AttrMask::std(stripe), false));
-    }
-    v.extend([("all", all, false), ("status", status, false),
-        ("notimes", AttrMask::std(m(ATTR_INDEX_LAST_MOD) | m(ATTR_INDEX_LAST_ACCESS) | m(ATTR_INDEX_CREATION_TIME)), true),
-        ("noatime", AttrMask::std(m(ATTR_INDEX_LAST_ACCESS)), true)]);
-    v
-}
-
-/// parse_diff_mask
-pub fn parse_diff_mask(arg: &[u8]) -> Result<AttrMask, Vec<u8>> {
-    let (mut pos, mut neg) = (AttrMask::NULL, AttrMask::NULL);
-    let table = diffattrs();
-    let arg = &arg[..arg.len().min(4095)];
-    for curr in arg.split(|&c| c == b',').filter(|s| !s.is_empty()) {
-        let mut found = false;
-        for (name, mask, negate) in &table {
-            if lamplighter_config::cvt::eq_nocase(name.as_bytes(), curr) {
-                found = true;
-                if *negate { neg = neg.or(mask) } else { pos = pos.or(mask) }
-            }
-        }
-        if !found {
-            return Err(cat!(b"invalid diff attr '", curr, b"'"));
-        }
-    }
-    Ok(AttrMask { std: pos.std & !neg.std, status: pos.status & !neg.status, sm_info: pos.sm_info & !neg.sm_info })
-}
+pub use lamplighter_engine::diffpipe::parse_diff_mask;
 
 /// rh_read_parameters. Err(-1): --help or --version (a normal exit),
 /// Err(rc): an error, already reported.

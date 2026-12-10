@@ -691,7 +691,11 @@ impl<'a> EntryProcessor<'a> {
                 let op = &mut ops[0];
                 match op.gc.take() {
                     Some(gc) => {
-                        self.ctx.rm_old_entries(&mut lmgr, &gc, |lmgr| self.db_special_op_callback(lmgr, gc.what));
+                        if self.ctx.diff_pipeline() {
+                            self.ctx.diff_report_rm(&mut lmgr, &gc, |lmgr| self.db_special_op_callback(lmgr, gc.what));
+                        } else {
+                            self.ctx.rm_old_entries(&mut lmgr, &gc, |lmgr| self.db_special_op_callback(lmgr, gc.what));
+                        }
                         Next::Remove
                     }
                     None => self.ctx.run_stage(&mut lmgr, stage, op),
@@ -727,6 +731,12 @@ impl<'a> EntryProcessor<'a> {
         let (m, cv) = &self.db_op_wait;
         *m.lock().unwrap_or_else(|e| e.into_inner()) = false;
         cv.notify_one();
+    }
+
+    /// The pipeline's last stage (RM_OLD_ENTRIES, or the diff's
+    /// REPORT_RM), where the end-of-scan operation goes
+    pub fn last_stage(&self) -> usize {
+        self.ctx.ep.pipeline.len() - 1
     }
 
     /// set_db_wait_flag, push the special operation, wait_for_db_callback

@@ -197,6 +197,19 @@ pub struct Stage {
     pub max_thread_count: u32,
 }
 
+/// diff_pipeline[] (lamplighter-diff): fixed, not configured
+pub fn diff_pipeline() -> Vec<Stage> {
+    let s = |name, flags, max| Stage { name, flags, max_thread_count: max };
+    vec![
+        s("STAGE_GET_FID", STAGE_FLAG_PARALLEL | STAGE_FLAG_SYNC, 0),
+        s("STAGE_GET_INFO_DB", STAGE_FLAG_PARALLEL | STAGE_FLAG_SYNC | STAGE_FLAG_ID_CONSTRAINT, 0),
+        s("STAGE_GET_INFO_FS", STAGE_FLAG_PARALLEL | STAGE_FLAG_SYNC, 0),
+        s("STAGE_REPORT_DIFF", STAGE_FLAG_SEQUENTIAL | STAGE_FLAG_SYNC, 1),
+        s("STAGE_APPLY", STAGE_FLAG_PARALLEL | STAGE_FLAG_SYNC, 0),
+        s("STAGE_REPORT_RM", STAGE_FLAG_SEQUENTIAL | STAGE_FLAG_SYNC, 1),
+    ]
+}
+
 /// std_pipeline[]: the stages and their initial flags
 pub fn std_pipeline() -> Vec<Stage> {
     let s = |name, flags, max| Stage { name, flags, max_thread_count: max };

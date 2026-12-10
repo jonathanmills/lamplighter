@@ -147,6 +147,8 @@ pub struct Ctx<'a> {
     pub lustre_projid: bool,
     /// global_config.last_access_only_atime (a reload changes it)
     pub last_access_only_atime: bool,
+    /// --diff: the daemon's (its mask), or lamplighter-diff's own pipeline
+    pub diff: Option<std::sync::Arc<crate::diffpipe::DiffArg>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -155,15 +157,18 @@ impl<'a> Ctx<'a> {
                lmgr_cfg: &'a LmgrConfig, fs_path: Vec<u8>, root_id: EntryId, numbers: bool) -> Ctx<'a> {
         Ctx { log, schema, pols, updt, ep, lmgr_cfg, fs_path, root_id, numbers, sm_cfgs: Vec::new(),
               match_classes: ep.match_classes, fs: Default::default(), is_lustre: false, lustre_projid: false,
-              last_access_only_atime: false }
+              last_access_only_atime: false, diff: None }
     }
 
-    fn display(&self, level: i32, msg: &[u8]) {
+    pub(crate) fn display(&self, level: i32, msg: &[u8]) {
         logs::display(&self.log, level, ENTRYPROC_TAG, msg);
     }
 
     /// A stage's function for one operation: where it goes next
     pub fn run_stage(&self, lmgr: &mut Lmgr, stage: usize, op: &mut Op) -> Next {
+        if self.diff_pipeline() {
+            return self.diff_run_stage(lmgr, stage, op);
+        }
         match stage {
             STAGE_GET_INFO_DB => self.get_info_db(lmgr, op),
             STAGE_GET_INFO_FS => self.get_info_fs(op),
@@ -188,6 +193,10 @@ impl<'a> Ctx<'a> {
 
     /// DB_APPLY's batch function
     pub fn run_batch(&self, lmgr: &mut Lmgr, ops: &mut [Op]) -> Next {
+        if self.diff_pipeline() {
+            self.diff_batch_apply(lmgr, ops);
+            return Next::Remove;
+        }
         self.db_batch_apply(lmgr, ops);
         self.after_db_apply(&ops[0])
     }
@@ -211,6 +220,9 @@ impl<'a> Ctx<'a> {
 
     /// dbop_is_batchable
     pub fn dbop_is_batchable(&self, first: &Op, next: &Op, full_mask: &mut AttrMask) -> bool {
+        if self.diff_pipeline() {
+            return self.diff_batchable(first, next, full_mask);
+        }
         // (only insertions, updates and no-ops are batched)
         if !matches!(first.db_op, Some(DbOp::Insert | DbOp::Update | DbOp::None)) || first.db_op != next.db_op {
             return false;
@@ -231,6 +243,17 @@ impl<'a> Ctx<'a> {
         if n >= 32 { u32::MAX } else { (1u32 << n) - 1 }
     }
 
+    /// attrs_for_status_mask(mask, fresh)
+    pub(crate) fn attrs_for_status(&self, status: u32, fresh: bool) -> AttrMask {
+        let mut out = AttrMask::NULL;
+        for (i, smi) in self.schema.reg.instances.iter().enumerate() {
+            if status & (1 << i) != 0 {
+                out = out.or(if fresh { &smi.status_mask_fresh } else { &smi.status_mask_cached });
+            }
+        }
+        out
+    }
+
     /// attrs_for_status_mask(mask, fresh=false)
     fn attrs_for_status_mask(&self, status: u32) -> AttrMask {
         let mut out = AttrMask::NULL;
@@ -248,7 +271,10 @@ impl<'a> Ctx<'a> {
         let id = op.entry_id.unwrap_or_default();
         matching::add_matching_scopes_mask(&self.log, self.schema, self.pols, &self.fs_path, self.numbers, &id,
             &op.fs_attrs, true, &mut status_scope);
-        // (diff_mask: lamplighter-diff's, empty for the daemon)
+        // the daemon's --diff: its attributes, from both sides
+        let diff = self.diff_mask();
+        op.db_attr_need = op.db_attr_need.or(&diff);
+        op.fs_attr_need = op.fs_attr_need.or(&and_not(&diff, &op.fs_attrs.mask));
         if setting::detect_fake_mtime(self.ep.detect_fake_mtime) {
             op.db_attr_need.set_index(ATTR_INDEX_CREATION_TIME);
         }
@@ -283,7 +309,7 @@ impl<'a> Ctx<'a> {
     /// EntryProc_get_info_db: whether the entry goes on
     /// EntryProc_get_fid: the FID of a scanned entry, from its parent's
     /// FID and its name, or its path
-    fn get_fid(&self, op: &mut Op) -> Next {
+    pub(crate) fn get_fid(&self, op: &mut Op) -> Next {
         #[cfg(feature = "fid")]
         {
             let fs = &self.fs;
@@ -378,7 +404,7 @@ impl<'a> Ctx<'a> {
 
     /// check_stripe_info: whether the database's stripes are current
     #[cfg(feature = "lustre")]
-    fn check_stripe_info(&self, lmgr: &mut Lmgr, op: &mut Op) {
+    pub(crate) fn check_stripe_info(&self, lmgr: &mut Lmgr, op: &mut Op) {
         use lamplighter_listmgr::get::{check_stripe, VALID_EXISTS};
         let id = op.entry_id.unwrap_or_default();
         if !op.fs_attrs.has(ATTR_INDEX_STRIPE_INFO) {
@@ -492,7 +518,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// EntryProc_get_info_fs: whether the entry goes on
-    fn get_info_fs(&self, op: &mut Op) -> Next {
+    pub(crate) fn get_info_fs(&self, op: &mut Op) -> Next {
         #[cfg(feature = "fid")]
         let path = self.fs.fid_path(&op.entry_id.unwrap_or_default());
         #[cfg(not(feature = "fid"))]
@@ -512,7 +538,7 @@ impl<'a> Ctx<'a> {
                     names.extend_from_slice(&smi.instance_name);
                 }
             }
-            let projid = if cfg!(feature = "lustre") {
+            let projid = if cfg!(feature = "lustre") && !self.diff_pipeline() {
                 format!(", Getprojid={}", b(need.has_std(ATTR_INDEX_PROJID)))
             } else {
                 String::new()
@@ -558,7 +584,7 @@ impl<'a> Ctx<'a> {
             }
             // projid: files and directories
             let t = fs_or_db(op, ATTR_INDEX_TYPE).map(|a| a.type_.clone());
-            if self.lustre_projid && op.fs_attr_need.has_std(ATTR_INDEX_PROJID)
+            if self.lustre_projid && !self.diff_pipeline() && op.fs_attr_need.has_std(ATTR_INDEX_PROJID)
                 && t.as_deref().is_some_and(|t| t == b"file" || t == b"dir") {
                 let rc = lamplighter_listmgr::lustre::project_get_id(&self.log, &path);
                 if rc < 0 {
@@ -624,6 +650,10 @@ impl<'a> Ctx<'a> {
                 Err(e) => self.display(LVL_MAJOR, &lamplighter_config::cat!(b"readlink failed on ", path, b": ",
                     crate::strerror(e).as_bytes())),
             }
+        }
+        // (lamplighter-diff: no special files, no fileclasses)
+        if self.diff_pipeline() {
+            return Next::Stage(STAGE_PRE_APPLY);
         }
         // FIXME in C: some special files should not be inserted at all
         if self.is_lustre_special(op) {
@@ -724,7 +754,17 @@ impl<'a> Ctx<'a> {
             }
             if is_null(&op.fs_attrs.mask) {
                 op.db_op = Some(DbOp::None);
+            } else {
+                // the daemon's --diff (the attributes changed in its mask)
+                let mut display = AttrMask { std: diff.std & self.diff_mask().std, status: diff.status
+                    & self.diff_mask().status, sm_info: diff.sm_info & self.diff_mask().sm_info };
+                if diff.std & ((1 << ATTR_INDEX_PARENT_ID) | (1 << ATTR_INDEX_NAME)) != 0 {
+                    display.std |= 1 << ATTR_INDEX_FULLPATH;
+                }
+                self.pre_apply_diff(op, Some((&diff, &display)));
             }
+        } else {
+            self.pre_apply_diff(op, None);
         }
         // attr_mask_unset_readonly
         for i in 0..32 {
@@ -751,7 +791,7 @@ impl<'a> Ctx<'a> {
         remove::soft_remove(lmgr, self.schema, id, &a, self.numbers)
     }
 
-    fn db_apply(&self, lmgr: &mut Lmgr, op: &Op) {
+    pub(crate) fn db_apply(&self, lmgr: &mut Lmgr, op: &Op) {
         let id = op.entry_id.unwrap_or_default();
         let r = match op.db_op {
             Some(DbOp::Insert) => {
@@ -782,7 +822,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// EntryProc_db_batch_apply
-    fn db_batch_apply(&self, lmgr: &mut Lmgr, ops: &[Op]) {
+    pub(crate) fn db_batch_apply(&self, lmgr: &mut Lmgr, ops: &[Op]) {
         let ids: Vec<EntryId> = ops.iter().map(|o| o.entry_id.unwrap_or_default()).collect();
         let attrs: Vec<AttrSet> = ops.iter().map(|o| o.fs_attrs.clone()).collect();
         let n = ops.len();
@@ -828,10 +868,15 @@ impl<'a> Ctx<'a> {
                 let _ = f.add(&self.log, ATTR_INDEX_FULLPATH, Cmp::Like, FValue::Str(Some(p)), 0);
             }
             lmgr.force_commit = true;
+            // the daemon's --diff: each removed entry ("--<id>")
+            let mut print = |id: &EntryId| crate::diffpipe::out(format!("--{}", id.to_str()).as_bytes());
+            let with_diff = !is_null(&self.diff_mask());
             let r = if self.pols.manage_deleted {
-                remove::mass_soft_remove(lmgr, self.schema, Some(&mut f), now(), None, self.numbers)
+                remove::mass_soft_remove(lmgr, self.schema, Some(&mut f), now(),
+                    if with_diff { Some(&mut print) } else { None }, self.numbers)
             } else {
-                remove::mass_remove_entries(lmgr, self.schema, Some(&mut f), None, self.numbers)
+                remove::mass_remove_entries(lmgr, self.schema, Some(&mut f),
+                    if with_diff { Some(&mut print) } else { None }, self.numbers)
             };
             if let Err(rc) = r {
                 self.display(LVL_CRIT, format!("Error: ListMgr MassRemove operation failed with code {rc}: {}",

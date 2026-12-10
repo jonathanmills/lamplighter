@@ -562,6 +562,20 @@ pub fn remove(lmgr: &mut Lmgr, id: &EntryId, a: Option<&AttrSet>, last: bool) ->
     r
 }
 
+/// ListMgr_Replace: the old entry removed, the new one inserted (updated
+/// if it exists, with `update`), and the old one's children given the new
+/// one as their parent, in one transaction
+#[allow(clippy::too_many_arguments)]
+pub fn replace(lmgr: &mut Lmgr, s: &Schema, old_id: &EntryId, old_attrs: &AttrSet, new_id: &EntryId,
+               new_attrs: &AttrSet, src_is_last: bool, update: bool, numbers: bool) -> Result<(), i32> {
+    in_transaction(lmgr, "ListMgr_Replace", (284, 290, 0, 316), false, |l| {
+        remove_no_tx(l, old_id, Some(old_attrs), src_is_last)?;
+        batch_insert_no_tx(l, s, std::slice::from_ref(new_id), std::slice::from_ref(new_attrs), update, numbers)?;
+        let q = format!("UPDATE {DNAMES_TABLE} SET parent_id='{}' WHERE parent_id='{}'", id2pk(new_id), id2pk(old_id));
+        l.conn.exec(q.as_bytes(), false, false).map(|_| ())
+    })
+}
+
 /// The SOFT_RM columns of `m` (attrmask2fieldlist, T_SOFTRM)
 pub(crate) fn softrm_fields(s: &Schema, out: &mut Vec<u8>, m: &AttrMask) {
     fieldlist(s, out, m, Table::Softrm, true);
