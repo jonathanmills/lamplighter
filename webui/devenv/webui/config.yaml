@@ -89,9 +89,7 @@ reports:
 policy_editor:
   enabled: true
   fs_name: dev
-  core_binary: /build/lamplighter/src/robinhood/lamplighter
+  core_binary: /build/lamplighter/rust/target/release/lamplighter
   core_config: /devenv/engine/lamplighter-policies.conf
   write_enabled: true
-  checker_env:
-    LD_LIBRARY_PATH: /build/lamplighter/src/modules/.libs
   lustre: false

@@ -1,7 +1,5 @@
 #default ON
-%bcond_without mysql
 %bcond_without common_rpms
-%bcond_without jemalloc
 
 #default OFF
 %bcond_with lustre
@@ -18,9 +16,6 @@
 	%bcond_with backup
 %endif
 
-# default OFF
-%bcond_with shook
-%bcond_with recovtools
 
 %if %{with lustre}
 # default value for lustre package and version, if not defined in rpmbuild options
@@ -30,12 +25,6 @@
          to prevent incompatibility issues.
 }
 %endif
-%endif
-
-%if %{with jemalloc}
-	%global jemalloc_switch	--enable-jemalloc
-%else
-	%global jemalloc_switch	--disable-jemalloc
 %endif
 
 %if %{with lustre}
@@ -69,13 +58,13 @@ Source0: @PACKAGE@-%{version}.tar.gz
 BuildRoot: %{_tmppath}/%{name}-%{version}-%{release}-root-%(%{__id_u} -n)
 BuildRequires: gcc
 BuildRequires: make
-BuildRequires: bison
-BuildRequires: flex
 BuildRequires: glib2-devel >= 2.16
-BuildRequires: libattr-devel
+BuildRequires: zlib-devel
+BuildRequires: mariadb-connector-c-devel
 BuildRequires: systemd
 BuildRequires: systemd-rpm-macros
-# the Rust parts (doc/RUST-PLAN.md); crates are vendored in the tarball
+# Lamplighter is written in Rust (doc/RUST-PLAN.md); the crates are
+# vendored in the tarball
 BuildRequires: rust-toolset
 %systemd_requires
 %if %{with lustre}
@@ -84,13 +73,6 @@ BuildRequires: %{lpackage} >= %{lversion}
 %else
 BuildRequires: %{lpackage}
 %endif
-%endif
-%if %{with mysql}
-BuildRequires: /usr/include/mysql/mysql.h
-%endif
-%if %{with jemalloc}
-BuildRequires: jemalloc
-BuildRequires: jemalloc-devel
 %endif
 
 %description
@@ -102,7 +84,7 @@ large filesystems with millions of entries and petabytes of data.
 Lamplighter uses Robinhood 3's database schema unchanged, and Robinhood
 configuration files work unchanged when copied to /etc/lamplighter.d.
 
-With support for: %{?with_lustre:Lustre} %{?with_backup:Backup} %{?with_shook:shook}
+With support for: %{?with_lustre:Lustre} %{?with_backup:Backup} %{?with_lhsm:Lustre/HSM}
 
 %{?configure_flags:Generated using options: }%{?configure_flags}
 
@@ -125,9 +107,6 @@ Obsoletes: robinhood-lustre < 4
 Obsoletes: robinhood-tmpfs < 3.0, robinhood-tmpfs-lustre < 3.0
 Obsoletes: robinhood-backup < 3.0, robinhood-lhsm < 3.0
 Requires: /usr/bin/mailx
-%if %{with jemalloc}
-Requires: jemalloc
-%endif
 
 %description lustre
 Lamplighter policy engine for Lustre filesystems.
@@ -148,9 +127,6 @@ Provides: lamplighter = %{version}-%{release}
 Obsoletes: robinhood-posix < 4
 Obsoletes: robinhood-tmpfs < 3.0, robinhood-tmpfs-posix < 3.0
 Requires: /usr/bin/mailx
-%if %{with jemalloc}
-Requires: jemalloc
-%endif
 
 %description posix
 Lamplighter policy engine for POSIX filesystems.
@@ -185,16 +161,6 @@ This RPM provides an admin/config helper for Lamplighter (command lamplighter-co
 
 
 
-%if %{with recovtools}
-%package recov-tools
-Summary: Tools for MDS recovery.
-Group: Applications/System
-Obsoletes: robinhood-recov-tools < 4
-
-%description recov-tools
-Tools for MDS recovery.
-%endif
-
 %package tests
 Summary: Test suite for Lamplighter
 Group: Applications/System
@@ -208,7 +174,7 @@ Lustre and Posix tests for Lamplighter.
 
 %endif
 
-%if %{with lhsm} || %{with shook}
+%if %{with lhsm}
 %package tools
 Summary: Annex tools for Lamplighter.
 Group: Applications/System
@@ -218,25 +184,11 @@ Obsoletes: robinhood-tools < 4
 Annex tools for Lamplighter.
 %endif
 
-%if %{with shook}
-%package mod-shook
-Summary: Shook module for Lamplighter
-Group: Applications/System
-Requires: lamplighter-lustre = %{version}
-Requires: shook-server
-BuildRequires: shook-devel
-BuildRequires: shook-server
-Obsoletes: robinhood-mod-shook < 4
-
-%description mod-shook
-Shook module for Lamplighter
-%endif
-
 %prep
 %setup -q -n @PACKAGE@-%{version}
 
 %build
-./configure %{lswitch} %{jemalloc_switch} %{?configure_flags} \
+./configure %{lswitch} %{?configure_flags} \
 	--mandir=%{_mandir} --libdir=%{_libdir}
 make %{?_smp_mflags}
 
@@ -249,9 +201,6 @@ make install DESTDIR=$RPM_BUILD_ROOT
 mkdir -p $RPM_BUILD_ROOT/%{_sysconfdir}/sysconfig
 install -m 644 scripts/sysconfig_lamplighter $RPM_BUILD_ROOT/%{_sysconfdir}/sysconfig/lamplighter
 
-
-rm -f $RPM_BUILD_ROOT/%{_libdir}/lamplighter/librbh_mod_*.a
-rm -f $RPM_BUILD_ROOT/%{_libdir}/lamplighter/librbh_mod_*.la
 
 # Add an unmutable copy of the templates for the tests
 %if %{with common_rpms}
@@ -289,16 +238,12 @@ ln -s lamplighter-ext-tool-clnt $RPM_BUILD_ROOT/%{_sbindir}/rbhext_tool_clnt
 %endif
 
 %post %{flavor}
-/sbin/ldconfig
 %systemd_post lamplighter.service
 %systemd_post lamplighter@.service
 
 %preun %{flavor}
 %systemd_preun lamplighter.service
 %systemd_preun lamplighter@.service
-
-%postun %{flavor}
-/sbin/ldconfig
 
 # An upgrade restarts the running daemons with the new binary (they kept
 # running the old one, or were left stopped). In %posttrans, from the new
@@ -333,26 +278,12 @@ rm -rf $RPM_BUILD_ROOT
 %files adm
 %{_sbindir}/lamplighter-config
 
-%if %{with recovtools}
-%files recov-tools
-%{_sbindir}/*lovea
-%{_sbindir}/gen_lov_objid
-%{_sbindir}/ost_fids_remap
-%endif
-
 %files tests
 %defattr(-,root,root,-)
 %dir %{_datadir}/lamplighter/
 %{_datadir}/lamplighter/tests/
 %{_datadir}/lamplighter/doc/
 
-%endif
-
-%if %{with shook}
-%files mod-shook
-%{_libdir}/lamplighter/librbh_mod_shook*.so*
-%{_sysconfdir}/lamplighter.d/includes/shook.inc
-%{_sysconfdir}/lamplighter.d/templates/example_shook.conf
 %endif
 
 %files %{flavor}
@@ -377,11 +308,6 @@ rm -rf $RPM_BUILD_ROOT
 %{_bindir}/lux-find
 %{_bindir}/lux-report
 
-%if %{with shook}
-%exclude %{_libdir}/lamplighter/librbh_mod_shook*.so*
-%endif
-%{_libdir}/lamplighter/librbh_mod_*.so*
-
 # All man pages but the lhsmtool_cmd one
 %{_mandir}/man8/lamplighter*
 %{_mandir}/man1/lux-*
@@ -391,8 +317,6 @@ rm -rf $RPM_BUILD_ROOT
 %dir %{_sysconfdir}/lamplighter.d
 %dir %{_sysconfdir}/lamplighter.d/includes
 %dir %{_sysconfdir}/lamplighter.d/templates
-
-%{_sysconfdir}/ld.so.conf.d/lamplighter.conf
 
 %exclude %{_sysconfdir}/lamplighter.d/includes/shook.inc
 %exclude %{_sysconfdir}/lamplighter.d/templates/example_shook.conf
@@ -406,7 +330,7 @@ rm -rf $RPM_BUILD_ROOT
 %dir %attr(0750,root,root) %{_localstatedir}/log/lamplighter
 %config(noreplace) %{_sysconfdir}/logrotate.d/lamplighter
 
-%if %{with lhsm} || %{with shook}
+%if %{with lhsm}
 %files tools
 %if %{with lhsm}
 %{_sbindir}/lhsmtool_cmd

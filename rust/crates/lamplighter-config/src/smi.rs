@@ -8,14 +8,10 @@
 //!
 //! The C tools dlopen `librbh_mod_<name>.so` to find a module's status
 //! manager and actions. The Rust tools know the modules of their build
-//! from built-in tables (decided 2026-11-28, doc/RUST-PLAN.md), but
-//! still look for the module file as the dynamic loader would, so that a
-//! module that is not installed fails as it does in C, with the same
-//! messages (dlerror's text included).
-//!
-//! A module file that is installed but unknown to these tables (a
-//! third-party module) is the one intended difference: the C tools load
-//! it, the Rust tools report it as unsupported.
+//! from built-in tables (decided 2026-11-28, doc/RUST-PLAN.md): those are
+//! part of the program (from 1.4.0 there are no module files), and any
+//! other module is reported as C reported one that is not installed
+//! (dlerror's text included). A third-party module is not supported.
 
 use crate::attrs::{mask, AttrMask, ATTR_INDEX_MODE};
 // used by the Lustre/HSM modules' masks
@@ -364,16 +360,20 @@ impl Registry {
     /// module_load: find the file, "dlopen" it, check its symbols.
     fn load(&mut self, log: &LogState, name: &[u8]) -> Option<&'static Module> {
         let file = fullname(name)?;
-        let Some(path) = locate(&file) else {
+        // a module of this build is part of the program (1.4.0: there are
+        // no module files); any other is reported as C reported a module
+        // file that is not installed. Its path, in the messages, is where
+        // the loader would find the file if there is one (the C build's,
+        // in the side-by-side tests), else the engine's module directory.
+        let Some(m) = MODULES.iter().find(|m| fullname(m.file.as_bytes()).as_deref() == Some(&file[..])) else {
             logs::display(log, LVL_CRIT, MODULE_TAG, &cat!(b"Cannot dlopen() '", file, b"': ", file,
                 b": cannot open shared object file: No such file or directory"));
             return None;
         };
-        let Some(m) = MODULES.iter().find(|m| fullname(m.file.as_bytes()).as_deref() == Some(&file[..])) else {
-            logs::display(log, LVL_CRIT, MODULE_TAG, &cat!(b"Cannot dlopen() '", file, b"': ", path,
-                b": this Lamplighter tool does not support modules from other sources"));
-            return None;
-        };
+        let path = locate(&file).unwrap_or_else(|| match option_env!("LAMPLIGHTER_PKGLIBDIR") {
+            Some(d) if !d.is_empty() => cat!(d.as_bytes(), b"/", file),
+            _ => file.clone(),
+        });
         let missing = |sym: &str| cat!(path, b": undefined symbol: ", sym);
         if m.name.is_none() {
             logs::display(log, LVL_CRIT, MODULE_TAG, &cat!(b"Cannot load mod_get_name from module ", file, b": ",

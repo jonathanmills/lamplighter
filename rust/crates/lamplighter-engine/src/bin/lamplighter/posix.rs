@@ -410,8 +410,8 @@ pub fn main() {
         Vec::new()
     };
     let once = once || flags & policy::RUNFLG_ONCE != 0;
-    // not translated: the actions and status managers that are not ported
-    // (shook's), the test module's scheduler
+    // not supported: shook's status manager and actions (CEA's, built
+    // only with its library: not ported), the test module's scheduler
     let acting = flags & (policy::RUNFLG_CHECK_ONLY | policy::RUNFLG_DRY_RUN) == 0;
     let runcfgs = loaded.runcfg.clone().unwrap_or_default();
     for r in &runs {
@@ -421,8 +421,8 @@ pub fn main() {
                 let name = loaded.registry.instances[si as usize].sm.name;
                 let implements = descr.implements.as_deref().unwrap_or(b"");
                 if !lamplighter_engine::actions::sm_translated(name, implements) {
-                    eprintln!("lamplighter (Rust, test-only): the '{}' actions of the '{name}' status manager are \
-                        not translated", String::from_utf8_lossy(implements));
+                    eprintln!("lamplighter: the '{}' actions of the '{name}' status manager are not supported",
+                        String::from_utf8_lossy(implements));
                     std::process::exit(95);
                 }
             }
@@ -431,7 +431,7 @@ pub fn main() {
             for a in actions {
                 if let lamplighter_config::policies::Action::Function(f) = a {
                     if !lamplighter_engine::actions::action_translated(f) {
-                        eprintln!("lamplighter (Rust, test-only): the action '{}' is not translated",
+                        eprintln!("lamplighter: the action '{}' is not supported",
                             String::from_utf8_lossy(f));
                         std::process::exit(95);
                     }
@@ -449,7 +449,7 @@ pub fn main() {
             std::process::exit(libc::EINVAL);
         }
         if c.schedulers.iter().any(|(_, s)| matches!(s, lamplighter_config::runcfg::SchedConfig::Sleeper { .. })) {
-            eprintln!("lamplighter (Rust, test-only): the test module's scheduler (test.sleeper) is not translated");
+            eprintln!("lamplighter: the test module's scheduler (test.sleeper) is not supported");
             std::process::exit(95);
         }
     }
@@ -471,11 +471,10 @@ pub fn main() {
     let fsscan = loaded.fsscan.as_ref();
     let updt = loaded.updt.as_ref().expect("db_update_params");
 
-    // not translated yet: refuse rather than scan differently
+    // not supported: refuse rather than scan differently
     for smi in &loaded.registry.instances {
         if smi.sm.name == "shook" || (smi.sm.name == "lhsm" && !cfg!(feature = "lhsm")) {
-            eprintln!("lamplighter (Rust, test-only): the '{}' status manager's scan-time code is not translated \
-                yet (stage 5c)", smi.sm.name);
+            eprintln!("lamplighter: the '{}' status manager is not supported", smi.sm.name);
             std::process::exit(95);
         }
     }

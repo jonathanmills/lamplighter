@@ -31,7 +31,6 @@ case "$2" in
 #	  if /^#/ && $first++ == 0' "$1"
       tmpfile=$(mktemp)
       cat $rootdir/.commit-template >> $tmpfile
-      $rootdir/scripts/check_commit.sh $1 | sed -e "s/^/# /" >> $tmpfile
       cat $1 >> $tmpfile
       mv -f $tmpfile $1
       #show diff:

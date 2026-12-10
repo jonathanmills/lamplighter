@@ -71,7 +71,7 @@ come from redesign that Rust makes less risky.
 | 4 | `rust/4-report` | `lamplighter-report` (`lux-report` since 1.3.0) | reads the database (writes the maintenance variable when asked) | done (merged): the Rust `lamplighter-report` replaces the C one |
 | 5 | `rust/5-scan` | The scanner and the entry pipeline (POSIX first), then the changelog reader; proven, not shipped (see below) | writes the database | in progress (resumed 2026-12-07): 5a done; 5b done on POSIX (the SIGHUP reload included); 5c: the Lustre scan, the changelog configuration, the changelog reader, and the lhsm and backup status managers on the stand-in, then the scan and the changelog reader on the test node's Lustre 2.17; 5d: the daemon mode (2026-12-08). Merged to `master` unfinished for 1.1 (test programs only) |
 | 6 | `rust/6-policies` | Policy runs and their actions: design in `doc/RUST-POLICY-RUNS.md` (by harm: configuration, triggers, dry-run selection, then actions that change no data, copy, delete; then the daemon, the test node, shipping) | deletes data | in progress: design agreed (2026-12-08); 6a, the run configuration, 6b, the triggers, 6c, the dry-run selection, and 6d, the actions that change no data, done (2026-12-08); 6e, the actions that copy (the built-in copies, the `backup` and `lhsm` archives, the checks of outstanding actions), done (2026-12-08); 6f, the actions that delete, done (2026-12-08); 6g, the daemon, done (2026-12-09); merged for 1.3.4 (test programs); 6i continues on `rust/7-replace-c`; 6h, the test node, after 1.4.0 |
-| 7 | `rust/7-replace-c` | **1.4.0: all of the C code replaced** (the maintainer's decision, 2026-12-09): 6i (the Rust daemon in place of C's: the database schema's creation and upgrade, `--alter-db`, the remaining options, packaging), `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind`, `lhsmtool_cmd` (ported untested: no HSM, and the stand-in has no copytool protocol), the recovery tools (`read_lovea`, `set_lovea`, `gen_lov_objid`, `ost_fids_remap`); then the C sources leave `master` (the references build from tags) | deletes data | in progress (2026-12-09) |
+| 7 | `rust/7-replace-c` | **1.4.0: all of the C code replaced** (the maintainer's decision, 2026-12-09): 6i (the Rust daemon in place of C's: the database schema's creation and upgrade, `--alter-db`, the remaining options, packaging), `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind`, `lhsmtool_cmd` (ported untested: no HSM, and the stand-in has no copytool protocol); the recovery tools (`read_lovea`, `set_lovea`, `gen_lov_objid`, `ost_fids_remap`) are not ported: configure built them only without `lustre/lustreapi.h`, which every Lustre since 2.4 has, so no supported build had them; then the C sources leave `master` (the references build from tags) | deletes data | done (2026-12-09): every program is Rust, the C sources are gone; the test node (6h) runs on 1.4.0 |
 
 **Target for 1.1 (met):** stages 0 to 2, and stages 3, 3L and 4 as well.
 
@@ -888,6 +888,46 @@ of 2026-12-07); each has a case that checks the correct result.
   an interval cut from an hour to a second still waited out the hour.
   The Rust reload updates the wait of every running policy
   (`scan-cases/stage6g-daemon.toml`).
+
+- **`--alter-db` added two missing columns in the wrong order** (stage
+  7, the schema). ListMgr_Init remembered the column after which to add
+  the next one before adding it, so two consecutive missing columns came
+  in reverse order (the second before the first), and a later check found
+  the table's layout different from the schema. The Rust code adds each
+  after the one just added (`cases/stage6i-schema.toml`).
+- **`--alter-db` said it set a new default in place of NULL, and did
+  not** (stage 7). When a column's default changed, C logged the update
+  of its NULL values to the new default but never ran it. The Rust code
+  runs it (`cases/stage6i-schema.toml`).
+- **`lamplighter-diff --apply=fs` removed whatever the path named**
+  (stage 7). An entry the database does not know was unlinked by its
+  path, whatever file had taken that name since the scan. The Rust code
+  removes only the entry the scan saw, its identity checked in its
+  directory, as the policies' deletions do (`scan-cases/stage7-diff.toml`).
+- **`lamplighter-diff --from-backend` removed the entry it failed to
+  bring back** (stage 7). C's recovery from a backend was never written
+  (it always fails), and its cleanup then unlinked whatever was at the
+  entry's path. The Rust code reports the failure and removes nothing
+  (`scan-cases-lustre/stage7-diff.toml`).
+- **A link recovered from a backup was stored empty in the database**
+  (stage 7, `lamplighter-undelete`). backup_recover set the entry's link
+  content from a variable `recov_symlink` never filled, and a later scan
+  kept it so. The Rust code stores the link's content
+  (`scan-cases-lustre/stage7-undelete.toml`).
+- **A recovered directory that existed already, or a recovered striped
+  file, got mode 0** (stage 7). backup_recover set those entries' mode
+  from an uninitialized variable (0). The Rust code sets the entry's mode
+  (the database's, else the backup copy's).
+- **`lamplighter-rebind` lost the text values it was given** (stage 7).
+  set_attr_value_from_strings kept a pointer to its own stack buffer, so
+  `backup.backend_path=...` (or any text attribute) reached the status
+  manager empty; the backup rebind then failed (moving `''` in the
+  backend), printed "ERROR: unexpected status", and exited 0. The Rust
+  code keeps the value, and a failed rebind is an error
+  (`scan-cases-lustre/stage7-undelete.toml`).
+- **lhsm's undelete wrote a UUID xattr of 36 bytes whatever the UUID's
+  length** (stage 7): past the end of a shorter one. The Rust code writes
+  the UUID's own bytes, at most 36.
 
 ## Stage 5b: undefined behaviour in the C code
 

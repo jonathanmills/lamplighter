@@ -8,7 +8,10 @@
 # only (the kit copies it, with its %include files inlined, for its runs)
 config = /etc/lamplighter.d/FSNAME.conf
 
-# the installed C engine: the reference
+# the C engine: the reference. Up to 1.3.4, the installed one. From
+# 1.4.0 (Rust only), the 1.3.4 package unpacked (README.md):
+#   c_engine = /var/tmp/lamplighter-c/usr/sbin/lamplighter
+#   c_libdir = /var/tmp/lamplighter-c/usr/lib64/lamplighter
 c_engine = /usr/sbin/lamplighter
 
 # a MariaDB option file ([client] user, password, host) for an account

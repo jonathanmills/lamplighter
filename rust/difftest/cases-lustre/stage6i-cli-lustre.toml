@@ -9,7 +9,7 @@
 [[case]]
 name = "daemon CLI (Lustre)"
 reference = ["{ref}/src/robinhood/lamplighter"]
-candidate = ["{rust}/examples/lamplighter"]
+candidate = ["{rust}/lamplighter"]
 argv0 = "lamplighter"
 stderr = true
 argsets = [["--help"], ["--version"], ["--template"], ["--defaults"], ["--readlog=x"], ["--read-log=-1"],
@@ -19,7 +19,7 @@ argsets = [["--help"], ["--version"], ["--template"], ["--defaults"], ["--readlo
 [[case]]
 name = "lamplighter-diff CLI (Lustre)"
 reference = ["{ref}/src/robinhood/lamplighter-diff"]
-candidate = ["{rust}/examples/lamplighter-diff"]
+candidate = ["{rust}/lamplighter-diff"]
 argv0 = "lamplighter-diff"
 stderr = true
 argsets = [["--help"], ["--version"], ["-o", "/tmp", "-f", "/nonexistent.conf"], ["-b"]]
@@ -27,7 +27,7 @@ argsets = [["--help"], ["--version"], ["-o", "/tmp", "-f", "/nonexistent.conf"],
 [[case]]
 name = "lamplighter-undelete CLI (Lustre)"
 reference = ["{ref}/src/robinhood/lamplighter-undelete"]
-candidate = ["{rust}/examples/lamplighter-undelete"]
+candidate = ["{rust}/lamplighter-undelete"]
 argv0 = "lamplighter-undelete"
 stderr = true
 argsets = [["--help"], ["--version"], ["a", "b"], ["-L", "-R", "-f", "/nonexistent.conf"]]
@@ -35,7 +35,7 @@ argsets = [["--help"], ["--version"], ["a", "b"], ["-L", "-R", "-f", "/nonexiste
 [[case]]
 name = "lamplighter-rebind CLI (Lustre)"
 reference = ["{ref}/src/robinhood/lamplighter-rebind"]
-candidate = ["{rust}/examples/lamplighter-rebind"]
+candidate = ["{rust}/lamplighter-rebind"]
 argv0 = "lamplighter-rebind"
 stderr = true
 argsets = [["--help"], ["--version"], ["a", "b"]]
@@ -46,7 +46,7 @@ argsets = [["--help"], ["--version"], ["a", "b"]]
 [[case]]
 name = "lhsmtool_cmd CLI (Lustre)"
 reference = ["{ref}/src/tools/lhsmtool_cmd"]
-candidate = ["{rust}/examples/lhsmtool_cmd"]
+candidate = ["{rust}/lhsmtool_cmd"]
 argv0 = "lhsmtool_cmd"
 stderr = true
 normalize = [['\d+\.\d{6} lhsmtool_cmd\[\d+\]: ', '<time> lhsmtool_cmd[<tid>]: ']]

@@ -352,6 +352,10 @@ class Kit:
         self.conf_path = conf
         self.site_conf = Path(s["config"])
         self.c_engine = s.get("c_engine", "/usr/sbin/lamplighter")
+        # the C engine's module directory, when it is not the installed
+        # one's (1.4.0 and later have no C engine: the 1.3.4 package's
+        # files, unpacked; README.md)
+        self.c_libdir = s.get("c_libdir", "")
         self.mysql_defaults = s["mysql_defaults"]
         self.prefix = s.get("scratch_prefix", "lamplighter_nodekit")
         self.work = Path(s.get("work_dir", "/var/tmp/lamplighter-nodekit"))
@@ -432,9 +436,18 @@ class Kit:
             e.pop(k, None)
         return e
 
+    def c_env(self, env: dict | None = None) -> dict:
+        """the C engine's environment: its module directory (c_libdir)"""
+        e = dict(os.environ if env is None else env)
+        if self.c_libdir:
+            e["LD_LIBRARY_PATH"] = (self.c_libdir + ":" + e.get("LD_LIBRARY_PATH", "")).rstrip(":")
+        return e
+
     def engine(self, which: str, conf: Path, args: list[str], env: dict, logs: Path,
                daemon_for: int = 0) -> tuple[int, str]:
         exe = self.c_engine if which == "c" else str(RUST)
+        if which == "c":
+            env = self.c_env(env)
         cmd = [exe, "-f", str(conf), "-L", str(logs / "log")] + args
         (logs / "cmd").write_text(" ".join(cmd) + "\n")
         if daemon_for:
@@ -459,7 +472,8 @@ class Kit:
         return rc, err
 
     def versions(self, rep: Report) -> None:
-        p = subprocess.run([self.c_engine, "--version"], capture_output=True, text=True, errors="replace")
+        p = subprocess.run([self.c_engine, "--version"], capture_output=True, text=True, errors="replace",
+                           env=self.c_env())
         rep.say(f"C engine: {self.c_engine}: " + " ".join((p.stdout + p.stderr).split()[:8]))
         digest = hashlib.sha256(RUST.read_bytes()).hexdigest()[:16]
         rep.say(f"Rust engine: the kit's test daemon ({kit_version()}, sha256 {digest}...)")
@@ -492,7 +506,7 @@ class Kit:
         t = subprocess.run(["stat", "-f", "-c", "%T", fs], capture_output=True, text=True)
         rep.result("filesystem type", "OK" if "lustre" in t.stdout else "NOTE", t.stdout.strip())
         p = subprocess.run([self.c_engine, "-f", str(self.site_conf), "--test-syntax"], capture_output=True,
-                           text=True, errors="replace")
+                           text=True, errors="replace", env=self.c_env())
         rep.result("C --test-syntax on the configuration", "OK" if p.returncode == 0 else "FAIL",
                    "" if p.returncode == 0 else (p.stdout + p.stderr).strip()[-300:])
         n = self.mysql("SELECT COUNT(*) FROM ENTRIES", db=site.db).strip()

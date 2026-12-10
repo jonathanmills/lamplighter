@@ -2,7 +2,7 @@
 
 # Test whether the testsuite is running from the source tree or has
 # been installed.
-if [ -d "../../src/robinhood" ]; then
+if [ -f "../../rust/Cargo.toml" ]; then
     RBH_TEST_INSTALLED=0
 else
     RBH_TEST_INSTALLED=1

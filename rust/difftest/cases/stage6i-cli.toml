@@ -11,7 +11,7 @@
 [[case]]
 name = "daemon CLI"
 reference = ["{ref}/src/robinhood/lamplighter"]
-candidate = ["{rust}/examples/lamplighter"]
+candidate = ["{rust}/lamplighter"]
 argv0 = "lamplighter"
 stderr = true
 argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--hel"], ["--template"], ["-T", "/nonexistent/dir/t.conf"],
@@ -37,7 +37,7 @@ argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--hel"], ["--template"],
 [[case]]
 name = "daemon CLI: --test-syntax"
 reference = ["{ref}/src/robinhood/lamplighter", "--test-syntax", "-f", "{file}"]
-candidate = ["{rust}/examples/lamplighter", "--test-syntax", "-f", "{file}"]
+candidate = ["{rust}/lamplighter", "--test-syntax", "-f", "{file}"]
 argv0 = "lamplighter"
 stderr = true
 files = ["{here}/difftest.conf", "{here}/config-cases/*.conf", "{src}/doc/templates/*.conf"]
@@ -50,7 +50,7 @@ fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }
 [[case]]
 name = "lamplighter-diff CLI"
 reference = ["{ref}/src/robinhood/lamplighter-diff"]
-candidate = ["{rust}/examples/lamplighter-diff"]
+candidate = ["{rust}/lamplighter-diff"]
 argv0 = "lamplighter-diff"
 stderr = true
 argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--apply=bogus"], ["--diff=bogus"], ["-b"],
@@ -62,7 +62,7 @@ argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--apply=bogus"], ["--dif
 [[case]]
 name = "lamplighter-undelete CLI"
 reference = ["{ref}/src/robinhood/lamplighter-undelete"]
-candidate = ["{rust}/examples/lamplighter-undelete"]
+candidate = ["{rust}/lamplighter-undelete"]
 argv0 = "lamplighter-undelete"
 stderr = true
 argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--frobnicate"], ["-Z"], ["-l", "LOUD"], ["a", "b"],
@@ -73,7 +73,7 @@ argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--frobnicate"], ["-Z"], 
 [[case]]
 name = "lamplighter-rebind CLI"
 reference = ["{ref}/src/robinhood/lamplighter-rebind"]
-candidate = ["{rust}/examples/lamplighter-rebind"]
+candidate = ["{rust}/lamplighter-rebind"]
 argv0 = "lamplighter-rebind"
 stderr = true
 argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--frobnicate"], ["-l", "LOUD"], ["a", "b"], [],

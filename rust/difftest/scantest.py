@@ -268,13 +268,33 @@ ALERT_PID = re.compile(r"\(pid \d+\)")
 # so their own calls to time() (the checker's and alerter's times) bypass
 # the shim and read the real clock (stage 6d)
 RUN_STARTS: list[int] = []
+# the durations the case's configuration names (`last_access > 1h`): a run
+# on the running clock compares with "now" minus each, whose second
+# depends on when each side computed it
+RUN_AGES: list[int] = []
+DURATION = re.compile(r"\b(\d+)\s*([smhdw])\b")
+UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def case_ages(case: dict) -> list[int]:
+    """the durations in the case's configuration edits, in seconds"""
+    text = " ".join(str(r) for pair in case.get("replace", []) for r in pair)
+    return sorted({int(n) * UNIT[u] for n, u in DURATION.findall(text)})
 
 
 def run_times(line: str) -> str:
     """times written by a step on the running clock (this one's or an
-    earlier one's, still in the database)"""
-    return NUMBER.sub(lambda m: "<now>" if any(t <= int(m.group(0)) <= t + 120 for t in RUN_STARTS)
-                      else m.group(0), line)
+    earlier one's, still in the database), and those times less one of
+    the configuration's durations"""
+    def norm(m):
+        v = int(m.group(0))
+        if any(t <= v <= t + 120 for t in RUN_STARTS):
+            return "<now>"
+        for a in RUN_AGES:
+            if any(t - a <= v <= t - a + 120 for t in RUN_STARTS):
+                return f"<now-{a}>"
+        return m.group(0)
+    return NUMBER.sub(norm, line)
 
 
 def run_clock_norm(lines: list[str], keep_order: bool = False) -> list[str]:
@@ -772,6 +792,7 @@ def main() -> int:
                         fr[k] = fr.get(k, []) + subs
             CASE_ENV.clear()
             RUN_STARTS.clear()
+            RUN_AGES[:] = case_ages(case)
             IDMAP.clear()
             FSKEY.clear()
             FREEZE.clear()

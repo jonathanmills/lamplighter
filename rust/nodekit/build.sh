@@ -38,9 +38,9 @@ echo "building the Rust test daemon ($ver-$rel, Lustre $lver)"
 (cd "$src/rust" && \
  LAMPLIGHTER_VERSION="$ver" LAMPLIGHTER_RELEASE="$rel" LAMPLIGHTER_LUSTRE_VERSION="$lver" \
  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$src/rust/target-nodekit}" \
- cargo build -q --release --locked $(test -d vendor && echo --offline) --workspace --example lamplighter \
+ cargo build -q --release --locked $(test -d vendor && echo --offline) --workspace --bin lamplighter \
      --features "$features")
-cp "${CARGO_TARGET_DIR:-$src/rust/target-nodekit}/release/examples/lamplighter" "$stage/$name/bin/lamplighter-rust"
+cp "${CARGO_TARGET_DIR:-$src/rust/target-nodekit}/release/lamplighter" "$stage/$name/bin/lamplighter-rust"
 gcc -O1 -Wall -shared -fPIC -o "$stage/$name/lib/sqllog.so" "$src/rust/difftest/c/sqllog.c" -ldl
 cp "$here/nodekit.py" "$here/nodekit.conf.example" "$here/README.md" "$stage/$name/"
 chmod 755 "$stage/$name/nodekit.py"

@@ -42,7 +42,7 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
                         # command (data both sides change: each starts
                         # from the same state)
 
-Placeholders: {ref} the C reference build, {cur} the current C build,
+Placeholders: {ref} the C reference build, {cur} the current build (make),
 {rust} cargo's release directory, {conf} the harness's engine config,
 {cdump} the C cfgdump (c/cfgdump.c, linked with the reference parser),
 {cload} the C cfgload (c/cfgload.c, the reference configuration modules),
@@ -168,8 +168,8 @@ def main() -> int:
         return [part.format(**subst, **keep, file=file or "") for part in cmd]
 
     def libs(cmd):
-        if cmd[0].startswith(a.cur + "/"):
-            return f"{a.cur}/src/modules/.libs"
+        # (the reference's modules, for its programs and the C harnesses;
+        # the Rust programs name the same files in their messages)
         return f"{a.ref}/src/modules/.libs"
 
     import glob

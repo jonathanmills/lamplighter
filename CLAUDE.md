@@ -4,17 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Lamplighter, a fork of the Robinhood Policy Engine (v3) by CEA: a C daemon plus CLI tools that mirror filesystem metadata into a MySQL/MariaDB database (required: SQLite is not supported, and configure builds only that backend; MariaDB is what sites run and what is tested) and run attribute-based policies (purge, migration/archive, rmdir, alerts, checksums...) over it. It works on any POSIX filesystem and has extra features for Lustre (MDT changelogs, OSTs/pools, HSM). It targets Linux (RHEL-like): it does not build natively on macOS, so build and test on a Linux host or VM.
+Lamplighter, a fork of the Robinhood Policy Engine (v3) by CEA: a daemon plus CLI tools, written in Rust since 1.4.0 (Robinhood's C engine translated and proven side by side, `doc/RUST-PLAN.md`), that mirror filesystem metadata into a MySQL/MariaDB database (required: SQLite is not supported; MariaDB is what sites run and what is tested) and run attribute-based policies (purge, migration/archive, rmdir, alerts, checksums...) over it. It works on any POSIX filesystem and has extra features for Lustre (MDT changelogs, OSTs/pools, HSM). It targets Linux (RHEL-like): it does not build natively on macOS, so build and test on a Linux host or VM.
 
 ## Fork goals
 
 Where the work stands and what comes next: `doc/BACKLOG.md`, "Where things stand" (current release 1.3.4; bugs ship as 1.3.x point releases; 1.4.0 ships the Rust daemon). Post-1.0 feature ideas live in `doc/BACKLOG.md`. Do not implement them before the 1.0 release (all web UI features and scale testing complete) unless asked.
 
 - **Design for HPC scale.** Target sites run Lustre filesystems that will grow beyond 100 PB: plan for 5 to 20 billion entries per filesystem and serious hardware. One Lamplighter installation serves one filesystem (as Robinhood does); sites run one installation per filesystem. Judge every feature by its cost at that size (no full-table work on requests; collector work partitioned and parallel; storage that does not grow with jobs x targets x time), and do not claim scale without measurements. Known gaps and the plan are in `doc/webui-design.md` (Scale).
-This fork keeps the Robinhood v3 engine and its MariaDB backend, and modernizes everything around them:
+This fork keeps the Robinhood v3 engine's behaviour and its MariaDB backend, and modernizes everything around them:
 
-- **Leave the C engine alone.** The scanner, changelog reader, pipeline, policy engine and modules in `src/` are trusted as they are. Make changes outside `src/` where possible. If a C change seems unavoidable, raise it before making it.
-  - **The move to Rust (in progress, `doc/RUST-PLAN.md`).** The C core is replaced by Rust stage by stage, from the outside in: configuration parser, then the read-only tools (`lux-du`, `lux-find`, `lux-report`), and data-deleting policy actions last. Each stage is on its own `rust/<n>-<name>` branch and merges only when side-by-side tests against the C reference show identical behaviour (built from `v1.0.0` for the configuration and tools, `v1.2.0` for the engine: stage 5 on); the Rust binary then replaces the C one. Translated code stays CeCILL-C; the toolchain is RHEL 9's `rust-toolset`, with crates vendored. Outside an approved stage, this rule stands: leave the C engine alone.
+- **The engine is Rust (1.4.0, `doc/RUST-PLAN.md`).** Robinhood's C code was translated stage by stage, from the outside in, each stage proven by side-by-side tests against the C reference (built from tags: `v1.0.0` for the configuration and tools, `v1.2.0` for the engine) before the Rust binary replaced the C one; the C sources left the tree in 1.4.0 (the "leave the C engine alone" rule retired with them). Changes to the engine keep its behaviour unless they fix a C bug (listed in `doc/RUST-PLAN.md`, "C bugs fixed"), and keep the side-by-side tests green (`devenv.sh rust-test`). Translated code stays CeCILL-C; the toolchain is RHEL 9's `rust-toolset`, with crates vendored.
 - **Replace the PHP web GUI** (Robinhood's `gui_v3`: PHP + Bootstrap 3/jQuery/DataTables; deleted from this repository, last copy at tag `robinhood-php-gui-final`). It must not use PHP in any form, so that PHP never has to be installed on the servers. (PHP is not banned, but security teams treat it as an elevated risk, and servers that run it draw closer scrutiny from continuous monitoring, such as CISA's Continuous Diagnostics and Mitigation (CDM) program in US federal agencies. Say it this way in docs; never write that PHP is not allowed.) The new GUI reads the existing v3 MariaDB schema directly (the old GUI does the same) instead of requiring engine changes.
   - **UX:** modern and information-dense with drill-down, modelled on the *visual appearance* of the Checkmk Pro GUI. Only the look is borrowed: no Checkmk/Nagios monitoring concepts such as OK/WARN/CRIT states or service checks.
   - **Auth and ACLs (core goal):** multi-user from the start. Login is OpenID Connect against **Keycloak** (preferred) or an optional direct LDAP bind. User identity and groups always come from **LDAP**, with TLS required, configurable base DNs and filters, and RFC 2307 or RFC 2307bis support. ACLs map permissions to roles to LDAP groups, and are enforced in the API. Checkmk authenticates to the API with a Keycloak client-credentials token. See `doc/webui-design.md` section 4.
@@ -29,28 +28,27 @@ This fork keeps the Robinhood v3 engine and its MariaDB backend, and modernizes 
   - **Cold data for data managers:** the oldest, largest and least-used files and directories, with their owners to contact, as candidates to purge or move to cold storage (for example AWS Glacier).
 - **Policy editor (design and test plan in `doc/policy-editor.md`; report, purge, rmdir, checksum and archive (Lustre HSM) types, released in 1.2.0):** UI-managed policies live only in their own files, the UI never edits hand-written config, nothing gets written unless the real config parser accepts it, and a destructive policy takes effect only after a second person confirms it (data managers identify what to delete, management confirms: `doc/policy-editor.md`, "Who approves"; users deleting their own files is a separate self-service design, done as the user). New types go on `policyeditor/<n>-<name>` branches.
 - **Checkmk Pro is the only tool for fault detection and operational alerting** (the Nagios legacy: telling the operations team that something is wrong). Robinhood and the web UI never raise system alerts: no alert mail, no syslog alerts, no alert states in the UI. Informational messages to users about their own data (for example a quota or usage notice) are not system alerts and are outside this rule (see `doc/BACKLOG.md`). They expose read-only metrics (Robinhood status, usage, per-policy/fileclass match counts) through a monitoring endpoint that **Checkmk polls**: a special agent on the Checkmk server, in an MKP targeting Checkmk Pro 2.5, with nothing installed on the Robinhood host. The Checkmk plugin holds all thresholds. Robinhood alert policies are used only as classifiers. See `doc/webui-design.md` section 7.
-- **Modernize outdated tooling**, preferring Python to Perl. `scripts/type_gen.pl` generates `db_schema.h` at build time, so any port must produce identical output. `scripts/checkpatch.pl` is the Linux kernel's style checker; replacing it with `clang-format` is preferable to rewriting it.
+- **Modernize outdated tooling**, preferring Python to Perl.
 
 ## Build
 
-Autotools project:
+Autotools project; cargo builds the programs (`rust/`, see `rust/README.md`):
 
 ```sh
 sh autogen.sh                 # after a git checkout: generates configure
 ./configure [options]         # e.g. --disable-lustre for a POSIX-only build
-make                          # builds everything under src/
+make                          # builds everything (cargo, in rust/target)
 make rpm                      # binary RPMs into rpms/RPMS/<arch>
 ./configure --enable-dist && make srpm   # src rpm with minimal deps
 ```
 
-Build deps: glib2-devel, libattr-devel, mysql/mariadb-devel, bison, flex, jemalloc-devel (plus lustre-devel >= 2.15 for Lustre support). Useful configure switches (see `configure.ac`): `--disable-lustre`, `--disable-changelogs`, `--disable-shook`, `--disable-jemalloc`, `--with-lustre=<dir>`. The `PURPOSE_CFLAGS`/`DB_CFLAGS` substitutions select compile-time features (Lustre, FID support, DB backend), which show up throughout the code as `#ifdef _LUSTRE`, `_HAVE_FID`, `_MYSQL`/`_SQLITE`, etc.
-
-Other top-level targets: `make cppcheck`, `make lcov`, `make check-valgrind` (unit tests under valgrind), `make -C src indent`.
+Build deps: rust-toolset, glib2-devel, mariadb-connector-c-devel, zlib-devel (plus lustre-devel >= 2.15 for Lustre support). Useful configure switches (see `configure.ac`): `--disable-lustre`, `--disable-changelogs`, `--disable-fid-support`, `--with-lustre=<dir>`. configure turns what it finds (Lustre, FID, changelog and Lustre/HSM support) into the crates' cargo features (`RUST_FEATURES`), which show up throughout the code as `cfg(feature = "lustre")`, `"fid"`, `"changelogs"`, `"lhsm"`.
 
 ## Tests
 
-- **Unit tests** in `src/tests/` (automake `check_PROGRAMS`: `test_uidgidcache`, `test_params`, ...): `make check` or `make -C src/tests check`.
-- **Integration test suite** in `tests/test_suite/` (see its `README.rst`). It must run as root on a real filesystem and DB, from that directory, using the binaries in the source tree:
+- **Unit tests**: the crates' cargo tests, with the licence and feature checks: `make check` (or `make -C rust check`).
+- **Side-by-side tests** against the C references (`rust/difftest/`, see `rust/README.md`): `webui/devenv/devenv.sh rust-test`; must stay green.
+- **Integration test suite** in `tests/test_suite/` (see its `README.rst`). It must run as root on a real filesystem and DB, from that directory, using the binaries in the source tree (`rust/target/release`):
   ```sh
   cd tests/test_suite
   ./1-test_setup_posix.sh            # or ./1-test_setup_lustre.sh (Lustre mounted at /mnt/lustre, >= 4 OSTs)
@@ -87,31 +85,27 @@ Packaging: `webui/packaging/` builds the `lamplighter-webui` RPM: `make-srpm.sh`
 
 ## Architecture
 
-`src/` is split into static libtool libraries that are linked into every executable in `src/robinhood/` (the `lamplighter` daemon, `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind`; sources keep Robinhood's names, e.g. `rbh_diff.c`). `lux-du`, `lux-find` and `lux-report` are Rust (`rust/crates/`, see `rust/README.md`), installed by `rust/Makefile.am`:
+The programs are a cargo workspace in `rust/` (`rust/README.md`); each translated function names the C one it comes from in its doc comment:
 
-- `include/`: shared headers. `db_schema.def` is processed by `scripts/type_gen.pl` into `db_schema.h` (the entry attribute set and DB fields), so edit the `.def` file and never the generated header.
-- `cfg_parsing/`: bison/flex config grammar (`conf_yacc.y`, `conf_lex.l`), boolean expressions for policy rules, and config helpers. Each module registers its config block through `rbh_cfg`.
-- `list_mgr/`: the DB abstraction layer ("ListMgr"): inserts, updates, gets, filters, iterators, reports, namespace, tags, recovery. `mysql_wrapper.c` and `sqlite_wrapper.c` are the backend-specific parts.
-- `fs_scan/`: multi-threaded namespace scanner that feeds entries into the entry processor.
-- `chglog_reader/`: Lustre MDT changelog consumer (only built with changelogs), which also feeds the entry processor.
-- `entry_processor/`: a staged, multi-threaded pipeline every scanned or changelog entry goes through (`std_pipeline.c`: GET_FID → GET_INFO_DB → GET_INFO_FS → PRE_APPLY → DB_APPLY → CHGLOG_CLR → RM_OLD_ENTRIES). `diff_pipeline.c` is the variant used by `rbh-diff`. Entries with the same ID are serialized through `entry_proc_hash`.
-- `policies/`: policy definitions and loading, rule/fileclass matching, triggers (usage thresholds, periodic), schedulers, and the policy run loop. `status_manager.c` handles per-policy entry statuses.
-- `modules/`: dlopen'ed plugins (`librbh_mod_<name>.so`) that implement the `rbh_module_operations` interface (`include/rbh_modules.h`) and supply status managers, actions, and schedulers, referenced in config as `<module>.<action>` (e.g. `lhsm.archive`, `common.unlink`). Includes `lhsm`, `backup`, `shook`, `alerter`, `checker`, `modeguard`, `basic`, and `common`.
-- `common/`: logging (`rbh_logs`), global config, uid/gid cache, queues and locks, Lustre helpers, and module loading.
-- `tools/`: Lustre maintenance and recovery utilities.
+- `lamplighter-common`: build information (the `--version` banner) and user and group names.
+- `lamplighter-config`: the configuration parser (Robinhood's syntax, with the C parser's trees, line numbers and messages: a flex emulation and Bison's tables), the configuration modules, the engine modules' status managers and actions as built-in tables (`smi.rs`), boolean expressions, fileclasses, policies, run configuration.
+- `lamplighter-listmgr`: the database layer ("ListMgr"): connections, schema creation and upgrade (`init.rs`, `--alter-db`), inserts, updates, gets, filters, iterators, reports, namespace, tags, removal and SOFT_RM.
+- `lamplighter-tools`: what the command-line tools share (configuration search, getopt, `-exec` placeholders, command spawning, the report display).
+- `lux-du`, `lux-find`, `lux-report`: the read-only query tools.
+- `lamplighter-engine`: the scanner, the Lustre changelog reader, the staged entry pipeline (GET_FID → GET_INFO_DB → GET_INFO_FS → PRE_APPLY → DB_APPLY → CHGLOG_CLR → RM_OLD_ENTRIES; `diffpipe.rs` is `lamplighter-diff`'s), the policy runs, triggers and schedulers, the actions and status managers (`basic`, `checker`, `alerter`, `modeguard`, `lhsm`, `backup`), undelete, and the programs in `src/bin/` (the `lamplighter` daemon, `lamplighter-diff`, `-undelete`, `-rebind`, `lhsmtool_cmd`).
 
-Policies themselves are mostly declared in config: `doc/templates/includes/*.inc` define the standard policies (tmpfs, lhsm, backup, rmdir...), which the user's config includes. When run from the source tree, the test suite points `LD_LIBRARY_PATH` at `src/modules/.libs`.
+Policies themselves are mostly declared in config: `doc/templates/includes/*.inc` define the standard policies (tmpfs, lhsm, backup, rmdir...), which the user's config includes; actions are referenced as `<module>.<action>` (e.g. `lhsm.archive`, `common.unlink`), the modules being built in (shook is not supported).
 
-Other top-level dirs: `scripts/` (`lamplighter-config` DB/changelog setup and `check` helper, `lamplighter-cksum.sh`, systemd units, code-style scripts), `man/`, `doc/`.
+Other top-level dirs: `scripts/` (`lamplighter-config` DB/changelog setup and `check` helper, `lamplighter-cksum.sh`, systemd units), `man/`, `doc/`, `tests/` (the integration suite).
 
 ## Conventions
 
 - **Naming and compatibility** (the contract is `doc/COMPATIBILITY.md`; never break it):
   - **The naming rule (the user's, firm):** only the read-only query tools use the `lux-` prefix, and they are exactly the tools in `/usr/bin` (man section 1): `lux-find`, `lux-du` and `lux-report` (`lamplighter-report` until 1.3.0, decided 2026-12-02 and 2026-12-07, `doc/BACKLOG.md` item 10; the old name stays in `/usr/sbin` as a link, and `renamed_cmds[]` still maps `rbh-report` to it). Everything else is `lamplighter`: the daemon, every `/usr/sbin` tool (`lamplighter-diff`, `-undelete`, `-rebind`, `-config`; man section 8), helpers (`lamplighter-cksum.sh`, `lamplighter-ext-tool*`), services and timers (`lamplighter@<fs>`, `lamplighter-webui`, `lamplighter-collector`, `lamplighter-jobstats`), users and groups, paths (`/etc/lamplighter.d`, web UI config in `/etc/lamplighter.d/webui`, `/opt/lamplighter-webui`, `/var/spool/lamplighter-jobstats`), packages, the `lamplighter_webui` schema and Python package, and `LAMPLIGHTER_*` environment variables. Never invent another variant. `webui/devenv/tools/check_names.py` enforces this in the smoke test.
   - Old Robinhood names exist only in `lamplighter-compat`.
-  - Internal identifiers keep Robinhood's names (`src/robinhood/`, `rbh_*.c`, `rbh_*` functions, `RBH_*` macros, `librbh_mod_*`), to keep merging CEA's fixes easy.
+  - Translated code names the Robinhood function it comes from (`rbh_*.c`, `ListMgr_*`, ...) in its doc comments, so CEA's fixes can still be traced to it.
   - Never change Robinhood's database schema, the configuration syntax, module names, database names or the default database user (`robinhood`). This forbids changing the schema Robinhood *defines*; the columns Robinhood itself adds or drops for a policy's status manager, through its own `--alter-db` (for example a checksum policy, written by hand or by the Policy Editor), are Robinhood's normal behaviour, not a schema change by Lamplighter. The Policy Editor gates them behind an operator's maintenance step (`doc/policy-editor.md`).
-  - The list of renamed helpers exists twice and must stay in sync: `renamed_cmds[]` in `src/policies/policy_loader.c` and `RENAMED_CMDS` in `scripts/lamplighter-config`.
+  - The list of renamed helpers exists twice and must stay in sync: `RENAMED_CMDS` in `rust/crates/lamplighter-config/src/policies.rs` and in `scripts/lamplighter-config`.
 - **Licensing:**
   - New code under `webui/` is **GPL-2.0-or-later**: each file carries `SPDX-License-Identifier: GPL-2.0-or-later`, and the license text is in `webui/LICENSE`.
   - Changes to Robinhood's own files stay **CeCILL-C**.
@@ -119,5 +113,4 @@ Other top-level dirs: `scripts/` (`lamplighter-config` DB/changelog setup and `c
   - Never copy code from proprietary sources.
   - See `doc/webui-design.md` section 10.
 
-- C style: 4-space indent, no tabs, 80 columns, kernel-like brace style. `scripts/indent.sh <file>` runs GNU indent plus `checkpatch.pl` with the project's ignore list.
 - Commit messages follow `.commit-template`: `<module>: short description`, then a blank line and a detailed explanation (for example `listmgr: ...`, `tests: ...`, `rbh_daemon: ...`).
