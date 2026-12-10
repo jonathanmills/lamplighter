@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 6i (doc/RUST-POLICY-RUNS.md): the daemon's command line, side by
+# side with the C daemon: --help, --version, --test-syntax, the deprecated
+# options and their messages, getopt's own (unknown, ambiguous,
+# abbreviated options, a missing argument, an extra one), the conflicts
+# between --run and --check-thresholds, --diff's checks. Compared: exit
+# code, standard output and standard error.
+
+[[case]]
+name = "daemon CLI"
+reference = ["{ref}/src/robinhood/lamplighter"]
+candidate = ["{rust}/examples/lamplighter"]
+argv0 = "lamplighter"
+stderr = true
+argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--hel"],
+           ["--test-syntax", "-f", "/nonexistent.conf"],
+           ["-P"], ["-R"], ["-M"], ["-i"], ["--purge"], ["--release"], ["--migrate"], ["--archive"], ["--hsm-remove"],
+           ["--hsm-rm"], ["--rmdir"], ["--sync"], ["-s"], ["--purge-ost=1"], ["--release-ost=1"], ["--purge-fs=80"],
+           ["--release-fs=80"], ["--purge-class=foo"], ["--release-class=foo"], ["--migrate-ost=1"],
+           ["--archive-ost=1"], ["--migrate-user=foo"], ["--archive-user=foo"], ["--migrate-group=foo"],
+           ["--archive-group=foo"], ["--migrate-class=foo"], ["--archive-class=foo"], ["--migrate-file=/x"],
+           ["--archive-file=/x"], ["--frobnicate"], ["-Z"], ["--re"], ["--te"], ["-f"], ["--diff=bogus"],
+           ["--diff=posix"], ["--log-level=LOUD"], ["-l"], ["--target-usage=bogus"], ["--target-usage=150"],
+           ["--scan", "extra"], ["--once", "extra", "more"],
+           ["--run=a,b", "--check-thresholds=c"], ["--check-thresholds", "--run=a"], ["--check-thresholds=a", "--run"],
+           ["--run", "--run=a"], ["--run=a", "--run"], ["-t", "all", "-t", "user:foo"],
+           ["--target-usage=10", "--target-usage=20"], ["--diff=posix", "--scan", "--run"],
+           ["--readlog=x"], ["--diff=noatime", "--run"],
+           ["--sca", "-f", "/nonexistent.conf"], ["--onc", "--sca", "-f", "/nonexistent.conf"],
+           ["-SO", "-f", "/nonexistent.conf"], ["-SOd", "-f", "/nonexistent.conf"], ["--chec", "-f", "/nonexistent.conf"],
+           ["--dry", "--run", "-f", "/nonexistent.conf"], ["-IF", "--run=x", "-f", "/nonexistent.conf"],
+           ["-f/nonexistent.conf", "--scan"], ["--config-file", "/nonexistent.conf", "--scan"]]
+
+[[case]]
+name = "daemon CLI: --test-syntax"
+reference = ["{ref}/src/robinhood/lamplighter", "--test-syntax", "-f", "{file}"]
+candidate = ["{rust}/examples/lamplighter", "--test-syntax", "-f", "{file}"]
+argv0 = "lamplighter"
+stderr = true
+files = ["{here}/difftest.conf", "{here}/config-cases/*.conf", "{src}/doc/templates/*.conf"]
+# a comment on the last line without a newline stopped C's parser (fixed in
+# 1.3.3, stage 1): the reference reads the file with a final newline
+fixed = "C's parser stopped on a comment on a configuration file's last line without a newline"
+fix_input = { "comment_at_eof.conf" = "\n", "slashes_eof.conf" = "\n" }

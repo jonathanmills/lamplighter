@@ -24,6 +24,8 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
                         # (parts: exit, stdout, stderr, sql, logfiles)
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
                         # matching file, with {file} in the commands
+    argsets = [["-P"], ["--run=a", "--run"]]    # optional: one comparison
+                        # per list, appended to both commands
     args = ["..."]      # optional: arguments appended to both commands
     replace = [["log_file = stderr;", "log_file = {logs}/log;"]]
                         # optional: a copy of difftest.conf with these
@@ -170,6 +172,10 @@ def main() -> int:
     import glob
 
     def instances(case):
+        if "argsets" in case:
+            for argset in case["argsets"]:
+                yield f"{case['name']}: {' '.join(argset)}", argset
+            return
         if "files" not in case:
             yield case["name"], None
             return
@@ -188,6 +194,8 @@ def main() -> int:
             if a.only and a.only not in name:
                 continue
             total += 1
+            argset = file if isinstance(file, list) else []
+            file = None if argset else file
             rfile = file
             # a C bug the Rust code fixes, shown by an input on which C is
             # right: the reference reads a copy of the file with these bytes
@@ -203,8 +211,8 @@ def main() -> int:
                 Path(copy).write_bytes(Path(file).read_bytes() + fix_in.encode())
                 rfile = copy
             ref, cand = expand(case["reference"], rfile), expand(case["candidate"], file)
-            ref += expand(case.get("args", []), rfile)
-            cand += expand(case.get("args", []), file)
+            ref += expand(case.get("args", []), rfile) + argset
+            cand += expand(case.get("args", []), file) + argset
             env = {k: v.format(**subst, logs="{logs}", lconf="{lconf}", file=file or "")
                    for k, v in case.get("env", {}).items()}
             sql = case.get("sql", False)

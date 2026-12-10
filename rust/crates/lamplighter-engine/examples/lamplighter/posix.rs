@@ -34,11 +34,6 @@ use crate::daemon::{self, Daemon, MODULE_MASK_ENTRY_PROCESSOR, MODULE_MASK_FS_SC
 
 const MAIN_TAG: &str = "Main";
 
-fn usage() -> ! {
-    eprintln!("usage: lamplighter [--scan[=DIR] [--no-gc]] [--readlog[=MDT_INDEX]] [--check-thresholds[=POLICIES]] \
-        [--target=TARGET] [--target-usage=PCT] [--once] [-d] [-p PIDFILE] [-L LOGFILE] [-l LEVEL] -f FILE");
-    std::process::exit(2);
-}
 
 #[cfg(feature = "lustre")]
 const TGT_HELP: &str = "Allowed values: 'all', 'user:<username>', 'group:<groupname>', 'file:<path>', \
@@ -262,197 +257,61 @@ fn create_pid_file(log: &logs::LogState, path: &[u8]) {
 
 pub fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.as_bytes().to_vec()).collect();
-    let (mut scan, mut once, mut nogc) = (false, false, false);
-    // --readlog[=mdt_index] (-1: all MDTs)
-    let mut readlog = false;
-    let mut mdtidx = -1i32;
-    let mut partial: Option<Vec<u8>> = None;
-    let mut config: Option<Vec<u8>> = None;
-    // -L, --log-file: force_log_file
-    let mut forced_log: Option<Vec<u8>> = None;
-    // -d, --detach; -p, --pid-file
-    let mut detach = false;
-    let mut pid_file: Option<Vec<u8>> = None;
-    // --run, --check-thresholds: the policies, the run flags, the target
-    let mut run_policies = false;
-    let mut flags: u32 = 0;
-    let mut policy_string: Vec<u8> = Vec::new();
-    let mut target_string: Option<Vec<u8>> = None;
-    let mut usage_target = -1.0f64;
-    let mut forced_level: Option<i32> = None;
-    // a required argument: "--opt=value", or the next argument
-    let value = |i: &mut usize, a: &[u8], long: &[u8]| -> Option<Vec<u8>> {
-        if let Some(v) = a.strip_prefix(long).and_then(|r| r.strip_prefix(b"=")) {
-            return Some(v.to_vec());
-        }
-        *i += 1;
-        args.get(*i).cloned()
+    // (rh_basename(argv[0]))
+    let bin = String::from_utf8_lossy(args[0].rsplit(|&c| c == b'/').next().unwrap_or(&args[0])).into_owned();
+    let o = match crate::cli::parse(&args, &bin, parse_target_usage) {
+        Ok(o) => o,
+        // (-1: --help or --version, a normal exit)
+        Err(-1) => std::process::exit(0),
+        Err(rc) => std::process::exit(rc),
     };
-    let mut i = 1;
-    while i < args.len() {
-        let a = &args[i];
-        let is = |long: &[u8]| a == long || (a.starts_with(long) && a.get(long.len()) == Some(&b'='));
-        if a == b"--scan" || a == b"-S" {
-            scan = true;
-        } else if let Some(p) = a.strip_prefix(b"--scan=").or_else(|| {
-            a.strip_prefix(b"--partial-scan=").map(|p| {
-                eprintln!("Warning: --partial-scan is deprecated. Use '--scan=<dir>' instead.");
-                p
-            })
-        }) {
-            scan = true;
-            once = true;
-            let mut p = p.to_vec();
-            p.truncate(4095);
-            // clean the final slash
-            if p.len() > 1 && p.last() == Some(&b'/') {
-                p.pop();
+    if o.write_template || o.write_defaults {
+        eprintln!("lamplighter (Rust): --template and --defaults are not translated yet (stage 6i)");
+        std::process::exit(95);
+    }
+    if o.diff_mask != lamplighter_config::attrs::AttrMask::NULL {
+        eprintln!("lamplighter (Rust): --diff is not translated yet (stage 7, with lamplighter-diff)");
+        std::process::exit(95);
+    }
+    // the configuration file: the one given, or the only one found
+    let config = match lamplighter_tools::search_config(&o.config_file) {
+        Ok((c, changed)) => {
+            if changed {
+                err(&cat!(b"Using config file '", c, b"'.\n"));
             }
-            partial = Some(p);
-        } else if a == b"--readlog" || a == b"-r" || a.starts_with(b"--readlog=") {
-            if !cfg!(feature = "changelogs") {
-                eprintln!("-r | --read-log option is only supported in Lustre v2.x versions.");
-                std::process::exit(libc::ENOTSUP);
-            }
-            readlog = true;
-            if let Some(v) = a.strip_prefix(b"--readlog=") {
-                // str2int: a non-negative decimal number
-                mdtidx = std::str::from_utf8(v).ok().filter(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
-                    .and_then(|v| v.parse().ok()).unwrap_or(-1);
-                if mdtidx == -1 {
-                    eprintln!("Invalid argument to --read-log: expected numerical value for <mdt_index>.");
-                    std::process::exit(libc::EINVAL);
-                }
-            }
-        } else if a == b"--once" || a == b"-O" || a == b"--one-shot" {
-            once = true;
-        } else if a == b"--no-gc" {
-            nogc = true;
-        } else if a == b"-d" || a == b"--detach" {
-            detach = true;
-        } else if a == b"-p" || a == b"--pid-file" {
-            i += 1;
-            pid_file = Some(args.get(i).cloned().unwrap_or_else(|| usage()));
-        } else if let Some(f) = a.strip_prefix(b"--pid-file=") {
-            pid_file = Some(f.to_vec());
-        } else if a == b"-C" || is(b"--check-thresholds") || a == b"--check-watermarks" {
-            let optarg: Option<Vec<u8>> = if a == b"--check-watermarks" {
-                eprintln!("Warning: '--check-watermarks' is deprecated. Use '--check-thresholds' instead.");
-                None
-            } else {
-                a.strip_prefix(b"--check-thresholds=").map(|v| v.to_vec())
-            };
-            run_policies = true;
-            flags |= policy::RUNFLG_CHECK_ONLY;
-            match optarg.filter(|o| !o.is_empty()) {
-                // --run=foo,bar --check-thresholds=bah,boo: the same, or refused
-                Some(o) if !policy_string.is_empty() => {
-                    if !lamplighter_config::cvt::eq_nocase(&policy_string, &o) {
-                        err(&cat!(b"Incompatible arguments for --run and --check-thresholds ('", policy_string,
-                            b"' != '", o, b"').\nYou can specify:\n--check-thresholds=foo,bar\n--run=foo,bar \
-                            --check-thresholds\n"));
-                        std::process::exit(libc::EINVAL);
-                    }
-                    // (C's line had no final newline: the log's next line was
-                    // glued to it; fixed)
-                    err(&cat!(b"Duplicate arguments for --run and --check-thresholds\nAssuming --check-thresholds=",
-                        policy_string, b"\n"));
-                }
-                Some(o) => policy_string = o,
-                None => {}
-            }
-        } else if is(b"--run") {
-            let optarg = a.strip_prefix(b"--run=").map(|v| v.to_vec()).filter(|o| !o.is_empty());
-            // no conflict with --check-thresholds
-            if flags & policy::RUNFLG_CHECK_ONLY != 0 {
-                if let Some(o) = &optarg {
-                    err(&cat!(b"ERROR: --run is redundant with --check-thresholds\nDid you mean: --check-thresholds=",
-                        o, b" ?\n"));
-                } else if !policy_string.is_empty() {
-                    err(&cat!(b"ERROR: --run is redundant with --check-thresholds\nDid you just mean: \
-                        --check-thresholds=", policy_string, b" ?\n"));
-                } else {
-                    err(b"ERROR: --run is redundant with --check-thresholds\nDid you just mean: --check-thresholds \
-                        ?\n");
-                }
-                std::process::exit(libc::EINVAL);
-            } else if !policy_string.is_empty() {
-                // '--run' and '--run=policy1...' together are refused;
-                // '--run=policy1 --run=policy2' add up
-                let Some(o) = optarg else {
-                    err(b"ERROR: multiple inconsistent '--run' parameters on command line.\n");
-                    std::process::exit(libc::EINVAL);
-                };
-                policy_string.push(b',');
-                policy_string.extend_from_slice(&o);
-            } else if let Some(o) = optarg {
-                // a previous '--run' without policies?
-                if run_policies {
-                    err(b"ERROR: multiple inconsistent '--run' or '--check-thresholds' parameters on command \
-                        line.\n");
-                    std::process::exit(libc::EINVAL);
-                }
-                policy_string = o;
-            }
-            run_policies = true;
-        } else if a == b"-t" || is(b"--target") {
-            let Some(v) = value(&mut i, a, b"--target") else { usage() };
-            if let Some(t) = &target_string {
-                err(&cat!(b"ERROR: multiple target definition on command line: '", t, b"' and '", v, b"'.\n"));
-                std::process::exit(libc::EINVAL);
-            }
-            target_string = Some(v);
-        } else if is(b"--target-usage") {
-            let Some(v) = value(&mut i, a, b"--target-usage") else { usage() };
-            if usage_target != -1.0 {
-                err(b"ERROR: multiple target-usage specified on command line.\n");
-                std::process::exit(libc::EINVAL);
-            }
-            usage_target = match parse_target_usage(&v) {
-                Ok(u) => u,
-                Err(rc) => std::process::exit(rc),
-            };
-        } else if a == b"-s" || a == b"--sync" {
-            err(b"ERROR: --sync option is deprecated. Instead, use --run=<policy_name> --force-all\n");
-            std::process::exit(libc::EINVAL);
-        } else if a == b"--no-limit" {
-            flags |= policy::RUNFLG_NO_LIMIT;
-        } else if a == b"--dry-run" {
-            flags |= policy::RUNFLG_DRY_RUN;
-        } else if a == b"-I" || a == b"--ignore-conditions" {
-            flags |= policy::RUNFLG_IGNORE_POL;
-        } else if a == b"-F" || a == b"--force" {
-            flags |= policy::RUNFLG_FORCE_RUN;
-        } else if a == b"--force-all" || a == b"--forceall" {
-            once = true;
-            flags |= policy::RUNFLG_NO_LIMIT | policy::RUNFLG_IGNORE_POL | policy::RUNFLG_FORCE_RUN;
-        } else if a == b"-l" || is(b"--log-level") {
-            let Some(v) = value(&mut i, a, b"--log-level") else { usage() };
-            let level = lamplighter_config::modules::str2debuglevel(&v);
-            if level == -1 {
-                err(&cat!(b"Unsupported log level '", v, b"'. CRIT, MAJOR, EVENT, VERB, DEBUG or FULL expected.\n"));
-                std::process::exit(libc::EINVAL);
-            }
-            forced_level = Some(level);
-        } else if a == b"-f" {
-            i += 1;
-            config = Some(args.get(i).cloned().unwrap_or_else(|| usage()));
-        } else if let Some(f) = a.strip_prefix(b"--config-file=") {
-            config = Some(f.to_vec());
-        } else if a == b"-L" || a == b"--log-file" {
-            i += 1;
-            forced_log = Some(args.get(i).cloned().unwrap_or_else(|| usage()));
-        } else if let Some(f) = a.strip_prefix(b"--log-file=") {
-            forced_log = Some(f.to_vec());
-        } else {
-            usage();
+            c
         }
-        i += 1;
+        Err(bad) => {
+            err(&cat!(b"No config file (or too many) found matching ", bad, b"\n"));
+            std::process::exit(libc::ENOENT);
+        }
+    };
+    if o.test_syntax {
+        // every module
+        let mut all = vec!["global", "log", "updt", "lmgr", "entryproc", "fsscan"];
+        if cfg!(feature = "changelogs") {
+            all.push("chglog");
+        }
+        all.extend(["policies", "smi", "runcfg"]);
+        let opts = lamplighter_config::load::LoadOptions { forced_level: o.forced_level, ..Default::default() };
+        if let Err(e) = lamplighter_config::load::load_with(&config, &all, &opts) {
+            err(&cat!(b"Error reading configuration file '", config, b"': ", e.0, b"\n"));
+            std::process::exit(1);
+        }
+        let _ = std::io::stdout().write_all(&cat!(b"Configuration file '", config, b"' has been read successfully\n"));
+        std::process::exit(0);
     }
-    let (Some(config), true) = (config, scan || readlog || run_policies) else { usage() };
-    if once {
-        flags |= policy::RUNFLG_ONCE;
-    }
+    let scan = o.action_mask & crate::cli::ACTION_MASK_SCAN != 0;
+    let readlog = o.action_mask & crate::cli::ACTION_MASK_HANDLE_EVENTS != 0;
+    let run_policies = o.action_mask & crate::cli::ACTION_MASK_RUN_POLICIES != 0;
+    let mut flags = o.flags;
+    let once = flags & policy::RUNFLG_ONCE != 0;
+    let nogc = flags & policy::RUNFLG_NO_GC != 0;
+    let (mdtidx, partial, forced_log, detach, pid_file) = (o.mdtidx, o.partial_scan.clone(), o.forced_log.clone(), o.detach,
+        o.pid_file.clone());
+    let (policy_string, usage_target, forced_level) = (o.policy_string.clone(), o.usage_target, o.forced_level);
+    let target_string = (!o.target_string.is_empty()).then(|| o.target_string.clone());
+    let db_flags = if o.alter_db { lamplighter_listmgr::init::LIF_ALTER_DB } else { 0 };
     let boot_time = lamplighter_engine::now();
 
     // the modules the actions load (action2parsing_mask), in load::MODULES'
@@ -627,7 +486,7 @@ pub fn main() {
     let schema = Box::leak(Box::new(Schema::new(&loaded.registry, g.uid_gid_as_numbers, g.lustre_projid)));
     schema.fs_path = g.fs_path.clone();
     schema.root_id = fs.root_id;
-    let rc = lamplighter_listmgr::init::init_report_only(lmgr_cfg, schema, &log);
+    let rc = lamplighter_listmgr::init::init(lmgr_cfg, schema, &log, db_flags);
     if rc != 0 {
         logs::display(&log, LVL_CRIT, MAIN_TAG, format!("Error initializing list manager: {} ({rc})", lmgr_err2str(rc)).as_bytes());
         std::process::exit(rc);

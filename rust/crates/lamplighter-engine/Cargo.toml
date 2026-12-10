@@ -18,6 +18,7 @@ lhsm = ["lamplighter-config/lhsm"]
 
 [dependencies]
 libc.workspace = true
+lamplighter-common = { path = "../lamplighter-common" }
 lamplighter-config = { path = "../lamplighter-config" }
 lamplighter-listmgr = { path = "../lamplighter-listmgr" }
 lamplighter-tools = { path = "../lamplighter-tools" }

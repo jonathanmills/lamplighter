@@ -8,7 +8,9 @@
 //! A Lustre build (stage 5c) addresses entries by FID and reads their
 //! stripes, from Lustre or rust/difftest/c/fakelustre.c.
 
+mod cli;
 mod daemon;
+mod help;
 mod posix;
 
 fn main() {
