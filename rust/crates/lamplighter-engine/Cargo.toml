@@ -1,6 +1,6 @@
 [package]
 name = "lamplighter-engine"
-description = "Lamplighter's scanner and entry pipeline in Rust (stages 5b and 5c: proven against C, not shipped)"
+description = "Lamplighter's engine: the daemon (scans, changelogs, policies), lamplighter-diff, -undelete, -rebind and lhsmtool_cmd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,6 +18,12 @@ lhsm = ["lamplighter-config/lhsm"]
 
 [dependencies]
 libc.workspace = true
+lamplighter-common = { path = "../lamplighter-common" }
 lamplighter-config = { path = "../lamplighter-config" }
 lamplighter-listmgr = { path = "../lamplighter-listmgr" }
 lamplighter-tools = { path = "../lamplighter-tools" }
+
+# the Lustre/HSM copytool: with lhsm only, as C built it
+[[bin]]
+name = "lhsmtool_cmd"
+required-features = ["lhsm"]

@@ -1,8 +1,10 @@
 # Lamplighter in Rust
 
-Lamplighter's engine is moving from Robinhood's C code to Rust, stage by
-stage, from the outside in. The plan, rules and stages are in
-[`doc/RUST-PLAN.md`](../doc/RUST-PLAN.md).
+Lamplighter is written in Rust since 1.4.0: Robinhood's C engine was
+translated stage by stage, from the outside in, each stage compared side
+by side with the C code before it replaced it. The plan, rules and stages
+are in [`doc/RUST-PLAN.md`](../doc/RUST-PLAN.md); the C sources left the
+tree, and the references build from tags.
 
 ## Layout
 
@@ -16,22 +18,22 @@ stage, from the outside in. The plan, rules and stages are in
 | `crates/lux-find` | `lux-find`, translated from `rbh_find.c` and `rbh_find_printf.c` (stage 3): it replaces the C binary |
 | `crates/lux-report` | `lux-report` (`lamplighter-report` until 1.3.0), translated from `rbh_report.c` (stage 4): it replaces the C binary, installed in `/usr/bin` |
 | `crates/lux-du` | `lux-du`, translated from `rbh_du.c` (stage 2): it replaces the C binary, installed in `/usr/bin` by `Makefile.am` |
+| `crates/lamplighter-engine` | The engine (stages 5 to 7): the scanner, the changelog reader, the entry pipeline, the policy runs and their actions, the status managers, the daemon (`src/bin/lamplighter`), `lamplighter-diff`, `lamplighter-undelete`, `lamplighter-rebind` and `lhsmtool_cmd` (with Lustre/HSM), installed in `/usr/sbin` |
 | `Makefile.am` | Builds the workspace from the engine's `make`, with what `configure` decided. `make dist` bundles the crates (`cargo vendor`), so builds from a tarball or SRPM work offline. |
 | `tools/check_licences.py` | Fails on any crate whose licence is not on the allowlist (run by `make check`) |
-| `tools/gen_parser_tables.py` | Copies Bison's parse tables from the committed `src/cfg_parsing/conf_yacc.c` into `lamplighter-config/src/tables.rs`; `--check` verifies the copy |
+| `tools/gen_parser_tables.py` | Copies Bison's parse tables from the C grammar's `conf_yacc.c` (the reference's: the C sources left the tree in 1.4.0) into `lamplighter-config/src/tables.rs`; `--check` verifies the copy |
 | `difftest/` | The side-by-side tests: the C references (`v1.0.0` for the tools, `v1.2.0` for the engine) against the candidates, on the same data |
-| `nodekit/` | The test-node kit (stage 6h): the Rust policy engine against the installed C engine on a real Lustre test filesystem, run by hand phase by phase (`README.md` there); `devenv.sh nodekit-test` runs it on the fake Lustre |
+| `nodekit/` | The test-node kit (stage 6h): the Rust policy engine against the C engine on a real Lustre test filesystem, run by hand phase by phase (`README.md` there); `devenv.sh nodekit-test` runs it on the fake Lustre |
 
 ## Building and testing
 
-The workspace builds with the engine:
+`make` builds the workspace, with what `configure` decided:
 
 ```
 ./autogen.sh && ./configure && make && make check
 ```
 
-`configure --disable-rust` is for development only. RHEL / Rocky 9
-provide the toolchain as `rust-toolset`.
+RHEL / Rocky 9 provide the toolchain as `rust-toolset`.
 
 In the development environment, one command runs the cargo tests, the
 licence check and every side-by-side case:

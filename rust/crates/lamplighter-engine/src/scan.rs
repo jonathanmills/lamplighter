@@ -29,7 +29,7 @@ use lamplighter_listmgr::lmgr::{vars, Lmgr};
 use lamplighter_listmgr::matching::{self, Match, MatchCtx};
 
 use crate::entryproc::EntryProcessor;
-use crate::pipeline::{GcOp, Op, STAGE_GET_INFO_DB, STAGE_RM_OLD_ENTRIES};
+use crate::pipeline::{GcOp, Op, STAGE_GET_INFO_DB};
 use crate::{now, strerror, FSSCAN_TAG};
 
 /// RBH_PATH_MAX
@@ -1243,7 +1243,7 @@ impl<'a> Scanner<'a> {
                 gc.attrs.fullpath = r.clone();
             }
             // the special operation, after every other: wait for its callback
-            ep.push_special_and_wait(Op { gc: Some(gc), ..Op::default() }, STAGE_RM_OLD_ENTRIES);
+            ep.push_special_and_wait(Op { gc: Some(gc), ..Op::default() }, ep.last_stage());
         }
         {
             // ResetScanStats; the last scan's status; no scan running

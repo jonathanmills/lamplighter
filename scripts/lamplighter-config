@@ -679,7 +679,8 @@ EOF
 
 
 # Robinhood helper commands that Lamplighter renamed. Keep in sync with
-# renamed_cmds[] in src/policies/policy_loader.c (doc/COMPATIBILITY.md).
+# RENAMED_CMDS in rust/crates/lamplighter-config/src/policies.rs
+# (doc/COMPATIBILITY.md).
 RENAMED_CMDS="robinhood:lamplighter rbh-report:lamplighter-report rbh-find:lux-find
 rbh-du:lux-du rbh-diff:lamplighter-diff rbh-undelete:lamplighter-undelete
 rbh-rebind:lamplighter-rebind rbh-config:lamplighter-config rbh_cksum.sh:lamplighter-cksum.sh

@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+# Translated from Robinhood's tests/test_suite/create-random.c (CEA/DAM,
+# CeCILL-C).
+"""create-random <count> <name length> <directory>
+
+Creates <count> read-only files in <directory>, each named with <name
+length> random bytes (any byte but NUL and '/'), holding "file with weird
+name #<n>": tests of names that are not text.
+"""
+
+import os
+import sys
+
+
+def main() -> int:
+    if len(sys.argv) != 4:
+        sys.stderr.write(f"{sys.argv[0]} needs 3 arguments:\n"
+                         "  - number of files\n"
+                         "  - length of file names (1 to 255)\n"
+                         "  - directory where to create the files\n")
+        return 1
+    try:
+        num = int(sys.argv[1])
+    except ValueError:
+        num = 0
+    if num <= 0:
+        sys.stderr.write(f"invalid number of files to create: {num}\n")
+        return 1
+    try:
+        length = int(sys.argv[2])
+    except ValueError:
+        length = 0
+    if length <= 0 or length >= 256:
+        sys.stderr.write(f"invalid length of file names to create: {length}\n")
+        return 1
+    directory = os.fsencode(sys.argv[3])
+    with open("/dev/urandom", "rb") as urandom:
+        for i in range(num):
+            name = b""
+            while len(name) < length:
+                name += bytes(b for b in urandom.read(length - len(name)) if b not in (0, ord("/")))
+            path = directory + b"/" + name
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o400)
+            except OSError as e:
+                sys.stderr.write(f"creat failed: {e.errno}\n")
+                return 1
+            try:
+                os.write(fd, f"file with weird name #{i}".encode())
+            except OSError as e:
+                sys.stderr.write(f"write failed: {e.errno}\n")
+                return 1
+            finally:
+                os.close(fd)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

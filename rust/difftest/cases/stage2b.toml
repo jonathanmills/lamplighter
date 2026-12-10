@@ -24,6 +24,7 @@ files = ["{here}/config-cases/db/*.conf"]
 
 [[case]]
 name = "schema: InitFS, report-only checks, CheckLastFS"
+setup = "bash {here}/schema_reset.sh {file}"
 reference = ["{cdb}", "{file}", "@initfs", "@lmgrinit", "@checklastfs"]
 candidate = ["{rust}/examples/dbtest", "{file}", "@initfs", "@lmgrinit", "@checklastfs"]
 stderr = true
@@ -34,6 +35,7 @@ files = ["/build/difftest-env/schema/*.conf"]
 # delete them first, on their own copy of the schema)
 [[case]]
 name = "schema: CheckLastFS records missing variables"
+setup = "bash {here}/schema_reset.sh {file}"
 reference = ["{cdb}", "{file}", "DELETE FROM VARS WHERE varname IN ('RootId','FS_Path')", "@initfs", "@lmgrinit",
              "@checklastfs", "SELECT varname, value FROM VARS WHERE varname IN ('RootId','FS_Path') ORDER BY varname"]
 candidate = ["{rust}/examples/dbtest", "{file}", "DELETE FROM VARS WHERE varname IN ('RootId','FS_Path')", "@initfs",
@@ -331,6 +333,7 @@ stderr = true
 # policies, numeric uids, fs_key, filesystem type...
 [[case]]
 name = "lux-du: schema cases, whole filesystem"
+setup = "bash {here}/schema_reset.sh {file}"
 reference = ["{ref}/src/robinhood/lux-du", "-f", "{file}"]
 candidate = ["{rust}/lux-du", "-f", "{file}"]
 argv0 = "lux-du"
@@ -340,6 +343,7 @@ files = ["/build/difftest-env/schema/*.conf"]
 
 [[case]]
 name = "lux-du: schema cases, one tree with conditions"
+setup = "bash {here}/schema_reset.sh {file}"
 reference = ["{ref}/src/robinhood/lux-du", "-f", "{file}", "-u", "root", "-t", "f", "-d", "/data/scratch"]
 candidate = ["{rust}/lux-du", "-f", "{file}", "-u", "root", "-t", "f", "-d", "/data/scratch"]
 argv0 = "lux-du"

@@ -42,6 +42,10 @@ extern "C" {
     #[cfg(feature = "fid")]
     fn llapi_fd2fid(fd: c_int, fid: *mut EntryId) -> c_int;
     fn llapi_file_get_stripe(path: *const c_char, lum: *mut c_void) -> c_int;
+    fn llapi_file_create(name: *const c_char, stripe_size: std::os::raw::c_ulonglong, stripe_offset: c_int,
+                         stripe_count: c_int, stripe_pattern: c_int) -> c_int;
+    fn llapi_file_create_pool(name: *const c_char, stripe_size: std::os::raw::c_ulonglong, stripe_offset: c_int,
+                              stripe_count: c_int, stripe_pattern: c_int, pool_name: *const c_char) -> c_int;
     fn llapi_obd_statfs(path: *mut c_char, typ: u32, index: u32, stat_buf: *mut c_void, uuid_buf: *mut c_void)
         -> c_int;
     fn llapi_get_poolmembers(poolname: *const c_char, members: *mut *mut c_char, list_size: c_int,
@@ -589,4 +593,35 @@ pub fn pool_usage(log: &LogState, fsname: &[u8], mount_point: &[u8], poolname: &
         sum.files += u.files;
     }
     Ok(sum)
+}
+
+/// CreateStriped: the file created with the stripes it had (its pool, its
+/// size and count); 0, -EEXIST, or an error. `overwrite`: an entry at the
+/// path is removed first.
+pub fn create_striped(log: &LogState, path: &[u8], old: &crate::attrset::StripeInfo, overwrite: bool) -> i32 {
+    let p = std::ffi::CString::new(lamplighter_config::cstr(path)).unwrap_or_default();
+    let pool = lamplighter_config::cstr(&old.pool_name);
+    // SAFETY: NUL-terminated strings
+    let rc = unsafe {
+        if pool.is_empty() {
+            llapi_file_create(p.as_ptr(), old.stripe_size as u64, -1, old.stripe_count as c_int, 0)
+        } else {
+            let cp = std::ffi::CString::new(pool).unwrap_or_default();
+            llapi_file_create_pool(p.as_ptr(), old.stripe_size as u64, -1, old.stripe_count as c_int, 0, cp.as_ptr())
+        }
+    };
+    if rc == -libc::EEXIST && overwrite {
+        // SAFETY: unlink(2) on a NUL-terminated path
+        if unsafe { libc::unlink(p.as_ptr()) } != 0 {
+            let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            lamplighter_config::logs::display(log, LVL_MAJOR, "CreateStriped", &lamplighter_config::cat!(
+                b"Can't remove previous entry ", path, format!(": {}", std::io::Error::from_raw_os_error(e).to_string().split(" (os error").next().unwrap_or("")).as_bytes()));
+            return -e;
+        }
+        return create_striped(log, path, old, false);
+    } else if rc != 0 && rc != -libc::EEXIST {
+        lamplighter_config::logs::display(log, LVL_MAJOR, "CreateStriped", &lamplighter_config::cat!(
+            format!("Error {rc} creating '").as_bytes(), path, b"' with stripe."));
+    }
+    rc
 }

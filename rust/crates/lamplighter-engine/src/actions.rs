@@ -445,8 +445,8 @@ impl PolicyInfo {
 const CP_TAG: &str = "cp";
 const MKDIR_TAG: &str = "MkDir";
 /// copy_flags_e
-const CP_COMPRESS: u32 = 1 << 0;
-const CP_USE_SENDFILE: u32 = 1 << 1;
+pub(crate) const CP_COMPRESS: u32 = 1 << 0;
+pub(crate) const CP_USE_SENDFILE: u32 = 1 << 1;
 const CP_NO_SYNC: u32 = 1 << 2;
 const CP_COPYBACK: u32 = 1 << 3;
 const CP_MKDIR: u32 = 1 << 4;
@@ -486,14 +486,39 @@ fn cp_params2flags(params: &ParamTable) -> u32 {
     flg
 }
 
+/// The built-in copies and the directories they make, with what they need
+/// of a run (lamplighter-undelete runs them with no policy)
+pub(crate) struct Copier<'a> {
+    pub log: &'a lamplighter_config::logs::LogState,
+    pub fs_path: &'a [u8],
+}
+
 impl PolicyInfo {
+    pub(crate) fn copier(&self) -> Copier<'_> {
+        Copier { log: &self.env.log, fs_path: lamplighter_config::cstr(&self.env.g.fs_path) }
+    }
+
+    pub(crate) fn cp_log(&self, level: i32, msg: &[u8]) {
+        self.copier().cp_log(level, msg)
+    }
+
+    fn common_copy(&self, a: &AttrSet, params: &ParamTable, after: &mut PostAction, extra: u32) -> i32 {
+        self.copier().common_copy(a, params, after, extra)
+    }
+
+    pub(crate) fn create_parent_of(&self, child: &[u8]) -> i32 {
+        self.copier().create_parent_of(child)
+    }
+}
+
+impl Copier<'_> {
     fn cp_log(&self, level: i32, msg: &[u8]) {
-        logs::display(&self.env.log, level, CP_TAG, msg);
+        logs::display(self.log, level, CP_TAG, msg);
     }
 
     /// common_copy, common_sendfile, common_gzip (`extra`: CP_USE_SENDFILE,
     /// CP_COMPRESS)
-    fn common_copy(&self, a: &AttrSet, params: &ParamTable, after: &mut PostAction, extra: u32) -> i32 {
+    pub(crate) fn common_copy(&self, a: &AttrSet, params: &ParamTable, after: &mut PostAction, extra: u32) -> i32 {
         let flags = cp_params2flags(params);
         let target = params.get(b"targetpath");
         let oflg = if flags & CP_COPYBACK != 0 { libc::O_WRONLY } else { libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC };
@@ -513,7 +538,7 @@ impl PolicyInfo {
 
     /// builtin_copy: 0 or a negative errno
     fn builtin_copy(&self, src: &[u8], dst: &[u8], oflags: i32, save_attrs: bool, flags: u32) -> i32 {
-        logs::display(&self.env.log, LVL_DEBUG, "Mod", &cat!(b"builtin_copy('", src, b"', '", dst,
+        logs::display(self.log, LVL_DEBUG, "Mod", &cat!(b"builtin_copy('", src, b"', '", dst,
             format!("', oflg={}, save_attrs={}, flags={})", alt_hex(oflags as u32), save_attrs as i32,
                 alt_hex(flags)).as_bytes()));
         let (csrc, cdst) = (cpath(src), cpath(dst));
@@ -696,8 +721,8 @@ impl PolicyInfo {
 
     /// mkdir_recurse
     fn mkdir_recurse(&self, full: &[u8], mode: u32) -> i32 {
-        let fs = lamplighter_config::cstr(&self.env.g.fs_path);
-        let mk = |level: i32, msg: &[u8]| logs::display(&self.env.log, level, MKDIR_TAG, msg);
+        let fs = self.fs_path;
+        let mk = |level: i32, msg: &[u8]| logs::display(self.log, level, MKDIR_TAG, msg);
         if !full.starts_with(fs) {
             mk(LVL_MAJOR, &cat!(b"Error: '", full, b"' in not under filesystem root '", fs, b"'"));
             return -libc::EINVAL;

@@ -1,0 +1,358 @@
+###########################################
+# Lamplighter configuration file template #
+###########################################
+
+# global configuration
+General
+{
+    # filesystem to be monitored
+    fs_path = "/mnt/lustre" ;
+
+    # check that objects are in the same device as 'fs_path',
+    # so it will not traverse mount points
+    stay_in_fs = yes ;
+
+    # check that the filesystem is mounted
+    check_mounted = yes ;
+
+    # Set the last_access time by only the atime variable, and not MAX(atime,mtime)
+    # There are no guarantees that all filesystems will correctly store atime
+    last_access_only_atime = no ;
+    uid_gid_as_numbers = no ;
+    lustre_projid          =    no ;
+}
+
+# logs configuration
+Log
+{
+    # Log verbosity level
+    # Possible values are: CRIT, MAJOR, EVENT, VERB, DEBUG, FULL
+    debug_level = EVENT ;
+
+    # Log file
+    log_file = "/var/log/lamplighter.log" ;
+
+    # File for reporting purge events
+    report_file = "/var/log/lamplighter_actions.log" ;
+
+    # set alert_file, alert_mail or both depending on the alert method you wish
+    alert_file = "/var/log/lamplighter_alerts.log" ;
+    alert_mail = "root@localhost" ;
+
+    # File to dump changelogs into
+    changelogs_file = "/var/log/lamplighter_cl.log" ;
+
+    # Interval for dumping stats (to logfile)
+    stats_interval = 20min ;
+
+    # Alert batching (to send a digest instead of 1 alert per file)
+    # 0: unlimited batch size, 1: no batching (1 alert per file),
+    # N>1: batch N alerts per digest
+    batch_alert_max = 5000 ;
+    # Give the detail of entry attributes for each alert?
+    alert_show_attrs = no ;
+
+    # whether the process name appears in the log line
+    log_procname = yes;
+    # whether the host name appears in the log line
+    log_hostname = yes;
+}
+
+# updt params configuration
+db_update_params
+{
+    # possible policies for refreshing metadata and path in database:
+    #   never: get the information once, then never refresh it
+    #   always: always update entry info when processing it
+    #   on_event: only update on related event
+    #   periodic(interval): only update periodically
+    #   on_event_periodic(min_interval,max_interval)= on_event + periodic
+
+    # Updating of file metadata
+    md_update = always ;
+    # Updating file path in database
+    path_update = on_event_periodic(0,1h) ;
+    # File classes matching
+    fileclass_update = always ;
+}
+
+# list manager configuration
+ListManager
+{
+    # Method for committing information to database.
+    # Possible values are:
+    # - "autocommit": weak transactions (more efficient, but database inconsistencies may occur)
+    # - "transaction": manage operations in transactions (best consistency, lower performance)
+    # - "periodic(<nb_transaction>)": periodically commit (every <n> transactions).
+    commit_behavior = transaction ;
+
+    # Minimum time (in seconds) to wait before trying to reestablish a lost connection.
+    # Then this time is multiplied by 2 until reaching connect_retry_interval_max
+    connect_retry_interval_min = 1 ;
+    connect_retry_interval_max = 30 ;
+    # disable the following options if you are not interested in
+    # user or group stats (to speed up scan)
+    accounting  = enabled ;
+
+    MySQL
+    {
+        server = "localhost" ;
+        db     = "robinhood_db" ;
+        user   = "robinhood" ;
+        password_file = "/etc/lamplighter.d/.dbpassword" ;
+        # port   = 3306 ;
+        # socket = "/tmp/mysql.sock" ;
+        engine = InnoDB ;
+    }
+}
+
+# entry processor configuration
+EntryProcessor
+{
+    # nbr of worker threads for processing pipeline tasks
+    nb_threads = 16 ;
+
+    # Max number of operations in the Entry Processor pipeline.
+    # If the number of pending operations exceeds this limit, 
+    # info collectors are suspended until this count decreases
+    max_pending_operations = 100 ;
+
+    # max batched DB operations (1=no batching)
+    max_batch_size = 100;
+
+    # Optionnaly specify a maximum thread count for each stage of the pipeline:
+    # <stagename>_threads_max = <n> (0: use default)
+    # STAGE_GET_FID_threads_max	= 4 ;
+    # STAGE_GET_INFO_DB_threads_max	= 4 ;
+    # STAGE_GET_INFO_FS_threads_max	= 4 ;
+    # STAGE_PRE_APPLY_threads_max	= 4 ;
+    # Disable batching (max_batch_size=1) or accounting (accounting=no)
+    # to allow parallelizing the following step:
+    # STAGE_DB_APPLY_threads_max	= 4 ;
+
+    # if set to 'no', classes will only be matched
+    # at policy application time (not during a scan or reading changelog)
+    match_classes = yes;
+
+    # Faking mtime to an old time causes the file to be migrated
+    # with top priority. Enabling this parameter detect this behavior
+    # and doesn't allow  mtime < creation_time
+    detect_fake_mtime = no;
+}
+
+# FS scan configuration
+FS_Scan
+{
+    # simple scan interval (fixed)
+    scan_interval      =   2d ;
+
+    # min/max for adaptive scan interval:
+    # the more the filesystem is full, the more frequently it is scanned.
+    #min_scan_interval      =   24h ;
+    #max_scan_interval      =    7d ;
+
+    # number of threads used for scanning the filesystem
+    nb_threads_scan        =     2 ;
+
+    # when a scan fails, this is the delay before retrying
+    scan_retry_delay       =    1h ;
+
+    # timeout for operations on the filesystem
+    scan_op_timeout        =    1h ;
+    # exit if operation timeout is reached?
+    exit_on_timeout        =    yes ;
+    # external command called on scan termination
+    # special arguments can be specified: {cfg} = config file path,
+    # {fspath} = path to managed filesystem
+    #completion_command     =    "/path/to/my/script.sh -f {cfg} -p {fspath}" ;
+
+    # Internal scheduler granularity (for testing and of scan, hangs, ...)
+    spooler_check_interval =  1min ;
+
+    # Memory preallocation parameters
+    nb_prealloc_tasks      =   256 ;
+
+    Ignore
+    {
+        # ignore ".snapshot" and ".snapdir" directories (don't scan them)
+        type == directory
+        and
+        ( name == ".snapdir" or name == ".snapshot" )
+    }
+}
+
+# changelog reader configuration
+# Parameters for processing MDT changelogs :
+ChangeLog
+{
+    # 1 MDT block for each MDT :
+    MDT
+    {
+        # name of the first MDT
+        mdt_name  = "MDT0000" ;
+
+        # id of the persistent changelog reader
+        # as returned by "lctl changelog_register" command
+        reader_id = "cl1" ;
+    }
+
+    # another MDT
+    MDT
+    {
+        mdt_name  = "MDT0001" ;
+        reader_id = "cl1" ;
+    }
+
+    # yet another MDT
+    MDT
+    {
+        mdt_name  = "MDT0002" ;
+        reader_id = "cl1" ;
+    }
+    # clear changelog every 1024 records:
+    batch_ack_count = 1024 ;
+
+    force_polling    = yes ;
+    polling_interval = 1s ;
+    # changelog batching parameters
+    queue_max_size   = 1000 ;
+    queue_max_age    = 5s ;
+    queue_check_interval = 1s ;
+    # delays to update last committed record in the DB
+    commit_update_max_delay = 5s ;
+    commit_update_max_delta = 10k ;
+
+    # uncomment to dump all changelog records to the file
+}
+
+# policies configuration
+# Load policy definitions for Lustre/HSM
+%include "includes/lhsm.inc"
+
+#### Fileclasses definitions ####
+
+FileClass	Experiment_A
+{
+    definition
+    {
+            tree == "/mnt/lustre/dir_A"
+    }
+    # target archive
+    lhsm_archive_action_params { archive_id = 1; }
+}
+
+FileClass	visualization
+{
+    definition
+    {
+            tree == "/mnt/lustre/dir_*"
+            and
+            xattr.user.tag_visu == 1
+    }
+
+    # target archive
+    lhsm_archive_action_params { archive_id = 2 ; }
+}
+
+FileClass	pool_ssd
+{
+    definition
+    {
+            ost_pool == "ssd*"
+    }
+}
+
+FileClass	ost_set
+{
+    definition
+    {
+            # condition on ost_index is true
+            # if one of the storage objects of the file
+            # matches each condition:
+            # ost_index == 15 or ost_index == 20
+            # => a part of the file must be on OST 15 or 20
+            # ost_index == 15 and ost_index == 20
+            # => the file must have objects at least on OST 15 and 20
+            # ost_index != 12 and ost_index != 13
+            # => the file must not have objects on OSTs 12 and 13
+            ost_index == 1 or ost_index == 2 or
+            ost_index == 1 or ost_index == 2 or
+            ost_index == 3 or ost_index == 4
+    }
+}
+
+# defining fileclass as a union or intersection:
+FileClass	visu_expA
+{
+    definition
+    {
+        visualization inter Experiment_A
+    }
+}
+
+
+# status managers configuration
+
+# policy run configuration
+#<policy>_parameters {
+    # sort order for applying the policy (overrides 
+    # default_lru_sort_attr from policy definition)
+    #lru_sort_attr = last_access ;
+
+    # maximum number of actions per policy run (default: no limit)
+    #max_action_count = 100000 ;
+    # maximum volume of processed files per policy run (default: no limit)
+    #max_action_volume = 10TB ;
+
+    # nbr of threads to execute policy actions
+    #nb_threads = 8;
+
+    # suspend current run if 50% of actions fail (after 100 errors):
+    #suspend_error_pct = 50% ;
+    #suspend_error_min = 100 ;
+    # interval to report policy run progress:
+    #report_interval = 10min;
+    # cancel an action after a given time:
+    #action_timeout = 2h;
+    # interval to check the status of started actions
+    #check_actions_interval = 30min;
+    # check the status of previously started actions on startup:
+    #check_actions_on_startup = yes;
+
+    # When applying policies, recheck entries that were previously
+    # ignored. Enable it after changing fileclass definitions,
+    # or if entries move from one class to another.
+    # This can significantly slow down policy application.
+    #recheck_ignored_entries = no;
+
+    # report actions to report log file?
+    # report_actions = yes;
+
+    # pre-maintenance feature parameters
+    # 0 to disable this feature
+    #pre_maintenance_window = 24h;
+    #maint_min_apply_delay = 30min;
+
+    # delay for rescheduling a delayed entry
+    #reschedule_delay_ms = 100;
+
+    # Command to execute before each run:
+    # pre_run_command = "/path/to/script.sh -f {cfg} -p {fspath}" ;
+    # Command to execute after each run:
+    # post_run_command = "/path/to/script.sh -f {cfg} -p {fspath}" ;
+
+    # internal/tuning parameters
+    #queue_size = 4096;
+    #db_result_size_max = 100000;
+
+    # Indicate what attributes are used to match policy rules
+    # before the scheduling step.
+    # Possible values are 'none' (no rule check), 'cache_only', 
+    # 'auto_update', 'force_update'
+    #pre_sched_match = cache_only;
+    # Same as previous parameter, for final check before running
+    # the policy action
+    #post_sched_match = auto_update;
+#}
+
+

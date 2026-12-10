@@ -53,8 +53,18 @@ The build host must have the node's architecture and EL release.
 
 ## Run (on the test node, as root)
 
-The node needs `python3.12`, the `mysql`/`mysqldump` clients, and the
-installed C engine.
+The node needs `python3.12`, the `mysql`/`mysqldump` clients, and a C
+engine: the installed one, up to 1.3.4. From 1.4.0 the packages hold no C
+engine; unpack the 1.3.4 package you built for the node into a directory
+of its own (nothing is installed) and point the kit at it:
+
+```sh
+mkdir -p /var/tmp/lamplighter-c && cd /var/tmp/lamplighter-c
+rpm2cpio /path/to/lamplighter-lustre-1.3.4-1.*.rpm | cpio -idm
+# in nodekit.conf:
+#   c_engine = /var/tmp/lamplighter-c/usr/sbin/lamplighter
+#   c_libdir = /var/tmp/lamplighter-c/usr/lib64/lamplighter
+```
 
 ```sh
 tar xzf lamplighter-nodekit-*.tar.gz && cd lamplighter-nodekit-*

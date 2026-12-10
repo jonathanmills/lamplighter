@@ -19,7 +19,7 @@ top=/build/nodekit-test
 kit=$top/kit
 fs=/build/scantree/nodekit-fs
 cref=/build/reference/v1.2.0-lustre
-cand=/build/difftest-target-lustre/release/examples/lamplighter
+cand=/build/difftest-target-lustre/release/lamplighter
 prod=robinhood_nodekit_prod
 my() { mysql -h mariadb -u root -pdevroot -N -B "$@"; }
 fail() { echo "FAIL: $*"; exit 1; }
@@ -77,7 +77,10 @@ cleanup_trigger { trigger_on = periodic; check_interval = 1h; }
 lhsm_archive_rules { rule default { condition = true; } }
 EOF
 export LD_PRELOAD=/build/difftest-c-lustre/fakelustre.so LL_FAKE_LUSTRE="$fs:testfs" \
-       LD_LIBRARY_PATH="$cref/src/modules/.libs" NODEKIT_TEST_HOOK="$top/fidlinks"
+       NODEKIT_TEST_HOOK="$top/fidlinks"
+# (the kit gets the C engine's modules from c_libdir, as from an unpacked
+# 1.3.4 package on the node)
+LD_LIBRARY_PATH="$cref/src/modules/.libs" \
 "$cref/src/robinhood/lamplighter" -f "$top/prod.conf" --scan --once -L "$top/prod-scan.log" \
     || fail "the production scan"
 printf '[client]\nhost=mariadb\nuser=root\npassword=devroot\n' > "$top/my.cnf"
@@ -85,6 +88,7 @@ cat > "$kit/nodekit.conf" <<EOF
 [nodekit]
 config = $top/prod.conf
 c_engine = $cref/src/robinhood/lamplighter
+c_libdir = $cref/src/modules/.libs
 mysql_defaults = $top/my.cnf
 work_dir = $top/work
 daemon_seconds = 20

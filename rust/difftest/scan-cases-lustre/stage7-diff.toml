@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 7 (doc/RUST-PLAN.md): lamplighter-diff on the stand-in Lustre
+# (FIDs, stripes), side by side with the C engine's Lustre build (v1.2.0):
+# the differences after changes (a mode, a new file, a removed one, a new
+# layout), --diff=stripe, --apply, then the filesystem set back as the
+# database knows it (--apply=fs, each side on a tree of its own).
+
+[[case]]
+name = "Lustre diff: changes, stripes, --apply"
+tree = "ldiff1"
+own_trees = true
+prepare = """
+mkdir -p d1 d2
+head -c 3000 /dev/zero > d1/f1 && head -c 300 /dev/zero > d1/f2 && echo small > d2/f3
+touch -d @1795000000 d1/f1 d1/f2 d2/f3 && touch -d @1795000000 d1 d2 .
+"""
+stripes = """
+d1/f1 v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d1/f2 v1 1048576 1 1 obj=1:0x201:0:0
+d2/f3 v3 1048576 1 1 fast obj=2:0x301:0:0
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+chmod 600 d1/f1 && echo new > d2/new && touch -d @1795100000 d2/new && rm d1/f2 && touch -d @1795000000 d1 d2
+"""
+stripes = """
+d1/f1 v1 1048576 2 1 obj=0:0x101:0:0 obj=1:0x102:0:0
+d2/f3 v1 1048576 1 1 obj=0:0x311:0:0
+d2/new v1 1048576 1 1 obj=1:0x401:0:0
+"""
+program = "lamplighter-diff"
+args = []
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--diff=stripe"]
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--apply=fs", "--dry-run"]
+tree_files = true
+# --from-backend: C's recovery from a backend was never written; it
+# fails, and the tree is left as it is
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--apply=fs", "--from-backend"]
+tree_files = true
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--apply=fs"]
+tree_files = true
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 640 d1/f1"
+program = "lamplighter-diff"
+args = ["--apply"]

@@ -85,14 +85,14 @@ echo "building the Rust candidates ($version-$release)"
 src=$(cd "$here/../.." && pwd)
 # Stage 1: the Rust parser's tables must be Bison's for the committed grammar
 python3.12 "$src/rust/tools/gen_parser_tables.py" --check \
-    "$src/src/cfg_parsing/conf_yacc.c" "$src/rust/crates/lamplighter-config/src/tables.rs"
+    "$ref/src/cfg_parsing/conf_yacc.c" "$src/rust/crates/lamplighter-config/src/tables.rs"
 
 python3.12 "$here/difftest.py" --ref "$ref" --cur "$cur" --rust "$target/release" "$here"/cases/*.toml "$@"
 
 # Stage 5b: scans compared by their result: the Rust engine (a test-only
 # example) against the engine reference. SCAN_CANDIDATE=ref runs the reference
 # against itself, which checks that the comparison is deterministic.
-python3.12 "$here/scantest.py" --ref "$eref" --cand "${SCAN_CANDIDATE:-$target/release/examples/lamplighter}" \
+python3.12 "$here/scantest.py" --ref "$eref" --cand "${SCAN_CANDIDATE:-$target/release/lamplighter}" \
     "$here"/scan-cases/*.toml
 
 # Stage 1: differential fuzzing of the configuration parser (mutants run
@@ -181,8 +181,10 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
      LAMPLIGHTER_LUSTRE_VERSION="$(sed -n 's/^LVERSION = //p' "$lref/Makefile")" CARGO_TARGET_DIR="$target-lustre" \
      RUSTFLAGS="-L $L/lib64 -C link-arg=-Wl,-rpath,$L/lib64" \
      cargo build -q --release --locked --workspace --bins --examples --features "$features")
+    # (stage 6i: the Lustre build's schema cases, on the Lustre test database)
+    bash "$here/schema_cases_lustre.sh"
     python3.12 "$here/difftest.py" --ref "$lref" --cur "$cur" --rust "$target-lustre/release" \
-        --cload /build/difftest-c-lustre/cfgload "$here"/cases-lustre/*.toml
+        --cload /build/difftest-c-lustre/cfgload --cdb /build/difftest-c-lustre/dbtest "$here"/cases-lustre/*.toml
     # Stage 5c: differential fuzzing of the ChangeLog module (Lustre builds)
     (cd "$here/config-cases/inc" && python3.12 "$here/fuzz_config.py" \
         --cdump /build/difftest-c-lustre/cfgload --rdump "$target-lustre/release/examples/cfgload" --args chglog \
@@ -205,14 +207,14 @@ if [[ ${LUSTRE_TESTS:-yes} == yes ]]; then
         -lmariadb -lz -lpthread -ldl -lm -ljemalloc
     python3.12 "$here/scantest.py" --lustre --ref "/build/reference/$etag-lustre" \
         --dbtest /build/difftest-c-lustre/dbtest-engine \
-        --cand "${SCAN_CANDIDATE:-$target-lustre/release/examples/lamplighter}" "$here"/scan-cases-lustre/*.toml
+        --cand "${SCAN_CANDIDATE:-$target-lustre/release/lamplighter}" "$here"/scan-cases-lustre/*.toml
 
     # The daemon's changelog processing, checked by its result on replayed
-    # changelog records (migrations to another MDT): the current C engine,
-    # Lustre build, then the Rust daemon (stage 5c), which reads the records
-    # and rescans after C's first scan
-    bash "$here/build_current_lustre.sh" "$src"
-    python3.12 "$here/chglogtest.py" --engine /build/current-lustre
-    python3.12 "$here/chglogtest.py" --engine /build/current-lustre \
-        --cand "${SCAN_CANDIDATE:-$target-lustre/release/examples/lamplighter}"
+    # changelog records (migrations to another MDT): the C engine's Lustre
+    # build (the engine reference: the C sources left the tree in 1.4.0),
+    # then the Rust daemon (stage 5c), which reads the records and rescans
+    # after C's first scan
+    python3.12 "$here/chglogtest.py" --engine "/build/reference/$etag-lustre"
+    python3.12 "$here/chglogtest.py" --engine "/build/reference/$etag-lustre" \
+        --cand "${SCAN_CANDIDATE:-$target-lustre/release/lamplighter}"
 fi

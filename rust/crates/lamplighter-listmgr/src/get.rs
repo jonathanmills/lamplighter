@@ -1013,6 +1013,52 @@ impl RmList {
     }
 }
 
+/// ListMgr_GetRmEntry: a removed entry's attributes (those of `a`'s mask
+/// that SOFT_RM has: the mask is reduced to them); DB_NOT_EXISTS when it
+/// is not there
+pub fn get_rm_entry(lmgr: &mut Lmgr, s: &Schema, id: &EntryId, a: &mut AttrSet, numbers: bool) -> i32 {
+    let soft = s.softrm_attr_set;
+    a.mask = AttrMask { std: a.mask.std & soft.std, status: a.mask.status & soft.status,
+                        sm_info: a.mask.sm_info & soft.sm_info };
+    let log = lmgr.conn.log.clone();
+    let mut req = b"SELECT ".to_vec();
+    let nb = fieldlist(s, &mut req, &a.mask.clone(), Table::Softrm, "", false);
+    if nb == 0 {
+        req.extend_from_slice(b"id");
+    }
+    req.extend_from_slice(format!(" FROM {SOFT_RM_TABLE} WHERE id='{}'", id2pk(id)).as_bytes());
+    let r = loop {
+        let r = lmgr.conn.exec(&req, true, false);
+        let rc = r.as_ref().err().copied().unwrap_or(DB_SUCCESS);
+        if !lmgr.delayed_retry(rc, "ListMgr_GetRmEntry", 1011) {
+            break r;
+        }
+    };
+    let mut res = match r {
+        Ok(Some(res)) => res,
+        Ok(None) => return DB_REQUEST_FAILED,
+        Err(rc) => {
+            let e = lmgr.conn.error();
+            let e = &e[..e.len().min(1023)];
+            logs::display(&log, LVL_CRIT, LISTMGR_TAG, &cat!(b"DB query failed in ListMgr_GetRmEntry line 1021: query=\"",
+                req, format!("\",code={rc}, ").as_bytes(), e));
+            return rc;
+        }
+    };
+    let row = match res.next_record(&log, nb.max(1)) {
+        Ok(Some(row)) => row,
+        Ok(None) => return DB_NOT_EXISTS,
+        Err(rc) => return rc,
+    };
+    if row.first().cloned().flatten().is_none() {
+        return DB_REQUEST_FAILED;
+    }
+    match result2attrs(s, &log, Table::Softrm, &row, a, numbers) {
+        Ok(()) => DB_SUCCESS,
+        Err(rc) => rc,
+    }
+}
+
 /// VALID_EXISTS: ListMgr_CheckStripe only checks that the stripe exists
 #[cfg(feature = "lustre")]
 pub const VALID_EXISTS: i32 = -2;

@@ -95,16 +95,14 @@ case $cmd in
         wb python3.12 /devenv/testdata/generate.py /data /devenv/ldap/data.ldif "$@"
         ;;
     scan)
-        wb env LD_LIBRARY_PATH=/build/lamplighter/src/modules/.libs \
-            /build/lamplighter/src/robinhood/lamplighter --scan --once --alter-db \
+        wb /build/lamplighter/rust/target/release/lamplighter --scan --once --alter-db \
             -f /devenv/engine/lamplighter.conf
         wb mysql -h mariadb -u robinhood -probinhood robinhood_dev -e \
             "SELECT COUNT(*) AS entries FROM ENTRIES; SELECT uid, type, count, size FROM ACCT_STAT ORDER BY size DESC;"
         ;;
     classify)
         # the classifier alert policy: marks entries alert/clear (alert_status)
-        wb env LD_LIBRARY_PATH=/build/lamplighter/src/modules/.libs \
-            /build/lamplighter/src/robinhood/lamplighter --run="alert(all)" --once \
+        wb /build/lamplighter/rust/target/release/lamplighter --run="alert(all)" --once \
             -f /devenv/engine/lamplighter.conf
         ;;
     collect)

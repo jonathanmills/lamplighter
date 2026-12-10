@@ -24,12 +24,11 @@ RBH_OPT=""
 
 # Test whether the testsuite is running from the source tree or has
 # been installed.
-if [ -d "../../src/robinhood" ]; then
+if [ -f "../../rust/Cargo.toml" ]; then
     CFG_SCRIPT="../../scripts/lamplighter-config"
-    RBH_BINDIR="../../src/robinhood"
-    RBH_SBINDIR="../../src/robinhood"
-    RBH_MODDIR=$(readlink -m "../../src/modules/.libs")
-    export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$RBH_MODDIR
+    # the programs, built by cargo (make)
+    RBH_BINDIR="../../rust/target/release"
+    RBH_SBINDIR="../../rust/target/release"
     RBH_TEMPLATE_DIR="../../doc/templates"
     RBH_TESTS_DIR=".."
     RBH_CFG_DIR="./cfg"
@@ -85,17 +84,9 @@ else
 fi
 
 RH="$VALGRIND $RBH_SBINDIR/lamplighter $RBH_OPT"
-# lux-report, lux-find and lux-du are built by cargo (rust/target) in
-# the source tree
-if [ -d "../../src/robinhood" ]; then
-    REPORT="$VALGRIND ../../rust/target/release/lux-report $RBH_OPT"
-    FIND="$VALGRIND ../../rust/target/release/lux-find"
-    DU="$VALGRIND ../../rust/target/release/lux-du"
-else
-    REPORT="$VALGRIND $RBH_BINDIR/lux-report $RBH_OPT"
-    FIND="$VALGRIND $RBH_BINDIR/lux-find"
-    DU="$VALGRIND $RBH_BINDIR/lux-du"
-fi
+REPORT="$VALGRIND $RBH_BINDIR/lux-report $RBH_OPT"
+FIND="$VALGRIND $RBH_BINDIR/lux-find"
+DU="$VALGRIND $RBH_BINDIR/lux-du"
 DIFF="$VALGRIND $RBH_SBINDIR/lamplighter-diff"
 UNDELETE="$VALGRIND $RBH_SBINDIR/lamplighter-undelete"
 #IMPORT="$VALGRIND $RBH_SBINDIR/rbh-import $RBH_OPT"
@@ -5119,7 +5110,7 @@ function test_checker
     check_db_error rh_scan.log
 
      # if robinhood tree is available, use lamplighter-cksum.sh from script directory
-    if [ -d "../../src/robinhood" ]; then
+    if [ -f "../../rust/Cargo.toml" ]; then
         export PATH="../../scripts/:$PATH"
     fi
     # else use the installed one
@@ -9947,7 +9938,7 @@ function test_rbh_find_printf
     clean_logs
 
      # if robinhood tree is available, use lamplighter-cksum.sh from script directory
-    if [ -d "../../src/robinhood" ]; then
+    if [ -f "../../rust/Cargo.toml" ]; then
         export PATH="../../scripts/:$PATH"
     fi
     # else use the installed one

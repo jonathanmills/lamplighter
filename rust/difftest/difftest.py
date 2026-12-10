@@ -24,6 +24,8 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
                         # (parts: exit, stdout, stderr, sql, logfiles)
     files = ["{src}/doc/templates/**/*.conf"]   # optional: one comparison per
                         # matching file, with {file} in the commands
+    argsets = [["-P"], ["--run=a", "--run"]]    # optional: one comparison
+                        # per list, appended to both commands
     args = ["..."]      # optional: arguments appended to both commands
     replace = [["log_file = stderr;", "log_file = {logs}/log;"]]
                         # optional: a copy of difftest.conf with these
@@ -32,8 +34,15 @@ Cases are TOML files (cases/*.toml), one [[case]] table each:
     logfiles = ["log", "report"]   # optional: files in {logs} whose
                         # contents are compared (normalized as the logs;
                         # a missing file is a difference)
+    normalize = [["^\\d+\\.\\d+ ", "<time> "]]   # optional: substitutions
+                        # on both sides' output (a program's own clock or
+                        # thread ids in its messages)
+    setup = "bash {here}/schema_reset.sh {file}"
+                        # optional: a shell command run before each side's
+                        # command (data both sides change: each starts
+                        # from the same state)
 
-Placeholders: {ref} the C reference build, {cur} the current C build,
+Placeholders: {ref} the C reference build, {cur} the current build (make),
 {rust} cargo's release directory, {conf} the harness's engine config,
 {cdump} the C cfgdump (c/cfgdump.c, linked with the reference parser),
 {cload} the C cfgload (c/cfgload.c, the reference configuration modules),
@@ -159,13 +168,17 @@ def main() -> int:
         return [part.format(**subst, **keep, file=file or "") for part in cmd]
 
     def libs(cmd):
-        if cmd[0].startswith(a.cur + "/"):
-            return f"{a.cur}/src/modules/.libs"
+        # (the reference's modules, for its programs and the C harnesses;
+        # the Rust programs name the same files in their messages)
         return f"{a.ref}/src/modules/.libs"
 
     import glob
 
     def instances(case):
+        if "argsets" in case:
+            for argset in case["argsets"]:
+                yield f"{case['name']}: {' '.join(argset)}", argset
+            return
         if "files" not in case:
             yield case["name"], None
             return
@@ -184,6 +197,8 @@ def main() -> int:
             if a.only and a.only not in name:
                 continue
             total += 1
+            argset = file if isinstance(file, list) else []
+            file = None if argset else file
             rfile = file
             # a C bug the Rust code fixes, shown by an input on which C is
             # right: the reference reads a copy of the file with these bytes
@@ -199,13 +214,16 @@ def main() -> int:
                 Path(copy).write_bytes(Path(file).read_bytes() + fix_in.encode())
                 rfile = copy
             ref, cand = expand(case["reference"], rfile), expand(case["candidate"], file)
-            ref += expand(case.get("args", []), rfile)
-            cand += expand(case.get("args", []), file)
+            ref += expand(case.get("args", []), rfile) + argset
+            cand += expand(case.get("args", []), file) + argset
             env = {k: v.format(**subst, logs="{logs}", lconf="{lconf}", file=file or "")
                    for k, v in case.get("env", {}).items()}
             sql = case.get("sql", False)
             argv0 = case.get("argv0")
             logfiles = case.get("logfiles", [])
+            def setup():
+                if case.get("setup"):
+                    subprocess.run(["bash", "-ec", case["setup"].format(**subst, file=file or "")], check=True)
             if "replace" in case or logfiles:
                 # each side its own {logs} and {lconf}, made just before it runs
                 def side_cmd(cmd, side):
@@ -213,13 +231,18 @@ def main() -> int:
                     fill = lambda x: x.replace("{logs}", d).replace("{lconf}", d + "/difftest.conf")
                     return [fill(x) for x in cmd], {k: fill(v) for k, v in env.items()}, d
                 rcmd, renv, rdir = side_cmd(expand_keep(case["reference"], rfile) + expand_keep(case.get("args", []), rfile), "ref")
+                setup()
                 r = run(rcmd, libs(rcmd), renv, sql, argv0)
                 rlogs = read_logfiles(rdir, logfiles)
                 ccmd, cenv, cdir = side_cmd(expand_keep(case["candidate"], file) + expand_keep(case.get("args", []), file), "cand")
+                setup()
                 c = run(ccmd, libs(ccmd), cenv, sql, argv0)
                 clogs = read_logfiles(cdir, logfiles)
             else:
-                r, c = run(ref, libs(ref), env, sql, argv0), run(cand, libs(cand), env, sql, argv0)
+                setup()
+                r = run(ref, libs(ref), env, sql, argv0)
+                setup()
+                c = run(cand, libs(cand), env, sql, argv0)
                 rlogs = clogs = []
             if rfile != file:
                 # the copy's path, where the reference names its file
@@ -270,6 +293,17 @@ def main() -> int:
                 return x
 
             parts = [(what, corrected(what, x), y) for what, x, y in parts]
+            # `normalize`: what differs between any two runs of a program
+            # (its clock, its thread ids), on both sides
+            if case.get("normalize"):
+                def norm(lines):
+                    out = []
+                    for line in lines:
+                        for pat, repl in case["normalize"]:
+                            line = re.sub(pat, repl, line)
+                        out.append(line)
+                    return out
+                parts = [(what, norm(x), norm(y)) for what, x, y in parts]
             bad = [(what, x, y) for what, x, y in parts if x != y]
             if not bad:
                 if not a.quiet:

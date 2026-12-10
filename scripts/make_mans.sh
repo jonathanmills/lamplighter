@@ -5,7 +5,7 @@
 
 dir=$(readlink -m $(dirname $0))
 root=$(readlink -m "$dir/..")
-bin=$root/src/robinhood
+bin=$root/rust/target/release
 
 which txt2man > /dev/null
 if (($? != 0)); then
@@ -22,7 +22,7 @@ gen() {
             txt2man -v "Lamplighter $VERSION" -t "$prog" -s "$sect" "$@" |
             $dir/fix_man_options.sh > "$root/man/$prog.$sect"
     else
-        echo "src/robinhood/$prog is not built: can't generate man/$prog.$sect" >&2
+        echo "rust/target/release/$prog is not built: can't generate man/$prog.$sect" >&2
     fi
 }
 

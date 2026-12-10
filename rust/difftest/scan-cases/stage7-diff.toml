@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 7 (doc/RUST-PLAN.md): lamplighter-diff and the daemon's --diff,
+# side by side with the C engine (v1.2.0). A scan fills the database, the
+# tree changes (a mode, a new file, a removed one, a rename, times), then:
+# the differences (stdout, sorted: the workers' order varies), the
+# database (unchanged without --apply; the filesystem's state with it),
+# and for --apply=fs, each side on a tree of its own (`own_trees`), the
+# tree set back as the database knows it.
+
+[[case]]
+name = "diff: what changed since the scan"
+tree = "diff1"
+prepare = """
+mkdir -p a/sub b c && echo one > a/f1 && echo two > a/f2 && echo three > a/sub/f3 && ln -s ../a/f1 b/lnk
+chmod 644 a/f1 && touch -h -d @1795000000 a/f1 a/f2 a/sub/f3 b/lnk
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+chmod 600 a/f1 && echo new > a/new && touch -d @1795100000 a/new && rm a/f2 && mv b/lnk c/lnk2
+touch -d @1795200000 a/sub/f3
+"""
+program = "lamplighter-diff"
+args = []
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--diff=posix,path"]
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--diff=notimes", "-s", "{tree}/a"]
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--apply"]
+[[case.step]]
+program = "lamplighter-diff"
+args = []
+[[case.step]]
+args = ["--scan", "--once"]
+
+[[case]]
+name = "diff: the daemon's --diff"
+tree = "diff2"
+prepare = """
+mkdir -p a b && echo one > a/f1 && echo two > a/f2 && ln -s ../a/f1 b/lnk && touch -h -d @1795000000 a/f1 a/f2 b/lnk
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+chmod 600 a/f1 && echo new > a/new && touch -d @1795100000 a/new && rm a/f2 && mv b/lnk a/lnk2
+"""
+args = ["--scan", "--once", "--diff=all"]
+[[case.step]]
+run = "chmod 640 a/f1"
+args = ["--scan", "--once", "--diff=posix"]
+
+[[case]]
+name = "diff: --apply=fs, dry run then real"
+tree = "diff3"
+own_trees = true
+prepare = """
+mkdir -p a/sub b && echo one > a/f1 && echo two > a/f2 && echo three > a/sub/f3 && ln -s ../a/f1 b/lnk
+chmod 644 a/f1 && touch -h -d @1795000000 a/f1 a/f2 a/sub/f3 b/lnk
+"""
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = """
+chmod 600 a/f1 && echo new > a/new && touch -d @1795100000 a/new && rm a/f2 && touch -d @1795200000 a/sub/f3
+"""
+program = "lamplighter-diff"
+args = ["--apply=fs", "--dry-run"]
+tree_files = true
+[[case.step]]
+program = "lamplighter-diff"
+args = ["--apply=fs"]
+tree_files = true

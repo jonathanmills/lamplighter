@@ -117,8 +117,9 @@ pub struct Policies {
 
 // --- cmd() actions ---------------------------------------------------------------
 
-/// The helpers Robinhood shipped under other names (renamed_cmds[] in
-/// policy_loader.c; kept in sync with RENAMED_CMDS in lamplighter-config).
+/// The helpers Robinhood shipped under other names (C's renamed_cmds[] in
+/// policy_loader.c; kept in sync with RENAMED_CMDS in
+/// scripts/lamplighter-config).
 const RENAMED_CMDS: &[(&str, &str)] = &[
     ("robinhood", "lamplighter"),
     ("rbh-report", "lamplighter-report"),

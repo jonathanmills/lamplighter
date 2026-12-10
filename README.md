@@ -224,11 +224,11 @@ You build RPMs from a git clone (for 1.3.4, check out the tag `v1.3.4`). Any Roc
 ### The engine
 
 ```sh
-# Build tools. EPEL and CRB provide jemalloc-devel.
-sudo dnf install -y git dnf-plugins-core epel-release
+# Build tools (CRB provides mariadb-connector-c-devel)
+sudo dnf install -y git dnf-plugins-core
 sudo dnf config-manager --set-enabled crb
-sudo dnf install -y gcc make autoconf automake libtool bison flex glib2-devel libattr-devel \
-    mariadb-connector-c-devel jemalloc-devel rust-toolset rpm-build systemd-rpm-macros
+sudo dnf install -y gcc make autoconf automake glib2-devel zlib-devel \
+    mariadb-connector-c-devel rust-toolset rpm-build systemd-rpm-macros
 
 git clone https://github.com/jonathanmills/lamplighter.git
 cd lamplighter

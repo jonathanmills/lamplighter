@@ -45,6 +45,13 @@
  *   there ("<MDT> <reader> <endrec> <thread> <rc>"); $LL_FAKE_CLEARED, a
  *   file of "<MDT device> <record>" lines, sets where the pointers start
  *   (another process using the same reader id cleared that far);
+ * - an HSM import (llapi_hsm_import, lamplighter-undelete): the layout
+ *   request on the new file (LL_IOC_LOV_SETSTRIPE) is accepted (EEXIST
+ *   for a file with data: it has a layout already), its FID
+ *   asked on the descriptor (LL_IOC_PATH2FID) is the inode's, and
+ *   LL_IOC_HSM_IMPORT gives the file the archived copy's owner, mode,
+ *   size (a hole) and times, and adds it to $LL_FAKE_HSM, released and
+ *   archived ("<path> 0xd <archive id>");
  * - layouts: llapi_file_get_stripe() and the directory ioctl
  *   IOC_MDC_GETFILESTRIPE (a name in the directory) report no layout
  *   (-ENODATA), unless $LL_FAKE_STRIPES names a file of
@@ -858,6 +865,39 @@ static int fake_hsm_request(const struct hsm_user_request *hur)
     return rc;
 }
 
+/* the path below the mount point of an open descriptor (NULL: not below) */
+static const char *fd_rel(int fd, char *path, size_t len)
+{
+    char link[64];
+    ssize_t n;
+
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    n = readlink(link, path, len - 1);
+    if (n <= 0)
+        return NULL;
+    path[n] = '\0';
+    return below(path);
+}
+
+/* LL_IOC_HSM_IMPORT: the archived copy's attributes on the new file, and
+ * its state in $LL_FAKE_HSM (released, archived) */
+static int fake_hsm_import(int fd, const char *rel, const struct hsm_user_import *hui)
+{
+    const char *f = getenv("LL_FAKE_HSM");
+    struct timespec ts[2] = { { (time_t)hui->hui_atime, hui->hui_atime_ns },
+                              { (time_t)hui->hui_mtime, hui->hui_mtime_ns } };
+    FILE *fp;
+
+    if (fchown(fd, hui->hui_uid, hui->hui_gid) || fchmod(fd, hui->hui_mode & 07777)
+        || ftruncate(fd, hui->hui_size) || futimens(fd, ts))
+        return -errno;
+    if (f && (fp = fopen(f, "a"))) {
+        fprintf(fp, "%s 0xd %u\n", rel, hui->hui_archive_id);
+        fclose(fp);
+    }
+    return 0;
+}
+
 /* IOC_MDC_GETFILESTRIPE on a directory: the layout of the name in the
  * buffer */
 int ioctl(int fd, unsigned long req, ...)
@@ -893,6 +933,35 @@ int ioctl(int fd, unsigned long req, ...)
         int rc = fake_projid(fd, arg);
 
         if (rc != 1) {
+            if (rc < 0) {
+                errno = -rc;
+                return -1;
+            }
+            return 0;
+        }
+    }
+    if (fake_on() && arg && (req == LL_IOC_LOV_SETSTRIPE || req == LL_IOC_PATH2FID || req == LL_IOC_HSM_IMPORT)) {
+        char path[4096];
+        const char *rel = fd_rel(fd, path, sizeof(path));
+        struct stat st;
+        int rc;
+
+        if (rel) {
+            if (req == LL_IOC_LOV_SETSTRIPE) {
+                /* (a file with data has its layout already) */
+                if (fstat(fd, &st) == 0 && st.st_size > 0) {
+                    errno = EEXIST;
+                    return -1;
+                }
+                return 0;
+            }
+            if (req == LL_IOC_PATH2FID) {
+                if (fstat(fd, &st))
+                    return -1;
+                fid_of(path, st.st_ino, arg);
+                return 0;
+            }
+            rc = fake_hsm_import(fd, rel, arg);
             if (rc < 0) {
                 errno = -rc;
                 return -1;

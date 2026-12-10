@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: CECILL-C
+# Copyright (C) 2026 Jonathan Mills
+#
+# Stage 7 (doc/RUST-PLAN.md): lamplighter-undelete on the stand-in Lustre,
+# side by side with C (v1.2.0). The backup status manager archives the
+# files and links (its backend in /dev/shm, as in stage6e-backup.toml),
+# some are removed, the scan moves them to SOFT_RM, then: the list (all,
+# one directory, one FID), and the recovery (one directory, then all),
+# each side on a tree of its own: the tree, the backend (the copies moved
+# to their new FIDs' names) and the database after each step.
+
+[fix_all]
+fixed = """C stored a recovered symbolic link's content empty in the database \
+(backup_recover set it from a variable that recov_symlink never filled), \
+and a later scan kept it so. The Rust code stores the link's content"""
+fix_ref = { database = [['^(<id:d/lnk>)\t$', '\g<1>\tone']] }
+
+[[case]]
+name = "undelete from backup: list, then restore"
+tree = "undel1"
+own_trees = true
+log_replace = [['(is being archived \(last mod: )\d+s ago', '\g<1><n>s ago'],
+               ['lamplighter-backend-(ref|cand)', 'lamplighter-backend-<side>'],
+               # (each side's tree path has its own length: the list's
+               # right-aligned path column)
+               [' +(/build/scantree/)', ' \1'],
+               # (a link's copy: made at the archive run's real time)
+               ['^(\S+ link 0777 \d+:\d+ \d+) \d+ ', '\1 <t> ']]
+prepare = """
+mkdir -p d/sub/deep e && chmod 0750 d/sub && chown 1:2 d/sub && chmod 0700 d/sub/deep
+for f in d/one d/two d/sub/three d/sub/deep/four e/five; do echo "$f" > $f; done
+seq 1 20000 > d/big && chown 1:2 d/two && chmod 0640 d/sub/three && : > e/empty
+ln -s one d/lnk && ln -s ../d/sub e/lnk2
+touch -h -d @1790000000 d/one; touch -h -d @1790000100 d/two; touch -h -d @1790000200 d/big
+touch -h -d @1790000300 d/sub/three; touch -h -d @1790000400 d/sub/deep/four; touch -h -d @1790000500 e/five
+touch -h -d @1790000600 d/lnk; touch -h -d @1790000700 e/lnk2; touch -h -d @1790000800 e/empty
+"""
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["report_file = stderr;", "report_file = {logs}/report;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/backup.inc\"\nbackup_config {\n    root = \"{logs}/backend\";\n    mnt_type = tmpfs;\n    check_mounted = no;\n    copy_timeout = 1h;\n    compress = no;\n    recovery_action = common.copy;\n}\nbackup_archive_parameters { nb_threads = 1; }\nbackup_archive_rules {\n    rule default { condition = true; }\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+rm -rf /dev/shm/lamplighter-backend-$SIDE && mkdir -p /dev/shm/lamplighter-backend-$SIDE
+ln -sfn /dev/shm/lamplighter-backend-$SIDE /build/difftest-env/scan/logs-$SIDE/backend
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    ln -P "$f" ".lustre/fid/[$(fid "$f")]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+copies = ["backend"]
+args = ["--run=backup_archive", "--target=all"]
+[[case.step]]
+run = "rm -rf d/sub d/one d/lnk e/five e/empty"
+args = ["--scan", "--once"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["-L"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["--list", "{tree}/d/sub"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["-R", "{tree}/d/sub"]
+tree_files = true
+copies = ["backend"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["--restore"]
+tree_files = true
+copies = ["backend"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["-L"]
+# (the stand-in's FID paths for the recovered entries: C's module reads
+# links through them)
+[[case.step]]
+run = """
+fid() { echo "0x200000400:0x$(printf %x $(stat -c %i "$1")):0x0"; }
+for f in $(find . -path ./.lustre -prune -o \\( -type f -o -type l \\) -print); do
+    l=".lustre/fid/[$(fid "$f")]"; [ -e "$l" ] || [ -L "$l" ] || ln -P "$f" "$l"; done
+"""
+args = ["--scan", "--once"]
+
+
+# lamplighter-rebind: a file bound to another copy in the backend (moved to
+# its FID's name), then the errors: an unknown attribute, a standard one,
+# a value that does not parse, no '=', a path that does not exist
+[[case.step]]
+run = "seq 1 50 > /build/difftest-env/scan/logs-$SIDE/backend/manual && touch -d @1790000900 /build/difftest-env/scan/logs-$SIDE/backend/manual"
+program = "lamplighter-rebind"
+args = ["backup.backend_path={logs}/backend/manual", "backend_path=unused", "{tree}/d/two"]
+copies = ["backend"]
+fixed = """A text value given to lamplighter-rebind (backup.backend_path=...) \
+reached the status manager empty: set_attr_value_from_strings stored a \
+pointer to its own stack buffer. The backup rebind then failed (moving \
+'' in the backend), printed "ERROR: unexpected status" and exited 0. The \
+Rust code keeps the value: the copy is moved to the file's FID name"""
+[case.step.fix_ref]
+log = [["^Backup \\| Could not move entry in the backend \\(''->.*$", ''],
+       ['^(Rebind status for .*: )ERROR: unexpected status$', '\g<1>OK']]
+copies = [['^d/two__<id:d/two> file .*$', 'd/two__<id:d/two> file 0644 0:0 141 1790000900 7523f91f5e0241c69e1a2c82fac4ed254354522f'],
+          ['^manual file .*$', '']]
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["-l", "DEBUG", "foo=1", "backend_path=x", "{tree}/d/two"]
+rc = 1
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["path=/x", "backend_path=x", "{tree}/d/two"]
+rc = 1
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["backup.last_archive=soon", "backend_path=x", "{tree}/d/two"]
+rc = 1
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["oops", "backend_path=x", "{tree}/d/two"]
+rc = 1
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["fid=0x200000400:0x1:0x0", "backend_path=x", "{tree}/nonexistent"]
+rc = 1
+
+# lhsm: archived files removed (SOFT_RM), then imported again as released
+# files (llapi_hsm_import, on the stand-in: c/fakelustre.c) and bound to
+# their copies by the rebind command (here a script that records its
+# arguments in {logs}/rebind, compared as a log file); an archived file
+# whose import fails (its name taken again), one never archived (not in
+# SOFT_RM)
+[[case]]
+name = "undelete with lhsm: list, then import and rebind"
+tree = "undel2"
+own_trees = true
+log_replace = [[' +(/build/scantree/)', ' \1'], ['(ExecCmd \| Child )\d+( terminated)', '\1<pid>\2']]
+prepare = """
+mkdir -p sub && for f in sync rel dirty new1 taken sub/inner; do echo "$f" > $f; done
+chown 1:2 rel && chmod 0600 dirty
+touch -d @1790000000 sync; touch -d @1790000100 rel; touch -d @1790000200 dirty; touch -d @1790000300 new1
+touch -d @1790000400 sub/inner; touch -d @1790000500 taken
+"""
+hsm = "sync 0x9 1\nrel 0xd 2\ndirty 0xb 1\nsub/inner 0x9 3\ntaken 0x9 1\n"
+replace = [["debug_level = MAJOR;", "debug_level = DEBUG;"], ["EntryProcessor {", "%include \"/src/doc/templates/includes/lhsm.inc\"\nlhsm_config {\n    rebind_cmd = \"{logs}/rebind.sh {archive_id} {oldfid} {newfid} {fsroot}\";\n}\nEntryProcessor {"]]
+[[case.step]]
+run = """
+printf '#!/bin/sh\\necho "rebind $*" >> "$(dirname "$0")/rebind"\\n' > /build/difftest-env/scan/logs-$SIDE/rebind.sh
+chmod +x /build/difftest-env/scan/logs-$SIDE/rebind.sh && rm -f /build/difftest-env/scan/logs-$SIDE/rebind
+rm -rf .lustre && mkdir -p .lustre/fid && for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    ln "$f" ".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; done
+"""
+args = ["--scan", "--once"]
+[[case.step]]
+run = "rm -rf sync rel dirty new1 sub taken"
+args = ["--scan", "--once"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["-L"]
+[[case.step]]
+run = "echo again > taken"
+program = "lamplighter-undelete"
+args = ["-R", "{tree}/sub"]
+tree_files = true
+logfiles = ["rebind"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["--restore"]
+tree_files = true
+logfiles = ["rebind"]
+[[case.step]]
+program = "lamplighter-undelete"
+args = ["--list"]
+[[case.step]]
+run = """
+for f in $(find . -path ./.lustre -prune -o -type f -print); do
+    l=".lustre/fid/[0x200000400:0x$(printf %x $(stat -c %i "$f")):0x0]"; [ -e "$l" ] || ln "$f" "$l"; done
+"""
+args = ["--scan", "--once"]
+# lamplighter-rebind with lhsm: the command with the FIDs given (the new
+# one by its path, or as given)
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["fid=0x200000400:0x1:0x0", "fid=0x200000400:0x2:0x0", "{tree}/sync"]
+logfiles = ["rebind"]
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["fid=[0x200000400:0x1:0x0]", "uuid=abc", "{tree}/sync", "0x200000400:0x3:0x0"]
+logfiles = ["rebind"]
+[[case.step]]
+program = "lamplighter-rebind"
+args = ["fid=0x2:bad", "uuid=abc", "{tree}/sync"]
+rc = 1
