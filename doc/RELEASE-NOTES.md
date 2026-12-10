@@ -1,6 +1,12 @@
 # Lamplighter release notes
 
-## Unreleased (planned for the next 1.3.x)
+## 1.3.4 (2026-12-09)
+
+A fix in the web UI's jobstats, and the Rust policy engine's progress.
+The C daemon, `lux-find`, `lux-du` and `lux-report` behave as in 1.3.3.
+The next release, 1.4.0, is planned to replace all of the C code with
+Rust: the daemon, `lamplighter-diff`, `-undelete` and `-rebind`, and the
+Lustre tools.
 
 ### Web UI: the Prometheus jobstats source counts exactly (issue #2)
 
@@ -20,6 +26,46 @@
   spool. Two new settings (`jobstats.prometheus.up_selector`, default
   `up`, and `up_match_labels`, default `[job, instance]`) are for sites
   that relabel their scrape targets.
+
+### The Rust policy engine (test programs only, not installed)
+
+The Rust engine now runs policies: their configuration, the triggers,
+dry runs, and every action Lamplighter ships (those that change no data,
+those that copy, those that delete), in one-shot runs and in the daemon.
+Each part is compared side by side with the C engine
+(`doc/RUST-POLICY-RUNS.md`). Twenty-one C bugs it fixes rather than
+copies are listed in `doc/RUST-PLAN.md`, among them:
+`--check-thresholds --target` running a policy's actions, OST runs that
+stopped early, and a deletion acting on whatever file had taken the
+selected one's name. None of this is in the packages yet: the C daemon
+still runs.
+
+For testers, `rust/nodekit` is a kit that compares the Rust engine with
+the installed C one on a real Lustre test filesystem, run by hand, phase
+by phase, without touching production data (`rust/nodekit/README.md`).
+
+### Upgrading from 1.3.x
+
+Rebuild both source RPMs and `dnf upgrade`; the daemons restart on their
+own. Nothing changes in the configuration, the Robinhood database or the
+web UI's schema. Sites using `jobstats.source: prometheus` get the exact
+counting above with no change to their settings.
+
+### How 1.3.4 was tested
+
+- The side-by-side tests (`devenv.sh rust-test`): the tools and the
+  configuration, 3402 of 3402 cases; the engine, 402 of 402 POSIX steps
+  and 164 of 164 Lustre steps (the policy runs among them); the Lustre
+  build's configuration cases, 434 of 434; the changelog replays, 22 of
+  22 for C and for Rust; configuration fuzzing, 60,000 mutants with no
+  difference.
+- The test-node kit on the stand-in Lustre (`devenv.sh nodekit-test`):
+  every phase and every refusal.
+- The web UI's tests (454 passed), the Checkmk plugin's (22 passed) and
+  the smoke test (19 passed).
+- Both source RPMs built, rebuilt and installed from a clean clone in a
+  fresh Rocky Linux 9.7 container; the web UI package's install test
+  passes.
 
 ## 1.3.3 (2026-12-08)
 

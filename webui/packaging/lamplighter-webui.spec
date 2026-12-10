@@ -19,7 +19,7 @@
 %global __provides_exclude_from ^%{venv}/.*$
 
 Name:           lamplighter-webui
-Version:        1.3.3
+Version:        1.3.4
 Release:        1%{?dist}
 Summary:        Web UI and monitoring API for Lamplighter
 License:        GPL-2.0-or-later
@@ -134,6 +134,10 @@ fi
 %config(noreplace) %attr(0640,root,lamplighter-webui) %{_sysconfdir}/lamplighter.d/webui/config.yaml
 
 %changelog
+* Wed Dec 09 2026 Jonathan Mills - 1.3.4-1
+- Lamplighter 1.3.4: the Prometheus jobstats source counts each counter's
+  exact change, as the spool source does (see doc/RELEASE-NOTES.md).
+
 * Tue Dec 08 2026 Jonathan Mills - 1.3.3-1
 - Lamplighter 1.3.3: the Solar theme (see doc/RELEASE-NOTES.md).
 

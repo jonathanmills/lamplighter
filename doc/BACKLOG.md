@@ -7,11 +7,21 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-## Where things stand (updated 2026-12-08)
+## Where things stand (updated 2026-12-09)
 
 Start here to pick the work up again.
 
-**Current release: 1.3.3 (2026-12-08)**: configuration and list
+**Current release: 1.3.4 (2026-12-09)**: the Prometheus jobstats source
+counts exactly (issue #2), and the Rust policy engine (stages 6a to 6g,
+test programs) with the test-node kit merged. **Next: 1.4.0, all of the
+C code replaced by Rust** (the daemon, `lamplighter-diff`, `-undelete`,
+`-rebind`, `lhsmtool_cmd` and the recovery tools; the maintainer's
+decision, 2026-12-09):
+what remains is in `doc/RUST-POLICY-RUNS.md`, 6i. The test-node kit
+(6h) runs after 1.4.0 is installed on the test node, and the bugs it
+finds ship as 1.4.x.
+
+1.3.3 (2026-12-08): configuration and list
 manager fixes in the Rust tools, and the Solar theme (item 13). 1.3.2
 (2026-12-07): the Rust tools find their configuration in
 `/etc/lamplighter.d`, and an upgrade restarts the daemon. 1.3.1 (2026-12-07): fixes in `lux-report` and `lux-find` from
@@ -45,9 +55,11 @@ release.
    xattrs); 6e, the actions that copy, and 6f, the actions that delete
    (with the identity check before a removal, and a fix for the names
    C's POSIX runs left in the database), and 6g, the daemon (2026-12-09),
-   are done too; next is 6h, the test node (dry runs on a copy of its
-   database, then real actions in a test directory). A 1.3.4 release
-   comes when more of stage 6 is done.
+   are done too, and merged for 1.3.4 (test programs). Next: 6i, the Rust
+   daemon in place of the C one, and the other C programs, all released
+   as 1.4.0; then 6h, the
+   test-node kit, run on the test node's 1.4.0 (the maintainer's
+   decision, 2026-12-09); its findings ship as 1.4.x.
 2. **The maintainer's real-node test of the Policy Editor**
    (`doc/policy-editor.md`, Part 2, Phases A to G): paused 2026-12-07 for
    the Rust work. Phase D step 6 is archive on Lustre HSM, Phase F the

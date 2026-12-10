@@ -1,7 +1,7 @@
 {
   "name": "lamplighter-webui-frontend",
   "private": true,
-  "version": "1.3.3",
+  "version": "1.3.4",
   "license": "GPL-2.0-or-later",
   "description": "Lamplighter web UI front end. Dependencies must be GPLv3-compatible (doc/webui-design.md, section 10).",
   "type": "module",
