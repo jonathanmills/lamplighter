@@ -1,6 +1,8 @@
 # Lamplighter release notes
 
-## 1.4.1 (unreleased)
+## 1.4.1 (2026-12-13)
+
+Web UI changes only: the engine and the tools are as in 1.4.0.
 
 ### Web UI
 

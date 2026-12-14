@@ -7,11 +7,15 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-## Where things stand (updated 2026-12-10)
+## Where things stand (updated 2026-12-13)
 
 Start here to pick the work up again.
 
-**Current release: 1.4.0 (2026-12-10)**: Lamplighter is written in Rust.
+**Current release: 1.4.1 (2026-12-13)**: web UI tweaks. The Triage
+page is now Activity (URL, API, permission and report sources), without
+"Robinhood" in its panels, and the Solar theme is calmer.
+
+1.4.0 (2026-12-10): Lamplighter is written in Rust.
 The daemon, `lamplighter-diff`, `-undelete`, `-rebind` and `lhsmtool_cmd`
 replaced the C programs, each compared side by side with C first; the C
 sources left the tree (the references build from tags). **Next: the

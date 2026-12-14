@@ -339,6 +339,10 @@ rm -rf $RPM_BUILD_ROOT
 %endif
 
 %changelog
+* Sun Dec 13 2026 Jonathan Mills 1.4.1-1
+- Lamplighter 1.4.1: no change in the engine or the tools; released with
+  the web UI's (see doc/RELEASE-NOTES.md).
+
 * Thu Dec 10 2026 Jonathan Mills 1.4.0-1
 - Lamplighter 1.4.0: the daemon, lamplighter-diff, -undelete, -rebind and
   lhsmtool_cmd are written in Rust, as lux-find, lux-du and lux-report

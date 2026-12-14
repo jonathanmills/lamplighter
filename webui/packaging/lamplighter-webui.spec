@@ -19,7 +19,7 @@
 %global __provides_exclude_from ^%{venv}/.*$
 
 Name:           lamplighter-webui
-Version:        1.4.0
+Version:        1.4.1
 Release:        1%{?dist}
 Summary:        Web UI and monitoring API for Lamplighter
 License:        GPL-2.0-or-later
@@ -134,6 +134,12 @@ fi
 %config(noreplace) %attr(0640,root,lamplighter-webui) %{_sysconfdir}/lamplighter.d/webui/config.yaml
 
 %changelog
+* Sun Dec 13 2026 Jonathan Mills - 1.4.1-1
+- Lamplighter 1.4.1: the Triage page is now Activity (URL, API,
+  permission activity.view and report sources, renamed in saved reports
+  by migration 14), without "Robinhood" in its panels; a calmer Solar
+  theme (see doc/RELEASE-NOTES.md).
+
 * Thu Dec 10 2026 Jonathan Mills - 1.4.0-1
 - Lamplighter 1.4.0: released with the engine written in Rust; the web
   UI is unchanged (see doc/RELEASE-NOTES.md).
