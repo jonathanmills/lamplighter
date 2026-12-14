@@ -237,7 +237,7 @@ user counts.
 include a filesystem error, or unusual activity by a user that the
 sysadmin team needs to investigate.
 
-**Why:** the person who notices a problem in the triage or usage views
+**Why:** the person who notices a problem in the Activity or usage views
 has all the context there. A button that sends that context (what was
 seen, when, which job, user, directory or target, and a link back to
 the same view) saves time and gives better tickets.
@@ -319,7 +319,7 @@ and the web UI does not, as of 2026-12-01:
   long it took and its summary (and a run in progress).
 
 **Why:** data managers and admins should not need a shell on the server
-for these. Several are exactly what the cold-data and triage audiences
+for these. Several are exactly what the cold-data and Activity audiences
 ask about (small-file owners, OST imbalance, pending HSM removals).
 
 **Questions:**

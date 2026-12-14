@@ -137,47 +137,52 @@
  * selection, and purple links (yellow's opposite, so links never read as
  * body text). Charts lead with orange, soft purple and faded red, with
  * teal and blue between the warm hues so adjacent series stay apart.
- * Contrast checked: text 14.1:1, secondary 7.8:1, links 7.9:1 on panels;
- * sidebar text 7.0:1 and labels 5.0:1 at the deepest point of the
- * gradient; categorical palette validated against --panel (lightness,
- * chroma, adjacent CVD >= 9.0, normal vision >= 18.7, all >= 3:1). */
+ * 1.4.1: every color 10% less saturated (HSL, hue and lightness kept),
+ * as the first version was too intense; the sidebar gradient 10% less
+ * again, made lighter to keep its luminance (and so its contrast).
+ * Contrast checked: text 14.0:1, secondary 7.8:1, links 7.7:1 on panels;
+ * sidebar text 6.5:1 and labels 4.7:1 at the deepest point of the
+ * gradient; categorical palette validated against --panel before the
+ * 1.4.1 change (lightness, chroma, adjacent CVD >= 9.0, normal vision
+ * >= 18.7, all >= 3:1); the change keeps the adjacent CVD distances and
+ * narrows the smallest normal-vision distance by about 4%. */
 :root[data-theme="solar"] {
   color-scheme: light;
-  --bg: #F7EED3;
-  --sidebar: linear-gradient(180deg, #FFC928 0%, #F8B812 55%, #F0A500 100%);
-  --sidebar-text: #3B2412;       /* disc brown */
-  --sidebar-label: #5A3815;
-  --sidebar-strong: #2A1709;     /* hover and current page */
-  --sidebar-rule: rgba(74, 44, 20, 0.22);
-  --sidebar-hover: rgba(74, 44, 20, 0.10);
-  --sidebar-active: rgba(74, 44, 20, 0.18);
-  --panel: #FCF6E4;              /* the lightest color anywhere */
-  --bar: #EFE3BC;
-  --border: #DCCB97;
-  --hover: rgba(74, 44, 20, 0.06);
-  --text: #2E2416;
-  --text-2: #5C4A33;
-  --text-3: #7D6A50;
-  --accent: #5B3A8F;             /* soft purple: links */
-  --accent-ink: #FCF6E4;
-  --button: #6B4226;             /* disc brown fills, cream ink 8.0:1 */
-  --button-ink: #FCF6E4;
-  --accent-tint: rgba(107, 66, 38, 0.16);
-  --accent-tint-line: rgba(107, 66, 38, 0.40);
-  --focus: #5B3A8F;
-  --brand: #E95420;
-  --logo: #4A2C14;               /* the lamp, in disc brown on the petals */
-  --ok: #2F7A2A;
-  --warn: #B4410B;               /* burnt orange: apart from the browns */
-  --error: #9F1F2A;
+  --bg: #F5EDD5;
+  --sidebar: linear-gradient(180deg, #EDC651 0%, #E4B63B 55%, #E1A218 100%);
+  --sidebar-text: #392414;       /* disc brown */
+  --sidebar-label: #573818;
+  --sidebar-strong: #28170B;     /* hover and current page */
+  --sidebar-rule: rgba(71, 44, 23, 0.22);
+  --sidebar-hover: rgba(71, 44, 23, 0.10);
+  --sidebar-active: rgba(71, 44, 23, 0.18);
+  --panel: #FBF5E5;              /* the lightest color anywhere */
+  --bar: #ECE2BF;
+  --border: #D9C99A;
+  --hover: rgba(71, 44, 23, 0.06);
+  --text: #2D2417;
+  --text-2: #5A4A35;
+  --text-3: #7B6A52;
+  --accent: #5C3E8B;             /* soft purple: links */
+  --accent-ink: #FBF5E5;
+  --button: #684329;             /* disc brown fills, cream ink 8.0:1 */
+  --button-ink: #FBF5E5;
+  --accent-tint: rgba(104, 67, 41, 0.16);
+  --accent-tint-line: rgba(104, 67, 41, 0.40);
+  --focus: #5C3E8B;
+  --brand: #DF592A;
+  --logo: #472C17;               /* the lamp, in disc brown on the petals */
+  --ok: #32762E;
+  --warn: #AC4413;               /* burnt orange: apart from the browns */
+  --error: #99252F;
   /* charts: orange first, warm and cool alternating */
-  --chart-1: #D9611E;
-  --cat-1: #D9611E; --cat-2: #7B5BB5; --cat-3: #00968A; --cat-4: #B5524B;
-  --cat-5: #2F6FC4; --cat-6: #946016; --cat-7: #B0458A; --cat-8: #5F8F1F;
-  --cat-other: #8C7D66;
+  --chart-1: #D06427;
+  --cat-1: #D06427; --cat-2: #7C60B0; --cat-3: #088E84; --cat-4: #B05750;
+  --cat-5: #3670BD; --cat-6: #8E5F1C; --cat-7: #AB4A88; --cat-8: #5E8925;
+  --cat-other: #8A7D68;
   /* honey to disc brown */
-  --ramp-1: #DDAE48; --ramp-2: #C08422; --ramp-3: #8F5A17; --ramp-4: #5C3A1E;
-  --chart-grid: #E8DCB6;
+  --ramp-1: #D6AB4F; --ramp-2: #B8822A; --ramp-3: #89591D; --ramp-4: #593A21;
+  --chart-grid: #E5DBB9;
 }
 
 :root {

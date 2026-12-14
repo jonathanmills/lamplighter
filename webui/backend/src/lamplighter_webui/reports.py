@@ -150,10 +150,10 @@ def _search(req, p, a):
     return search_api(req, dir_id.decode() if dir_id else None, crit, "json", p)
 
 
-def _triage(table):
+def _activity(table):
     def fetch(req, p, a):
-        from .triage_api import triage
-        return triage(req, a["window"], a["sort"], "json", table, p)
+        from .activity_api import activity
+        return activity(req, a["window"], a["sort"], "json", table, p)
     return fetch
 
 
@@ -180,10 +180,10 @@ SOURCES: dict[str, Source] = {s.key: s for s in [
         Param("max_size", "At most (bytes)", "int", min=0),
         Param("not_accessed_days", "Not read for (days)", "int", min=0, max=36500),
         Param("modified_within_days", "Modified within (days)", "int", min=0, max=36500))),
-    Source("triage-jobs", "Triage: busiest jobs", (Perm.TRIAGE_VIEW,), _triage("jobs"), (
+    Source("activity-jobs", "Activity: busiest jobs", (Perm.ACTIVITY_VIEW,), _activity("jobs"), (
         Param("window", "Window", "choice", "24h", ("15m", "1h", "6h", "24h")),
         Param("sort", "Busiest by", "choice", "md", ("md", "io")))),
-    Source("triage-targets", "Triage: Lustre targets", (Perm.TRIAGE_VIEW,), _triage("targets"), (
+    Source("activity-targets", "Activity: Lustre targets", (Perm.ACTIVITY_VIEW,), _activity("targets"), (
         Param("window", "Window", "choice", "24h", ("15m", "1h", "6h", "24h")),
         Param("sort", "Busiest by", "choice", "md", ("md", "io")))),
 ]}

@@ -74,7 +74,7 @@ su -s /bin/bash jsdeliver -c "/opt/lamplighter-webui/bin/python /devenv/tools/ge
 ! su -s /bin/bash jsdeliver -c "cat /etc/lamplighter.d/webui/config.yaml" >/dev/null 2>&1 && ok "a delivering account cannot read /etc/lamplighter.d/webui"
 su -s /bin/bash lamplighter-webui -c "LAMPLIGHTER_WEBUI_CONFIG=/etc/lamplighter.d/webui/config.yaml /opt/lamplighter-webui/bin/lamplighter-jobstats" 2>&1 | grep -qE "stored [1-9][0-9]* intervals" \
     && ok "lamplighter-jobstats runs as lamplighter-webui and stores intervals"
-curl -s -b $J "https://localhost/api/v1/triage?window=1h" | grep -q "\"find.20003\"" && ok "triage API serves the jobstats"
+curl -s -b $J "https://localhost/api/v1/activity?window=1h" | grep -q "\"find.20003\"" && ok "activity API serves the jobstats"
 sleep 1
 last=$(curl -s -b $J "https://localhost/api/v1/admin/audit?event=login&user=dave&since_hours=1&limit=1")
 echo "$last" | grep -qE "\"client\":\"(::1|127\.0\.0\.1)\"" && ok "real client address recorded through the proxy"

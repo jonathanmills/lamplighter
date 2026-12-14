@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Jonathan Mills
-"""Jobstats summaries (migration 006) give the same triage figures as
+"""Jobstats summaries (migration 006) give the same activity figures as
 summing the raw intervals: every window, unaligned edges, several batches."""
 
 import random
@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 
 from lamplighter_webui.db import make_engine
-from lamplighter_webui.jobstats import FIGURES, Interval, store_intervals, triage_jobs
+from lamplighter_webui.jobstats import FIGURES, Interval, store_intervals, activity_jobs
 
 pytestmark = pytest.mark.integration
 TABLES = ("job_minute", "job_hour", "target_minute", "target_hour", "total_minute", "presence")
@@ -79,7 +79,7 @@ def test_summaries_match_raw_intervals(store):
         store_intervals(store, intervals[i:i + 700], [], retention_hours=168, now=NOW)
     for window in (900, 3600, 6 * 3600, 86400):
         for sort in ("md", "io"):
-            got = triage_jobs(store, window, sort, 25, NOW)
+            got = activity_jobs(store, window, sort, 25, NOW)
             top, per_target, totals = _expected(intervals, window, sort, 25)
             assert [j["job_id"] for j in got["jobs"]] == [t[0] for t in top], (window, sort)
             for j, (_, figs, n_targets, ops) in zip(got["jobs"], top):

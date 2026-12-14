@@ -14,7 +14,7 @@ import Directory from "./pages/Directory";
 import AuditLog from "./pages/AuditLog";
 import Access from "./pages/Access";
 import Browse from "./pages/Browse";
-import Triage from "./pages/Triage";
+import Activity from "./pages/Activity";
 import Policies from "./pages/Policies";
 import Search from "./pages/Search";
 import { PolicyEditorForm, PolicyEditorList, PolicyEditorNew } from "./pages/PolicyEditor";
@@ -111,7 +111,7 @@ function Page({ item }: { item: NavItem }) {
   if (item.path === "/admin/access") return <Access />;
   if (item.path === "/browse") return <Browse />;
   if (item.path === "/reports") return <ReportsList />;
-  if (item.path === "/triage") return <Triage />;
+  if (item.path === "/activity") return <Activity />;
   if (item.path === "/policies") return <Policies />;
   if (item.path === "/search") return <Search />;
   if (item.path === "/policy-editor") return <PolicyEditorList />;

@@ -149,7 +149,7 @@ PERM_TEXT = {
     "cold.view": "See cold data and the owners to contact",
     "cold.export": "Export lists of paths and owner contact details (CSV/JSON)",
     "reports.manage": "Create, edit, run and delete scheduled reports (report definitions, not data)",
-    "triage.view": "See slowdown triage (jobs, I/O)",
+    "activity.view": "See I/O activity (jobs, Lustre targets)",
     "collector.status.view": "See collector runs",
     "policy.view": "See editor-managed policies, their impact and history",
     "policy.edit": "Draft destructive policies (deletes nothing); create and change the others; disable or delete any (at once)",

@@ -61,7 +61,7 @@ collector:
   # shared work tables for the parallel rollup (same server as `database`)
   scratch_schema: lamplighter_scratch
 
-# Lustre jobstats for triage. The dev spool is filled by
+# Lustre jobstats for the Activity page. The dev spool is filled by
 # 'devenv.sh jobstats' (tools/gen_jobstats.py) with simulated servers.
 jobstats:
   source: spool

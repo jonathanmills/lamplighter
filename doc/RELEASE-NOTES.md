@@ -1,5 +1,21 @@
 # Lamplighter release notes
 
+## 1.4.1 (unreleased)
+
+### Web UI
+
+- **Triage is now Activity.** The page shows who is doing I/O on the
+  filesystem at any time, not only when something is wrong, so the
+  sidebar, the page and its exports say Activity. The page is now at
+  `/activity` (`/triage` is gone), its API at `/api/v1/activity`, and
+  its permission is `activity.view`. Nothing to change in a site's
+  configuration (permissions come with the roles), and saved reports of
+  the page's tables are renamed when the web UI upgrades its schema.
+- **No more "Robinhood" on the Activity page:** its panels name the
+  Lamplighter database and the Lamplighter daemon.
+- **A calmer Solar theme:** every color is 10% less saturated, with the
+  same hues and lightness; all text keeps WCAG AA contrast.
+
 ## 1.4.0 (2026-12-10)
 
 Lamplighter is now written entirely in Rust. The daemon, `lamplighter-diff`,

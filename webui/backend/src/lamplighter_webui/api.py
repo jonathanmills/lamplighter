@@ -139,11 +139,11 @@ def _jobstats_rates(request: Request) -> dict:
     cfg = request.app.state.settings.jobstats
     if cfg is None:
         return {"configured": False}
-    from .jobstats import source_status, triage_jobs
+    from .jobstats import source_status, activity_jobs
     now = int(time.time())
     window = 300
     try:
-        js = triage_jobs(request.app.state.store_engine, window, "md", 1, now)
+        js = activity_jobs(request.app.state.store_engine, window, "md", 1, now)
         sources = source_status(request.app.state.store_engine, cfg.stale_after_seconds, now)
     except SQLAlchemyError as exc:
         return {"configured": True, "error": type(exc).__name__}

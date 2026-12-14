@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Jonathan Mills
-"""Triage API: "the filesystem is slow, who is doing what?"
+"""Activity API: who is doing I/O on the filesystem, and what?
 
 Two views side by side (doc/webui-design.md section 5.4):
 - Lustre jobstats, when configured: the busiest jobs, targets and a
@@ -27,12 +27,12 @@ from .acl import Perm
 from .auth import Principal, require
 from .db import robinhood_status
 from .export import Format, export
-from .jobstats import job_details_provider, source_status, triage_jobs
+from .jobstats import job_details_provider, source_status, activity_jobs
 from .ldapdir import DirectoryError
 from .store import recent_changes
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/triage")
+router = APIRouter(prefix="/api/v1/activity")
 
 WINDOWS = {"15m": 900, "1h": 3600, "6h": 6 * 3600, "24h": 86400}
 
@@ -47,12 +47,12 @@ def _people_by_number(request: Request) -> dict[int, object]:
 
 
 @router.get("")
-def triage(request: Request,
-           window: str = Query("1h", pattern="^(15m|1h|6h|24h)$"),
-           sort: str = Query("md", pattern="^(md|io)$"),
-           format: Format | None = Query(None, description="csv or json: download the table"),
-           table: Literal["jobs", "targets"] = "jobs",
-           p: Principal = Depends(require(Perm.TRIAGE_VIEW))) -> dict:
+def activity(request: Request,
+             window: str = Query("1h", pattern="^(15m|1h|6h|24h)$"),
+             sort: str = Query("md", pattern="^(md|io)$"),
+             format: Format | None = Query(None, description="csv or json: download the table"),
+             table: Literal["jobs", "targets"] = "jobs",
+             p: Principal = Depends(require(Perm.ACTIVITY_VIEW))) -> dict:
     settings = request.app.state.settings
     now = int(time.time())
     out: dict = {"window": window}
@@ -61,7 +61,7 @@ def triage(request: Request,
     if cfg is None:
         out["jobstats"] = {"configured": False}
     else:
-        js = triage_jobs(request.app.state.store_engine, WINDOWS[window], sort, 25, now)
+        js = activity_jobs(request.app.state.store_engine, WINDOWS[window], sort, 25, now)
         pattern = re.compile(cfg.jobid_pattern)
         people = _people_by_number(request)
         details = job_details_provider(cfg.job_details).details([j["job_id"] for j in js["jobs"]])
@@ -86,7 +86,7 @@ def triage(request: Request,
             cols = ["job_id", "user", "name", *figs, "targets", "top_ops", "details"]
         else:
             cols = ["target", *figs, "jobs"]
-        return export(request, p, f"triage-{table}-{window}", js[table], format, columns=cols,
+        return export(request, p, f"activity-{table}-{window}", js[table], format, columns=cols,
                       window=window, sort=sort)
 
     status = robinhood_status(request.app.state.engine)

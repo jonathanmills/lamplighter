@@ -20,7 +20,7 @@ from .audit import attach_store
 from .api import router as api_router
 from .usage_api import router as usage_router
 from .browse_api import router as browse_router
-from .triage_api import router as triage_router
+from .activity_api import router as activity_router
 from .policies_api import router as policies_router
 from .policyeditor_api import make_editor, router as policy_editor_router, start_reconcile
 from .search_api import router as search_router
@@ -100,7 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router)
     app.include_router(usage_router)
     app.include_router(browse_router)
-    app.include_router(triage_router)
+    app.include_router(activity_router)
     app.include_router(policies_router)
     app.include_router(policy_editor_router)
     app.include_router(search_router)

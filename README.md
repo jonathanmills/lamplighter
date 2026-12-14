@@ -75,8 +75,8 @@ There is a French connection too: the lamplighter (*l'allumeur de réverbères*)
 
 <table>
   <tr>
-    <td width="50%"><img src="doc/screenshots/triage.webp" alt="Triage: metadata requests per second over time and the busiest jobs from Lustre jobstats, with their owners"><br>
-      <b>Triage.</b> When the filesystem is slow: the busiest jobs from Lustre jobstats, their owners and what they are doing. No job scheduler required.</td>
+    <td width="50%"><img src="doc/screenshots/activity.webp" alt="Activity: metadata requests per second over time and the busiest jobs from Lustre jobstats, with their owners"><br>
+      <b>Activity.</b> Who is doing I/O right now, and when the filesystem is slow, why: the busiest jobs from Lustre jobstats, their owners and what they are doing. No job scheduler required.</td>
     <td width="50%"><img src="doc/screenshots/cold-data.webp" alt="Cold data: owners holding data not read in over a year, and the coldest directories"><br>
       <b>Cold data.</b> For data managers: who holds data nobody has read in a year (or three), the coldest datasets, and an export of owners to contact.</td>
   </tr>
@@ -117,7 +117,7 @@ A cool middle ground between Dark and Light, new in 1.1: blue surfaces, a deep b
 
 <table>
   <tr>
-    <td width="33%"><img src="doc/screenshots/triage-blue.webp" alt="Triage in the Blue theme"><br><b>Triage</b></td>
+    <td width="33%"><img src="doc/screenshots/activity-blue.webp" alt="Activity in the Blue theme"><br><b>Activity</b></td>
     <td width="33%"><img src="doc/screenshots/cold-data-blue.webp" alt="Cold data in the Blue theme"><br><b>Cold data</b></td>
     <td width="33%"><img src="doc/screenshots/reports-blue.webp" alt="A report in the Blue theme, with its stacked history graph"><br><b>Reports</b></td>
   </tr>
@@ -150,7 +150,7 @@ A tool that shows who owns every file on a shared filesystem needs proper access
 ### Insight operations staff need
 
 - **Cold data, for data managers:** the oldest, largest and least-used files and directories, and the **owners to contact**, as candidates to purge or move to cold storage such as an archive tier or cloud cold storage. This supports data-retention mandates without anyone writing SQL.
-- **"Why is the cluster slow?" triage:** what data is hot, by user, group and directory, and which jobs are doing the most I/O. Robinhood sees only metadata, and Lustre updates access times lazily, so real per-job I/O comes from **Lustre jobstats**, shown alongside it. No job scheduler is required, and no extra infrastructure: each Lustre server's jobstats arrive through a simple spool directory, or from Prometheus if a site already runs it.
+- **Activity, or "why is the cluster slow?":** what data is hot, by user, group and directory, and which jobs are doing the most I/O. Robinhood sees only metadata, and Lustre updates access times lazily, so real per-job I/O comes from **Lustre jobstats**, shown alongside it. No job scheduler is required, and no extra infrastructure: each Lustre server's jobstats arrive through a simple spool directory, or from Prometheus if a site already runs it.
 
 ### Policies from the web interface, safely (new in 1.2)
 
@@ -208,7 +208,7 @@ Perl build helpers are being replaced with Python, and the kernel's `checkpatch.
 |---|---|
 | Policy engine, scanner, changelog reader, `find`/`du`/`report` tools | Robinhood 3.2.0's engine translated to Rust (1.4.0; `lux-find`, `lux-du` and `lux-report` since 1.1.0), each program compared side by side with the C engine before it replaced it, the C engine's bugs fixed (`doc/RUST-PLAN.md`). Tested on a stand-in Lustre; the first runs on a real Lustre test filesystem come next, and Lustre/HSM and backup have not run against a real HSM. |
 | Rename to Lamplighter (`lamplighter`, `lamplighter-*`, `lux-find`/`lux-du`, `/etc/lamplighter.d`, packages, `lamplighter-compat`) | Done, following [doc/COMPATIBILITY.md](doc/COMPATIBILITY.md). Upgrading over installed Robinhood RPMs and the engine's full integration suite still need testing on a Linux host with Lustre. |
-| Web UI | Feature-complete with Robinhood's PHP GUI: overview, users and groups, triage with Lustre jobstats, cold data, fileclasses and policies, search, browsing, scheduled reports and graphs, CSV/JSON export, sign-in (OIDC and LDAP), roles and the audit log. |
+| Web UI | Feature-complete with Robinhood's PHP GUI: overview, users and groups, I/O activity with Lustre jobstats, cold data, fileclasses and policies, search, browsing, scheduled reports and graphs, CSV/JSON export, sign-in (OIDC and LDAP), roles and the audit log. |
 | Policy Editor | New in 1.2: report, purge, empty-directory (rmdir), checksum and archive (Lustre HSM) policies from the web UI, checked by the engine's own parser, with an impact preview and two-person approval for anything that deletes. Tested in the development environment (approved purge and rmdir policies, run by the real daemon, removed exactly what was predicted and nothing else); the first test on a real filesystem is planned ([doc/policy-editor.md](doc/policy-editor.md), Part 2). |
 | Scale | Designed for 5 to 20 billion entries per filesystem; measured so far only in a development environment, up to 10 million entries (see the release notes). |
 | Checkmk 2.5 plugin | Built and tested against Checkmk's APIs, not yet run on a live site |

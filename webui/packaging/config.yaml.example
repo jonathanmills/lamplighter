@@ -92,8 +92,8 @@ collector:
   # Speeds up most with the replica indexes (below: `database`).
   # scratch_schema: lamplighter_scratch
 
-# Lustre jobstats for the triage view (optional; without this section,
-# triage shows Robinhood's side only). No job scheduler is needed.
+# Lustre jobstats for the Activity page (optional; without this section,
+# the page shows Robinhood's side only). No job scheduler is needed.
 #
 # Default source: a spool directory. On each Lustre server (MDS and OSS),
 # a cron job writes a snapshot every minute, for example in

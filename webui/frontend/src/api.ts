@@ -159,12 +159,12 @@ export interface SearchResult {
   limits: { directories: number; results: number; seconds: number };
 }
 
-export type TriageWindow = "15m" | "1h" | "6h" | "24h";
-export type TriageSort = "md" | "io";
+export type ActivityWindow = "15m" | "1h" | "6h" | "24h";
+export type ActivitySort = "md" | "io";
 export interface JobFigures {
   md_ops: number; read_bytes: number; write_bytes: number; read_ops: number; write_ops: number; other_ops: number;
 }
-export interface TriageJob extends JobFigures {
+export interface ActivityJob extends JobFigures {
   job_id: string; targets: number; top_ops: [string, number][];
   parts: { process?: string; uid?: string; host?: string };
   user: string | null; name: string | null; details: Record<string, unknown>;
@@ -173,12 +173,12 @@ export interface JobstatsSource {
   source: string; last_snapshot: number | null; age_seconds: number | null; stale: boolean;
   targets: string[]; jobs: number; error: string | null;
 }
-export interface Triage {
-  window: TriageWindow;
+export interface Activity {
+  window: ActivityWindow;
   jobstats: { configured: false } | {
     configured: true; source: "spool" | "prometheus"; job_details: string; sources: JobstatsSource[];
     window: number; step: number; now: number; as_of: number | null; totals: JobFigures;
-    jobs: TriageJob[]; targets: (JobFigures & { target: string; jobs: number })[];
+    jobs: ActivityJob[]; targets: (JobFigures & { target: string; jobs: number })[];
     series: (JobFigures & { t: number })[];
   };
   robinhood: {
@@ -302,7 +302,7 @@ export const api = {
   policies: () => get<PolicyCounts>("/policies"),
   search: (query: string) => get<SearchResult>(`/search?${query}`),
   searchCsvUrl: (query: string) => `/api/v1/search.csv?${query}`,
-  triage: (window: TriageWindow, sort: TriageSort) => get<Triage>(`/triage?window=${window}&sort=${sort}`),
+  activity: (window: ActivityWindow, sort: ActivitySort) => get<Activity>(`/activity?window=${window}&sort=${sort}`),
   usageHistory: (by: "users" | "groups") => get<StackedSeries & { by: string }>(`/usage/history?by=${by}`),
   reportSources: () => get<ReportSources>("/reports/sources"),
   reports: () => get<{ may_manage: boolean; reports: ReportRow[] }>("/reports"),

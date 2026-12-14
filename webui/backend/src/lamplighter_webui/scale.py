@@ -5,7 +5,7 @@
 
   lamplighter-scale gen    build a synthetic Robinhood database of any size
   lamplighter-scale bench  time the collector and the web UI's queries on it
-  lamplighter-scale jobstats  time jobstats ingestion and the triage view at
+  lamplighter-scale jobstats  time jobstats ingestion and the Activity page at
                            a large site's job and target counts (synthetic)
 
 Build a synthetic Robinhood database of any size, for scale tests.
@@ -258,11 +258,11 @@ def bench_jobstats(url: str, store_db: str, jobs: int, targets: int, per_job: in
                    json_path: str | None, seed: int = 1) -> dict:
     """Feed lamplighter-jobstats' storage one synthetic snapshot a minute
     (``jobs`` running jobs, each active on ``per_job`` of ``targets``
-    targets, about 1% of jobs replaced every minute), then time the triage
+    targets, about 1% of jobs replaced every minute), then time the activity
     view's windows. Uses (and recreates) the database ``store_db``."""
     import json
     import random
-    from .jobstats import Interval, store_intervals, triage_jobs
+    from .jobstats import Interval, store_intervals, activity_jobs
     from .store import migrate
 
     base = url.rstrip("/")
@@ -314,15 +314,15 @@ def bench_jobstats(url: str, store_db: str, jobs: int, targets: int, per_job: in
     results: dict = {"jobs": jobs, "targets": targets, "per_job": per_job, "snapshots": minutes,
                      "intervals_per_snapshot": jobs * per_job, "rows": rows,
                      "ingest_median_s": round(ingest[len(ingest) // 2], 3),
-                     "ingest_max_s": round(ingest[-1], 3), "triage": {}}
+                     "ingest_max_s": round(ingest[-1], 3), "activity": {}}
     log(f"ingest per snapshot: median {results['ingest_median_s']}s, max {results['ingest_max_s']}s; rows {rows}")
     end = t0 + minutes * 60 + 17          # not aligned to a minute
     for label, window in (("15m", 900), ("1h", 3600), ("6h", 6 * 3600), ("24h", 86400)):
         if window > minutes * 60:
             continue
-        sec = _median_time(lambda w=window: triage_jobs(store, w, "md", 25, end))[0]
-        results["triage"][label] = round(sec, 3)
-        log(f"triage {label}: {sec:.3f}s")
+        sec = _median_time(lambda w=window: activity_jobs(store, w, "md", 25, end))[0]
+        results["activity"][label] = round(sec, 3)
+        log(f"activity {label}: {sec:.3f}s")
     if json_path:
         with open(json_path, "w") as f:
             json.dump(results, f, indent=2)
@@ -351,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--json", help="also write the results to this file")
     b.add_argument("--workers", type=int, default=4, help="parallel scan connections (collector.workers)")
     b.add_argument("--scratch", help="writable schema for the parallel rollup (collector.scratch_schema)")
-    j = sub.add_parser("jobstats", help="time jobstats ingestion and the triage view (synthetic load)")
+    j = sub.add_parser("jobstats", help="time jobstats ingestion and the Activity page (synthetic load)")
     j.add_argument("--url", required=True, help="SQLAlchemy URL of the MariaDB server (a user that can create databases)")
     j.add_argument("--store-db", default="lamplighter_jobstats_scale", help="database to (re)create for the test")
     j.add_argument("--jobs", type=int, default=2000, help="running jobs")

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Jonathan Mills
-"""Lustre jobstats for the triage view.
+"""Lustre jobstats for the Activity page.
 
 Lustre keeps per-job counters on its servers (``mdt.*.job_stats`` and
 ``obdfilter.*.job_stats``). They are cumulative, and an entry is dropped
@@ -282,8 +282,8 @@ class SpoolSource:
 # --- storage --------------------------------------------------------------------
 
 MINUTE, HOUR = 60, 3600
-DETAIL_HOURS = 25          # minute tables and presence: the longest triage window (24 h) + 1 h
-TRIAGE_TMP = 64 * 1024**2  # bytes of in-memory grouping per triage request
+DETAIL_HOURS = 25          # minute tables and presence: the longest activity window (24 h) + 1 h
+ACTIVITY_TMP = 64 * 1024**2  # bytes of in-memory grouping per activity request
 FIGURES = ("md_ops", "read_bytes", "write_bytes", "read_ops", "write_ops", "other_ops")
 
 
@@ -388,7 +388,7 @@ def store_intervals(engine: Engine, intervals: list[Interval], statuses: list[So
     return len(intervals)
 
 
-# --- reads for the triage view --------------------------------------------------
+# --- reads for the Activity page --------------------------------------------------
 
 _SUMS = "SUM(md_ops), SUM(read_bytes), SUM(write_bytes), SUM(read_ops), SUM(write_ops), SUM(other_ops)"
 
@@ -433,7 +433,7 @@ def _window_sums(c, kind: str, key: str, w: dict) -> dict[str, list[int]]:
     return out
 
 
-def triage_jobs(engine: Engine, window: int, sort: str, limit: int, now: int) -> dict:
+def activity_jobs(engine: Engine, window: int, sort: str, limit: int, now: int) -> dict:
     """Busiest jobs, targets and a time series over the last ``window`` seconds
     (at most 24 hours: the minute tables keep DETAIL_HOURS)."""
     cut = now - window
@@ -447,7 +447,7 @@ def triage_jobs(engine: Engine, window: int, sort: str, limit: int, now: int) ->
     with engine.connect() as c:
         # Grouping a day's job ids (tens of thousands) needs more than MariaDB's
         # 16 MB in-memory default; on disk it takes twice as long.
-        c.execute(text(f"SET SESSION tmp_table_size = {TRIAGE_TMP}, max_heap_table_size = {TRIAGE_TMP}"))
+        c.execute(text(f"SET SESSION tmp_table_size = {ACTIVITY_TMP}, max_heap_table_size = {ACTIVITY_TMP}"))
         per_job = _window_sums(c, "job", "job_id", w)
         jobs = sorted(((k, *v) for k, v in per_job.items()), key=rank)[:limit]
         targets = sorted((k, *v) for k, v in _window_sums(c, "target", "target", w).items())
@@ -547,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
     import sys
     ap = argparse.ArgumentParser(prog="lamplighter-jobstats",
-                                 description="Read Lustre jobstats for Lamplighter's triage view.")
+                                 description="Read Lustre jobstats for Lamplighter's Activity page.")
     ap.add_argument("--config", help="config file (default: $LAMPLIGHTER_WEBUI_CONFIG)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",

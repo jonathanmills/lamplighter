@@ -1,42 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Jonathan Mills
-// Triage: "the filesystem is slow, who is doing what?" Lustre jobstats
-// (busiest jobs, targets, activity over time) next to what Robinhood
-// knows (recently modified data, changelog). No job scheduler needed:
+// Activity: who is doing I/O on the filesystem, and what? Lustre jobstats
+// (busiest jobs, targets, activity over time) next to what the
+// Lamplighter database knows (recently modified data, changelog). No job scheduler needed:
 // job IDs are shown as Lustre labels them.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, type Triage as TriageData, type TriageSort, type TriageWindow } from "../api";
+import { api, type Activity as ActivityData, type ActivitySort, type ActivityWindow } from "../api";
 import { can, useMe } from "../App";
 import { ago, bytes, bytesRate, int, rate } from "../format";
 import LineChart from "../components/LineChart";
 import Download from "../components/Download";
 import Panel from "../components/Panel";
 
-const WINDOWS: { key: TriageWindow; label: string; seconds: number }[] = [
+const WINDOWS: { key: ActivityWindow; label: string; seconds: number }[] = [
   { key: "15m", label: "15 min", seconds: 900 },
   { key: "1h", label: "1 h", seconds: 3600 },
   { key: "6h", label: "6 h", seconds: 21600 },
   { key: "24h", label: "24 h", seconds: 86400 },
 ];
-const SORTS: { key: TriageSort; label: string }[] = [
+const SORTS: { key: ActivitySort; label: string }[] = [
   { key: "md", label: "Metadata" },
   { key: "io", label: "Data" },
 ];
 const REFRESH_MS = 60_000;
 
-export default function Triage() {
+export default function Activity() {
   const me = useMe();
   const [params, setParams] = useSearchParams();
-  const window = (WINDOWS.find((w) => w.key === params.get("window"))?.key ?? "1h") as TriageWindow;
-  const sort = (SORTS.find((s) => s.key === params.get("sort"))?.key ?? "md") as TriageSort;
+  const window = (WINDOWS.find((w) => w.key === params.get("window"))?.key ?? "1h") as ActivityWindow;
+  const sort = (SORTS.find((s) => s.key === params.get("sort"))?.key ?? "md") as ActivitySort;
   const seconds = WINDOWS.find((w) => w.key === window)!.seconds;
-  const [data, setData] = useState<TriageData | null>(null);
+  const [data, setData] = useState<ActivityData | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let live = true;
-    const load = () => api.triage(window, sort)
+    const load = () => api.activity(window, sort)
       .then((d) => { if (live) { setData(d); setError(""); } })
       .catch((e) => { if (live) setError(String(e.message ?? e)); });
     load();
@@ -59,8 +59,8 @@ export default function Triage() {
     <>
       <div className="page-head">
         <div>
-          <h1>Triage</h1>
-          <p>Who is busy on the filesystem: Lustre jobstats next to what Robinhood knows.</p>
+          <h1>Activity</h1>
+          <p>Who is busy on the filesystem: Lustre jobstats next to what the Lamplighter database knows.</p>
         </div>
         <div className="actions">
           <div className="segmented" role="group" aria-label="Rank jobs by">
@@ -76,7 +76,7 @@ export default function Triage() {
         </div>
       </div>
 
-      {error && <section className="panel"><div className="empty"><h2>Triage could not load</h2><p className="error-line">{error}</p></div></section>}
+      {error && <section className="panel"><div className="empty"><h2>Activity could not load</h2><p className="error-line">{error}</p></div></section>}
       {!data && !error && <p className="muted">Loading…</p>}
 
       {data && (
@@ -107,7 +107,7 @@ export default function Triage() {
 
               <section className="panel span-7" aria-label="Lustre targets">
                 <div className="panel-head"><h2>Lustre targets</h2><span className="meta">busiest first</span>
-                  <Download path="/triage" params={{ table: "targets", window, sort }} label="Lustre targets" /></div>
+                  <Download path="/activity" params={{ table: "targets", window, sort }} label="Lustre targets" /></div>
                 <div className="panel-body" style={{ overflowX: "auto" }}>
                   <TargetsTable targets={js.targets} seconds={seconds} sort={sort} />
                 </div>
@@ -133,7 +133,7 @@ export default function Triage() {
             </>
           ) : <NotConfigured />}
 
-          <RobinhoodSide data={data} />
+          <DatabaseSide data={data} />
         </div>
       )}
     </>
@@ -151,13 +151,13 @@ function Stat({ label, value, sub }: { label: string; value: ReactNode; sub: str
 }
 
 function JobsTable({ jobs, seconds, sort, window, linkUsers }: {
-  jobs: Extract<TriageData["jobstats"], { configured: true }>["jobs"]; seconds: number; sort: TriageSort; window: TriageWindow; linkUsers: boolean;
+  jobs: Extract<ActivityData["jobstats"], { configured: true }>["jobs"]; seconds: number; sort: ActivitySort; window: ActivityWindow; linkUsers: boolean;
 }) {
   return (
     <section className="panel span-12" aria-label="Busiest jobs">
       <div className="panel-head"><h2>Busiest jobs</h2>
         <span className="meta">by {sort === "md" ? "metadata requests" : "data read and written"} · job IDs as Lustre labels them</span>
-        <Download path="/triage" params={{ table: "jobs", window, sort }} label="busiest jobs" /></div>
+        <Download path="/activity" params={{ table: "jobs", window, sort }} label="busiest jobs" /></div>
       <div className="panel-body" style={{ overflowX: "auto" }}>
         {!jobs.length ? <p className="muted">No job did any I/O in this window.</p> : (
           <table className="data-table">
@@ -187,7 +187,7 @@ function JobsTable({ jobs, seconds, sort, window, linkUsers }: {
 }
 
 function TargetsTable({ targets, seconds, sort }: {
-  targets: Extract<TriageData["jobstats"], { configured: true }>["targets"]; seconds: number; sort: TriageSort;
+  targets: Extract<ActivityData["jobstats"], { configured: true }>["targets"]; seconds: number; sort: ActivitySort;
 }) {
   const load = (t: (typeof targets)[number]) => (sort === "md" && t.target.includes("-MDT") ? t.md_ops : t.read_bytes + t.write_bytes + t.md_ops);
   const sorted = [...targets].sort((a, b) => load(b) - load(a));
@@ -225,7 +225,7 @@ function NotConfigured() {
   );
 }
 
-function RobinhoodSide({ data }: { data: TriageData }) {
+function DatabaseSide({ data }: { data: ActivityData }) {
   const rh = data.robinhood;
   const cl = rh.changelog;
   const now = Math.floor(Date.now() / 1000);
@@ -233,7 +233,7 @@ function RobinhoodSide({ data }: { data: TriageData }) {
     <>
       <section className="panel span-6" aria-label="Recently modified data">
         <div className="panel-head"><h2>Recently modified data</h2>
-          <span className="meta">{rh.recent ? `Robinhood · modified ${rh.recent.band} · as of ${ago(now - rh.recent.as_of)}` : "Robinhood"}</span></div>
+          <span className="meta">{rh.recent ? `Lamplighter database · modified ${rh.recent.band} · as of ${ago(now - rh.recent.as_of)}` : "Lamplighter database"}</span></div>
         <div className="panel-body" style={{ overflowX: "auto" }}>
           {!rh.recent ? <p className="muted">No collector run yet.</p> : !rh.recent.owners.length ? <p className="muted">Nothing was modified recently.</p> : (
             <table className="data-table">
@@ -247,8 +247,8 @@ function RobinhoodSide({ data }: { data: TriageData }) {
           )}
         </div>
       </section>
-      <section className="panel span-6" aria-label="Robinhood status">
-        <div className="panel-head"><h2>Robinhood status</h2><span className="meta">changelog and scan</span></div>
+      <section className="panel span-6" aria-label="Lamplighter daemon">
+        <div className="panel-head"><h2>Lamplighter daemon</h2><span className="meta">changelog and scan</span></div>
         <div className="panel-body">
           <dl style={{ margin: 0 }}>
             <div className="dl-row"><dt>Changelog backlog</dt><dd>{cl?.backlog_records !== undefined ? `${int(cl.backlog_records)} records` : "changelogs not in use"}</dd></div>

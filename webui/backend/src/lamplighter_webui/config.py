@@ -346,7 +346,7 @@ class Settings(BaseModel):
     store: DatabaseConfig              # the web UI's own lamplighter_webui schema: read-write
     collector: CollectorConfig = CollectorConfig()
     monitoring: MonitoringConfig | None = None
-    jobstats: JobstatsConfig | None = None   # None: triage shows Robinhood's side only
+    jobstats: JobstatsConfig | None = None   # None: Activity shows the database's side only
     reports: ReportsConfig = ReportsConfig()
     policy_editor: PolicyEditorConfig | None = None
 

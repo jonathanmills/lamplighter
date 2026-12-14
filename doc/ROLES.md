@@ -88,7 +88,7 @@ your security team about these paths:
 | `cold.view` | See cold data and the owners to contact | – | – | yes | yes | – | – | – | yes |
 | `cold.export` | Export lists of paths and owner contact details (CSV/JSON) | – | – | – | yes | – | – | – | yes |
 | `reports.manage` | Create, edit, run and delete scheduled reports (report definitions, not data) | – | – | – | yes | – | – | – | yes |
-| `triage.view` | See slowdown triage (jobs, I/O) | – | – | yes | – | – | – | – | yes |
+| `activity.view` | See I/O activity (jobs, Lustre targets) | – | – | yes | – | – | – | – | yes |
 | `collector.status.view` | See collector runs | – | – | yes | yes | – | – | – | yes |
 | `policy.view` | See editor-managed policies, their impact and history | – | – | yes | yes | yes | yes | yes | yes |
 | `policy.edit` | Draft destructive policies (deletes nothing); create and change the others; disable or delete any (at once) | – | – | – | yes | yes | – | – | yes |
