@@ -56,9 +56,6 @@ pub fn sm_translated(name: &str, implements: &[u8]) -> bool {
     }
 }
 
-/// modeguard's DEFAULT_SET_MASK, DEFAULT_CLEAR_MASK
-const MODEGUARD_DEFAULT: (u32, u32) = (0o2000, 0);
-
 /// the (status, info) attributes of the status managers, by index
 const ALERTER_LAST_CHECK: u32 = 0;
 const ALERTER_LAST_ALERT: u32 = 1;
@@ -309,13 +306,13 @@ impl PolicyInfo {
                 format!("{}: missing 'fullpath' attr for checking entry status", id.to_str()).as_bytes());
             return -libc::EINVAL;
         }
-        let (set, clear) = self.env.sm_cfgs.iter().find_map(|c| match c {
-            SmConfig::Modeguard { set_mask, clear_mask } => Some((*set_mask, *clear_mask)),
+        let cfg = self.env.sm_cfgs.iter().find_map(|c| match c {
+            SmConfig::Modeguard(m) => Some(*m),
             _ => None,
-        }).unwrap_or(MODEGUARD_DEFAULT);
+        }).unwrap_or_default();
         let mode = a.mode;
         let path = lamplighter_config::cstr(&a.fullpath);
-        let fixed = (mode | set) & !clear;
+        let fixed = cfg.fixed_mode(a.known_type(), mode);
         if mode != fixed {
             logs::display(&self.env.log, LVL_EVENT, TAG, &cat!(format!("Fixing invalid mode {mode:04o} to {fixed:04o} \
                 for '").as_bytes(), path, b"'"));

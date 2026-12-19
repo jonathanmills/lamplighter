@@ -680,6 +680,12 @@ of 2026-12-07); each has a case that checks the correct result.
 - **An invalid `modeguard_config` mask** (`set_mask = "77x"`) was
   reported, then the digits read before the error applied (077); the
   default stays, as C's "not set" message says.
+- **Modeguard's default `set_mask`, setgid, was applied to files**
+  (1.4.2). It is meant for directories, but a policy on files that only
+  cleared bits (`clear_mask = "0002"`) made them setgid, and gave those
+  without it the status `invalid`. The default is for directories only; a
+  `set_mask` in the configuration applies to every type, as in C. The
+  cases (stages 5b and 6d) run C with a `set_mask` of 0, on files.
 - **A fileclass named twice as a target of one rule** was accepted (only
   the other rules were checked); it is an error, as for two rules.
 - **A second status manager without attributes** (two `basic` policies,

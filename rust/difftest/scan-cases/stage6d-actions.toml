@@ -708,6 +708,30 @@ tripwire = false
 reset_tree = true
 args = ["--run=modeguard", "--target=all"]
 
+# 0666 becomes 0664, not 2664 (the default set_mask is for directories
+# only, 1.4.2); the last scan shows the modes left
+[[case]]
+name = "actions: modeguard: files, with the default set_mask"
+tree = "act25f"
+prepare = """
+mkdir d
+touch d/ok d/ww d/wwx d/sg d/key
+chmod 0644 d/ok; chmod 0666 d/ww; chmod 0777 d/wwx; chmod 2757 d/sg; chmod 0400 d/key
+"""
+replace = [["FS_Scan {", "\ndefine_policy modeguard {\n    status_manager = modeguard;\n    scope { type == file }\n    default_action = modeguard.enforce_mode;\n    default_lru_sort_attr = last_mod;\n}\nmodeguard_config { clear_mask = \"0002\"; }\nmodeguard_parameters { nb_threads = 1; }\nmodeguard_rules {\n    rule default { condition { modeguard.status != ok } }\n}\nmodeguard_trigger { trigger_on = periodic; check_interval = 1h; }\n\nFS_Scan {"], ["debug_level = MAJOR;", "debug_level = EVENT;"], ["report_file = stderr;", "report_file = {logs}/report;"]]
+fixed = "C applies modeguard's default set_mask, setgid, to files"
+fix_replace = [["modeguard_config { clear_mask", "modeguard_config { set_mask = \"0000\"; clear_mask"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run_clock = true
+logfiles = ["report"]
+tripwire = false
+reset_tree = true
+args = ["--run=modeguard", "--target=all"]
+[[case.step]]
+args = ["--scan", "--once"]
+
 [[case]]
 name = "actions: modeguard: a directory removed after the scan"
 tree = "act26"

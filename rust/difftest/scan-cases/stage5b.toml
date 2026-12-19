@@ -132,7 +132,7 @@ run = "chmod 0700 plain/sub && rmdir new"
 args = ["--scan=/build/scantree/modeguard/plain", "--once"]
 
 [[case]]
-name = "modeguard: default masks, a scope on files, an invalid mask"
+name = "modeguard: default masks on directories, an invalid mask"
 tree = "modeguard2"
 prepare = """
 mkdir -p d1 d2
@@ -140,7 +140,7 @@ chmod 2755 d1; chmod 0755 d2
 touch f1 f2 f3; chmod 2644 f1; chmod 0644 f2; chmod 4755 f3
 """
 replace = [["%include \"/src/doc/templates/includes/alerts.inc\"",
-            "%include \"/src/doc/templates/includes/alerts.inc\"\ndefine_policy modeguard { status_manager = modeguard; scope { type == file or type == directory } default_action = modeguard.enforce_mode; default_lru_sort_attr = none; }\nmodeguard_config { clear_mask = \"1z\"; }"]]
+            "%include \"/src/doc/templates/includes/alerts.inc\"\ndefine_policy modeguard { status_manager = modeguard; scope { type == directory } default_action = modeguard.enforce_mode; default_lru_sort_attr = none; }\nmodeguard_config { clear_mask = \"1z\"; }"]]
 # the invalid mask leaves the default (0); C applied the digit it read
 # (01): the correct result is C's without that line
 fixed = "C applies the digits of an invalid modeguard mask read before the error"
@@ -153,6 +153,40 @@ fix_ref = { log = [['^(STATS \| Stage .*)$', "\\1\nmodeguard_config | Error: inv
 run = "chmod 0644 f1 && chmod 2640 f2 && chmod 2754 d2"
 args = ["--scan", "--once"]
 fix_ref = { log = [['^(STATS \| Stage .*)$', "\\1\nmodeguard_config | Error: invalid value for 'clear_mask'"]] }
+
+# The default set_mask (setgid) is for directories only (1.4.2). C applied
+# it to files too: one without setgid was invalid. C is right on a
+# set_mask of 0, on a scope without directories.
+[[case]]
+name = "modeguard: files, with the default set_mask"
+tree = "modeguard3"
+prepare = """
+mkdir d
+touch f1 f2 f3 f4 f5; chmod 0644 f1; chmod 0666 f2; chmod 2644 f3; chmod 0777 f4; chmod 0400 f5
+ln -s f1 link
+"""
+replace = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+            "%include \"/src/doc/templates/includes/alerts.inc\"\ndefine_policy modeguard { status_manager = modeguard; scope { type != directory } default_action = modeguard.enforce_mode; default_lru_sort_attr = none; }\nmodeguard_config { clear_mask = \"0002\"; }"]]
+fixed = "C applies modeguard's default set_mask, setgid, to files"
+fix_replace = [["modeguard_config { clear_mask", "modeguard_config { set_mask = \"0000\"; clear_mask"]]
+[[case.step]]
+args = ["--scan", "--once"]
+[[case.step]]
+run = "chmod 0664 f2 && chmod 0646 f1 && chmod 2755 f4"
+args = ["--scan", "--once"]
+
+# a set_mask in the configuration applies to every type, as in C
+[[case]]
+name = "modeguard: files and directories, with a set_mask of setgid"
+tree = "modeguard4"
+prepare = """
+mkdir d1 d2; chmod 2755 d1; chmod 0755 d2
+touch f1 f2 f3; chmod 2644 f1; chmod 0644 f2; chmod 2666 f3
+"""
+replace = [["%include \"/src/doc/templates/includes/alerts.inc\"",
+            "%include \"/src/doc/templates/includes/alerts.inc\"\ndefine_policy modeguard { status_manager = modeguard; scope { type == file or type == directory } default_action = modeguard.enforce_mode; default_lru_sort_attr = none; }\nmodeguard_config { set_mask = \"2000\"; clear_mask = \"0002\"; }"]]
+[[case.step]]
+args = ["--scan", "--once"]
 
 # the scan completion command: run after a complete scan (also partial),
 # with the global placeholders only; its error lines are logged at EVENT

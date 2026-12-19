@@ -581,7 +581,7 @@ fn policies_reload(p: &Policies, cur: &mut Current, log: &LogState) {
 /// takes the new masks whole
 fn smi_reload(new: Vec<SmConfig>, cur: &mut Current) {
     for (i, c) in new.into_iter().enumerate() {
-        if let (Some(old), SmConfig::Modeguard { .. }) = (cur.smi.get_mut(i), &c) {
+        if let (Some(old), SmConfig::Modeguard(_)) = (cur.smi.get_mut(i), &c) {
             *old = c;
         }
     }

@@ -12,7 +12,7 @@
 
 use lamplighter_config::attrs::{ATTR_INDEX_FLG_STATUS, ATTR_INDEX_MODE};
 use lamplighter_config::logs::{self, LogState, LVL_DEBUG, LVL_MAJOR};
-use lamplighter_config::smcfg::SmConfig;
+use lamplighter_config::smcfg::{ModeguardConfig, SmConfig};
 use lamplighter_config::smi::Smi as SmInstance;
 use lamplighter_listmgr::attrset::AttrSet;
 use lamplighter_listmgr::fsinfo::EntryId;
@@ -99,8 +99,7 @@ pub fn get_status(log: &LogState, smi: &SmInstance, cfg: &SmConfig, id: &EntryId
     match (smi.sm.name, cfg) {
         #[cfg(all(feature = "lustre", feature = "fid"))]
         ("backup", SmConfig::Backup { .. }) => backup::status(log, smi, cfg, id, path, fs_path, attrs_in, changed),
-        ("modeguard", SmConfig::Modeguard { set_mask, clear_mask }) =>
-            modeguard_status(log, smi, *set_mask, *clear_mask, id, attrs_in, changed),
+        ("modeguard", SmConfig::Modeguard(c)) => modeguard_status(log, smi, c, id, attrs_in, changed),
         #[cfg(feature = "lhsm")]
         ("lhsm", SmConfig::Lhsm { .. }) => lhsm::status(log, smi, cfg, id, path, attrs_in, changed),
         _ => unreachable!("status manager '{}' has no get_status function here", smi.sm.name),
@@ -108,7 +107,7 @@ pub fn get_status(log: &LogState, smi: &SmInstance, cfg: &SmConfig, id: &EntryId
 }
 
 /// modeguard_status
-fn modeguard_status(log: &LogState, smi: &SmInstance, set_mask: u32, clear_mask: u32, id: &EntryId,
+fn modeguard_status(log: &LogState, smi: &SmInstance, cfg: &ModeguardConfig, id: &EntryId,
                     attrs_in: &AttrSet, changed: &mut AttrSet) -> i32 {
     const TAG: &str = "modeguard";
     if !attrs_in.has(ATTR_INDEX_MODE) {
@@ -119,8 +118,7 @@ fn modeguard_status(log: &LogState, smi: &SmInstance, set_mask: u32, clear_mask:
     let mode = attrs_in.mode;
     logs::display(log, LVL_DEBUG, TAG, &lamplighter_config::cat!(b"status path=",
         lamplighter_config::cstr(&attrs_in.fullpath), format!(" mode={mode:o}").as_bytes()));
-    // (mode_t arithmetic: the masks are stored as mode_t)
-    let st = if mode & set_mask == set_mask && mode & clear_mask == 0 { "ok" } else { "invalid" };
+    let st = if cfg.is_ok(attrs_in.known_type(), mode) { "ok" } else { "invalid" };
     set_status_attr(smi, changed, st)
 }
 

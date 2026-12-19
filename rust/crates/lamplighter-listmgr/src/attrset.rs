@@ -131,6 +131,11 @@ impl AttrSet {
         crate::schema::mask_test(&self.mask, index)
     }
 
+    /// The entry's type (STR_TYPE_*), if known.
+    pub fn known_type(&self) -> Option<&[u8]> {
+        self.has(ATTR_INDEX_TYPE).then_some(self.type_.as_slice())
+    }
+
     /// A status manager attribute, if set.
     pub fn sm_info_of(&self, index: u32) -> Option<&[u8]> {
         if self.mask.sm_info & (1u64 << index) == 0 {

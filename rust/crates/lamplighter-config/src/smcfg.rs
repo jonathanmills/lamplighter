@@ -23,7 +23,7 @@ use crate::smi::{Registry, SmConfigKind};
 #[derive(Clone, Debug)]
 pub enum SmConfig {
     None,
-    Modeguard { set_mask: u32, clear_mask: u32 },
+    Modeguard(ModeguardConfig),
     Lhsm { rebind_cmd: Option<Vec<Vec<u8>>>, uuid_xattr: Vec<u8>, strict_uuid: bool },
     Backup {
         root: Vec<u8>,
@@ -34,6 +34,47 @@ pub enum SmConfig {
         shook_cfg: Vec<u8>,
         recovery_action: crate::policies::Action,
     },
+}
+
+/// modeguard_config_t: the mode bits to set and to clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeguardConfig {
+    pub set_mask: u32,
+    pub clear_mask: u32,
+    /// The configuration gives `set_mask`. The default one (setgid) is for
+    /// directories only: C applied it to every entry in the policy's scope,
+    /// so a policy on files that only cleared bits made them setgid.
+    pub set_given: bool,
+}
+
+impl Default for ModeguardConfig {
+    /// modeguard_cfg_set_default: DEFAULT_SET_MASK, DEFAULT_CLEAR_MASK
+    fn default() -> ModeguardConfig {
+        ModeguardConfig { set_mask: 0o2000, clear_mask: 0, set_given: false }
+    }
+}
+
+impl ModeguardConfig {
+    /// The bits to set on an entry of this type
+    fn set_for(&self, type_: Option<&[u8]>) -> u32 {
+        if self.set_given || type_ == Some(b"dir") { self.set_mask } else { 0 }
+    }
+
+    /// The mode an entry must have: `mode` with the bits set and cleared.
+    /// `type_`: the entry's, as the database names it ("dir", not the
+    /// configuration's "directory"), or None when it is not known (then the
+    /// default `set_mask` is not applied).
+    pub fn fixed_mode(&self, type_: Option<&[u8]>, mode: u32) -> u32 {
+        let set = self.set_for(type_);
+        (mode | set) & !self.clear_mask
+    }
+
+    /// Whether an entry has the mode it must have (`fixed_mode`'s rule). A
+    /// bit both set and cleared is never right, as in C.
+    pub fn is_ok(&self, type_: Option<&[u8]>, mode: u32) -> bool {
+        let set = self.set_for(type_);
+        mode & set == set && mode & self.clear_mask == 0
+    }
 }
 
 fn unknown(cfg: &Config, block: &crate::tree::Item, name: &[u8], allowed: &[&str], log: &LogState) {
@@ -68,21 +109,23 @@ fn parse_octal(log: &LogState, s: &[u8], name: &str, out: &mut u32) -> bool {
 
 /// modeguard_cfg_read
 fn read_modeguard(cfg: &Config, log: &LogState) -> Result<SmConfig, CfgError> {
-    let (mut set_mask, mut clear_mask) = (0o2000u32, 0u32);
+    let mut c = ModeguardConfig::default();
     let Some(b) = optional_block(cfg, MODEGUARD_BLOCK)? else {
-        return Ok(SmConfig::Modeguard { set_mask, clear_mask });
+        return Ok(SmConfig::Modeguard(c));
     };
     let set_str = optional(h::get_string(cfg, b, MODEGUARD_BLOCK, b"set_mask", 0, 8, false), 0)?.unwrap_or_default();
     let clear_str = optional(h::get_string(cfg, b, MODEGUARD_BLOCK, b"clear_mask", 0, 8, false), 0)?.unwrap_or_default();
     unknown(cfg, b, MODEGUARD_BLOCK, &["set_mask", "clear_mask"], log);
-    for (name, s, field) in [("set_mask", &set_str, &mut set_mask), ("clear_mask", &clear_str, &mut clear_mask)] {
+    for (name, s, field, given) in [("set_mask", &set_str, &mut c.set_mask, &mut c.set_given),
+                                    ("clear_mask", &clear_str, &mut c.clear_mask, &mut false)] {
         if !s.is_empty() && parse_octal(log, s, name, field) {
+            *given = true;
             logs::display(log, LVL_DEBUG, "modeguard_config", format!("{name} set to {:04o}", *field).as_bytes());
         } else {
             logs::display(log, LVL_DEBUG, "modeguard_config", format!("{name} not set").as_bytes());
         }
     }
-    Ok(SmConfig::Modeguard { set_mask, clear_mask })
+    Ok(SmConfig::Modeguard(c))
 }
 
 const DEFAULT_REBIND_CMD: &[u8] = b"lhsmtool_posix --archive={archive_id} --rebind {oldfid} {newfid} {fsroot}";
@@ -182,10 +225,47 @@ pub fn dump(cfgs: &[SmConfig], reg: &Registry) -> Vec<u8> {
     for (i, smi) in reg.instances.iter().enumerate() {
         o.extend_from_slice(format!("smicfg {i} ").as_bytes());
         crate::boolexpr::esc(&mut o, smi.sm.name.as_bytes());
-        if let Some(SmConfig::Modeguard { set_mask, clear_mask }) = cfgs.get(i) {
+        if let Some(SmConfig::Modeguard(ModeguardConfig { set_mask, clear_mask, .. })) = cfgs.get(i) {
             o.extend_from_slice(format!(" set_mask={set_mask:o} clear_mask={clear_mask:o}").as_bytes());
         }
         o.push(b'\n');
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModeguardConfig;
+
+    const FILE: Option<&[u8]> = Some(b"file");
+    const DIR: Option<&[u8]> = Some(b"dir");
+
+    /// The default set_mask (setgid) is for directories only.
+    #[test]
+    fn default_setgid_on_directories_only() {
+        let c = ModeguardConfig { clear_mask: 0o002, ..Default::default() };
+        assert_eq!(c.fixed_mode(DIR, 0o777), 0o2775);
+        for t in [FILE, Some(b"symlink"), Some(b"fifo"), None] {
+            assert_eq!(c.fixed_mode(t, 0o666), 0o664);
+            assert_eq!(c.fixed_mode(t, 0o777), 0o775);
+            assert!(c.is_ok(t, 0o644));
+            assert!(!c.is_ok(t, 0o666));
+        }
+        assert!(!c.is_ok(DIR, 0o755));
+        assert!(c.is_ok(DIR, 0o2755));
+        // a setgid bit a file has is left alone
+        assert_eq!(c.fixed_mode(FILE, 0o2757), 0o2755);
+    }
+
+    /// A set_mask in the configuration applies to every type, as in C.
+    #[test]
+    fn explicit_masks_on_every_type() {
+        let c = ModeguardConfig { set_mask: 0o2000, clear_mask: 0o002, set_given: true };
+        assert_eq!(c.fixed_mode(FILE, 0o666), 0o2664);
+        assert_eq!(c.fixed_mode(DIR, 0o777), 0o2775);
+        assert!(!c.is_ok(FILE, 0o644));
+        let c = ModeguardConfig { set_mask: 0, clear_mask: 0o002, set_given: true };
+        assert_eq!(c.fixed_mode(DIR, 0o777), 0o775);
+        assert!(c.is_ok(DIR, 0o755));
+    }
 }
