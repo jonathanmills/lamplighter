@@ -7,6 +7,7 @@ import pytest
 
 from conftest import (BASE, SSL, client_credentials_token, oidc_login, password_grant_token,
                       post_same_origin)
+from lamplighter_webui import __version__, release_url
 
 pytestmark = pytest.mark.integration
 
@@ -22,6 +23,7 @@ def test_oidc_login_maps_ldap_groups_to_roles(client, user, roles):
     assert 'id="root"' in r.text  # the front end's index.html
     me = client.get("/api/v1/me").json()
     assert me["uid"] == user and me["roles"] == roles and me["login_method"] == "oidc"
+    assert me["version"] == __version__ and me["release_url"] == release_url()
 
 
 def test_oidc_user_without_role_is_refused(client):

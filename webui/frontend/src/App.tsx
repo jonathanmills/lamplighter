@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Jonathan Mills
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api, type Me } from "./api";
 import { NAV, navByPath, type NavItem } from "./nav";
 import { setTheme, THEMES, useTheme } from "./theme";
@@ -58,7 +58,15 @@ function Shell() {
   return (
     <div className={"shell" + (collapsed ? " collapsed" : "")}>
       <aside className="sidebar" aria-label="Main navigation">
-        <div className="brand"><span className="brand-mark" role="img" aria-label="Lamplighter logo" /><span className="brand-text">Lamplighter</span></div>
+        <div className="brand">
+          <Link className="brand-home" to="/" aria-label="Lamplighter: Overview">
+            <span className="brand-mark" aria-hidden="true" /><span className="brand-text">Lamplighter</span>
+          </Link>
+          {me.release_url
+            ? <a className="brand-version" href={me.release_url} target="_blank" rel="noopener noreferrer"
+                 title={`Release notes for version ${me.version} (opens GitHub)`}>v{me.version}</a>
+            : <span className="brand-version">v{me.version}</span>}
+        </div>
         <nav className="nav">
           {groups.map((g) => (
             <div className="nav-group" key={g}>

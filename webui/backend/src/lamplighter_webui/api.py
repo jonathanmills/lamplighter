@@ -11,6 +11,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import __version__, release_url
 from .acl import Perm
 from .audit import audit
 from .auth import Principal, current_principal, require
@@ -35,6 +36,7 @@ def me(p: Principal = Depends(current_principal)) -> dict:
         "roles": sorted(p.grants.roles),
         "permissions": sorted(x.value for x in p.grants.permissions),
         "login_method": p.session.method,
+        "version": __version__, "release_url": release_url(),
     }
 
 

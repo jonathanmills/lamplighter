@@ -12,6 +12,8 @@ export interface Me {
   roles: string[];
   permissions: string[];
   login_method: "oidc" | "ldap";
+  version: string;
+  release_url: string | null;   // null: a development build
 }
 
 export interface Status {

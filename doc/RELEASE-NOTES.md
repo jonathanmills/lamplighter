@@ -1,5 +1,35 @@
 # Lamplighter release notes
 
+## 1.4.2 (in preparation)
+
+### Bug fixed: modeguard made files setgid
+
+`modeguard_config` has a default `set_mask` of `2000` (setgid), meant for
+directories. It was applied to every entry in the policy's scope, as in
+Robinhood. A policy on files with only `clear_mask = "0002"` turned 0666
+into 2664 and 0777 into 2775, and gave every file without setgid the
+status `invalid`. **The default now applies to directories only.**
+
+- A `set_mask` in the configuration works as before, on every type of
+  entry. `set_mask = "2000"` gives the old behaviour.
+- **If you run modeguard on files without a `set_mask`,** look for
+  `Fixing invalid mode` in the daemon's log: each line has the entry's
+  old mode, new mode and path. Lamplighter does not remove setgid from
+  the files already changed. Do not remove it from every file: some may
+  have it on purpose.
+- The files' statuses are corrected as scans or changelogs update them.
+
+### Web UI
+
+- **The version is shown** next to the name, and links to that version's
+  release notes on GitHub. The name and the logo link to the Overview.
+
+### Upgrading
+
+Upgrade the engine and the web UI **together**, to the same version:
+build both source RPMs of this release. Running different versions side
+by side is not supported or tested.
+
 ## 1.4.1 (2026-12-13)
 
 Web UI changes only: the engine and the tools are as in 1.4.0.

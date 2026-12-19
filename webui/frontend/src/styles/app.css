@@ -40,6 +40,9 @@ p { margin: 0; }
   font-weight: 500; font-size: 15px; letter-spacing: 0.01em; white-space: nowrap;
   color: var(--sidebar-strong, var(--text));
 }
+.brand-home { display: flex; align-items: center; gap: 10px; color: inherit; }
+.brand-home:hover { text-decoration: none; }
+.brand-version { font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--sidebar-text); }
 /* The Lamplighter mark: one SVG, colored by the theme (CSS mask + token). */
 .brand-mark { width: 26px; height: 26px; flex: none; background: var(--logo);
   -webkit-mask: url(/lamplighter-mark.svg) center / contain no-repeat;
@@ -65,7 +68,7 @@ p { margin: 0; }
   text-align: left; border-radius: 6px; font: inherit; cursor: pointer;
 }
 .collapse-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-strong, var(--text)); }
-.shell.collapsed .nav-label, .shell.collapsed .nav-text, .shell.collapsed .brand-text { display: none; }
+.shell.collapsed .nav-label, .shell.collapsed .nav-text, .shell.collapsed .brand-text, .shell.collapsed .brand-version { display: none; }
 .shell.collapsed .nav a { justify-content: center; padding: 8px; }
 
 .main { min-width: 0; display: flex; flex-direction: column; }
@@ -168,7 +171,7 @@ code, .code { font-family: var(--mono); }
 
 @media (max-width: 820px) {
   .shell, .shell.collapsed { grid-template-columns: 56px minmax(0, 1fr); }
-  .nav-label, .nav-text, .brand-text { display: none; }
+  .nav-label, .nav-text, .brand-text, .brand-version { display: none; }
   .nav a { justify-content: center; padding: 8px; }
   .content { padding: 16px; }
 }
