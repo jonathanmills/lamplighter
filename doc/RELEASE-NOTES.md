@@ -1,6 +1,6 @@
 # Lamplighter release notes
 
-## 1.4.2 (in preparation)
+## 1.4.2 (2026-12-19)
 
 ### Bug fixed: modeguard made files setgid
 

@@ -13,7 +13,7 @@ Lamplighter is a policy engine and metadata mirror for large Lustre and POSIX fi
 
 **Lamplighter is a fork of the [Robinhood Policy Engine](https://github.com/cea-hpc/robinhood)**, created by CEA in France. The engine at its heart is Robinhood's, and we intend to keep it that way.
 
-> **Status: Lamplighter 1.4.1 is the current release.** The web UI is feature-complete with Robinhood's PHP GUI, and the engine is Robinhood 3.2.0's translated to Rust, under Lamplighter's names (`lamplighter`, `lamplighter-*`, `lux-find`, `lux-du`, `lux-report`): each program was compared side by side with the C engine before it replaced it, and the C engine's bugs are fixed. Its first runs on a real Lustre filesystem come next, and Lustre/HSM has not yet run against a real HSM. New in 1.2: the **Policy Editor** (create, preview and approve policies in the web UI), not yet tested on a real filesystem, and roles that say exactly [who can delete data](#who-can-do-what-and-who-can-delete-data). Scale has so far been measured only in a development environment, and the Checkmk plugin has not yet run on a live site. See [Status](#status) and the [release notes](doc/RELEASE-NOTES.md).
+> **Status: Lamplighter 1.4.2 is the current release.** The web UI is feature-complete with Robinhood's PHP GUI, and the engine is Robinhood 3.2.0's translated to Rust, under Lamplighter's names (`lamplighter`, `lamplighter-*`, `lux-find`, `lux-du`, `lux-report`): each program was compared side by side with the C engine before it replaced it, and the C engine's bugs are fixed. Its first runs on a real Lustre filesystem come next, and Lustre/HSM has not yet run against a real HSM. New in 1.2: the **Policy Editor** (create, preview and approve policies in the web UI), not yet tested on a real filesystem, and roles that say exactly [who can delete data](#who-can-do-what-and-who-can-delete-data). Scale has so far been measured only in a development environment, and the Checkmk plugin has not yet run on a live site. See [Status](#status) and the [release notes](doc/RELEASE-NOTES.md).
 
 ## Standing on the shoulders of Robinhood
 
@@ -202,7 +202,7 @@ Perl build helpers are being replaced with Python, and the kernel's `checkpatch.
 
 ## Status
 
-**Lamplighter 1.4.1** is the current release: see the [release notes](doc/RELEASE-NOTES.md).
+**Lamplighter 1.4.2** is the current release: see the [release notes](doc/RELEASE-NOTES.md).
 
 | Area | Where it stands |
 |---|---|
@@ -219,7 +219,7 @@ The design for everything web-related is in [doc/webui-design.md](doc/webui-desi
 
 ## Building and installing
 
-You build RPMs from a git clone (for 1.4.1, check out the tag `v1.4.1`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
+You build RPMs from a git clone (for 1.4.2, check out the tag `v1.4.2`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
 
 **Use one version for everything.** Each release has two source RPMs, `lamplighter` (the engine) and `lamplighter-webui` (the web UI). Build both from the same release, and upgrade them together. Running different versions side by side is not supported or tested.
 

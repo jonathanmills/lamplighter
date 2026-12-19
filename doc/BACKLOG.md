@@ -7,21 +7,20 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-## Where things stand (updated 2026-12-18)
+## Where things stand (updated 2026-12-19)
 
 Start here to pick the work up again.
 
-**Current release: 1.4.1 (2026-12-13)**: web UI tweaks. The Triage
-page is now Activity (URL, API, permission and report sources), without
-"Robinhood" in its panels, and the Solar theme is calmer.
+**Current release: 1.4.2 (2026-12-19)**: modeguard no longer adds
+setgid to files by default, the policies defined in configuration files
+are shown read-only (and listed by `lamplighter --list-policies`), and
+the web UI shows its version, linked to its release (item 14).
 
-**Planned for 1.4.2** (list opened 2026-12-18, no code written yet): a
-read-only view of the policies defined in configuration files,
-modeguard no longer adding setgid to files by default, a version label
-linked to its release, and the one-version rule in the documentation
-(item 14).
 **Planned for 1.5.0:** modeguard in the Policy editor, one policy with
 many rules, and its symlink fix (item 15).
+
+1.4.1 (2026-12-13): web UI tweaks. The Triage page is now Activity (URL,
+API, permission and report sources), and the Solar theme is calmer.
 
 1.4.0 (2026-12-10): Lamplighter is written in Rust.
 The daemon, `lamplighter-diff`, `-undelete`, `-rebind` and `lhsmtool_cmd`
@@ -519,7 +518,7 @@ slot is at least 3:1. Released in 1.3.3 (the maintainer's decision,
 
 ## 14. The 1.4.2 list
 
-Opened 2026-12-18. 14a, 14b and 14c are written; the release is not made yet.
+Opened 2026-12-18. Done: released in 1.4.2 (2026-12-19).
 
 ### 14a. Show every policy, read-only (feature)
 

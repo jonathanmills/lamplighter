@@ -19,7 +19,7 @@
 %global __provides_exclude_from ^%{venv}/.*$
 
 Name:           lamplighter-webui
-Version:        1.4.1
+Version:        1.4.2
 Release:        1%{?dist}
 Summary:        Web UI and monitoring API for Lamplighter
 License:        GPL-2.0-or-later
@@ -134,6 +134,11 @@ fi
 %config(noreplace) %attr(0640,root,lamplighter-webui) %{_sysconfdir}/lamplighter.d/webui/config.yaml
 
 %changelog
+* Sat Dec 19 2026 Jonathan Mills - 1.4.2-1
+- Lamplighter 1.4.2: the policies in configuration files are shown
+  read-only on the Policy editor page; the version, linked to its
+  release notes, next to the name. Upgrade it together with the engine.
+
 * Sun Dec 13 2026 Jonathan Mills - 1.4.1-1
 - Lamplighter 1.4.1: the Triage page is now Activity (URL, API,
   permission activity.view and report sources, renamed in saved reports

@@ -339,6 +339,10 @@ rm -rf $RPM_BUILD_ROOT
 %endif
 
 %changelog
+* Sat Dec 19 2026 Jonathan Mills 1.4.2-1
+- Lamplighter 1.4.2: modeguard's default set_mask (setgid) applies to
+  directories only, no longer to files; lamplighter --list-policies.
+
 * Sun Dec 13 2026 Jonathan Mills 1.4.1-1
 - Lamplighter 1.4.1: no change in the engine or the tools; released with
   the web UI's (see doc/RELEASE-NOTES.md).
