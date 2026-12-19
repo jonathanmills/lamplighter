@@ -317,17 +317,27 @@ pub fn main() {
             std::process::exit(libc::ENOENT);
         }
     };
-    if o.test_syntax {
+    if o.test_syntax || o.list_policies {
         // every module
         let mut all = vec!["global", "log", "updt", "lmgr", "entryproc", "fsscan"];
         if cfg!(feature = "changelogs") {
             all.push("chglog");
         }
         all.extend(["policies", "smi", "runcfg"]);
-        let opts = lamplighter_config::load::LoadOptions { forced_level: o.forced_level, ..Default::default() };
-        if let Err(e) = lamplighter_config::load::load_with(&config, &all, &opts) {
-            err(&cat!(b"Error reading configuration file '", config, b"': ", e.0, b"\n"));
-            std::process::exit(1);
+        let opts = lamplighter_config::load::LoadOptions { forced_level: o.forced_level, keep_items: o.list_policies,
+            ..Default::default() };
+        let loaded = match lamplighter_config::load::load_with(&config, &all, &opts) {
+            Ok(l) => l,
+            Err(e) => {
+                err(&cat!(b"Error reading configuration file '", config, b"': ", e.0, b"\n"));
+                std::process::exit(1);
+            }
+        };
+        if o.list_policies {
+            let text = lamplighter_config::listing::policies(&loaded, lamplighter_common::build::VERSION);
+            // (a reader that closes the pipe early is not an error)
+            let _ = std::io::stdout().write_all(text.as_bytes());
+            std::process::exit(0);
         }
         let _ = std::io::stdout().write_all(&cat!(b"Configuration file '", config, b"' has been read successfully\n"));
         std::process::exit(0);

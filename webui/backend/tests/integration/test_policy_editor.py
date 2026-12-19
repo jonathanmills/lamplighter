@@ -224,3 +224,26 @@ def test_large_purge_needs_management(client, clean):
     assert send(client, "POST", f"{API}/policies", {"doc": {**PURGE, "id": "it_x"}}).status_code == 403  # ...edits nothing
     r = send(client, "POST", f"{API}/policies/it_purge/approve", {"revision": 1})
     assert r.status_code == 200 and r.json()["approved"], r.text
+
+
+def test_configured_policies(client, clean):
+    """The policies in the site's own files: policy.view only, never the
+    editor's own, and nothing of the database settings."""
+    oidc_login(client, "alice", "password")                      # viewer
+    assert client.get(f"{API}/configured").status_code == 403
+    client.cookies.clear()
+    oidc_login(client, "dave", "password")
+    assert send(client, "POST", f"{API}/policies", {"doc": DOC}).status_code == 200
+    client.cookies.clear()
+    oidc_login(client, "grace", "password")                      # manager: view only
+    r = client.get(f"{API}/configured")
+    body = r.json()
+    assert r.status_code == 200 and body["available"], body
+    assert [p["name"] for p in body["policies"]] == ["alert"]
+    (p,) = body["policies"]
+    assert p["effect"] == "acts" and "Rule stale_scratch: marks" in p["summary"]
+    assert p["at"]["file"].endswith("includes/alerts.inc")
+    files = {b["at"]["file"] for b in p["blocks"]}
+    assert "/devenv/engine/lamplighter.conf" in files            # its rules, in the main file
+    assert any(b["text"].startswith("FileClass scratch") for b in p["blocks"])
+    assert "password" not in r.text.lower() and "/tmp" not in r.text

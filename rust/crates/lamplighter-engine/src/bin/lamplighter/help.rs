@@ -52,7 +52,7 @@ fn behavior_help() -> String {
 
 fn config_help() -> String {
     let mut s = String::new();
-    s.push_str("\x1b[1mConfig file options:\x1b[m\n    \x1b[1m-f\x1b[m \x1b[4mcfg_file\x1b[0m, \x1b[1m--config-file=\x1b[m\x1b[4mcfg_file\x1b[0m\n        Path to configuration file (or short name).\n    \x1b[1m-T\x1b[m \x1b[4moutput_file\x1b[0m, \x1b[1m--template\x1b[m[=\x1b[4moutput_file\x1b[0m]\n        Write a configuration file template to the specified file.\n    \x1b[1m-D\x1b[m, \x1b[1m--defaults\x1b[m\n        Display default configuration values.\n    \x1b[1m--test-syntax\x1b[m\n        Check configuration file and exit.\n");
+    s.push_str("\x1b[1mConfig file options:\x1b[m\n    \x1b[1m-f\x1b[m \x1b[4mcfg_file\x1b[0m, \x1b[1m--config-file=\x1b[m\x1b[4mcfg_file\x1b[0m\n        Path to configuration file (or short name).\n    \x1b[1m-T\x1b[m \x1b[4moutput_file\x1b[0m, \x1b[1m--template\x1b[m[=\x1b[4moutput_file\x1b[0m]\n        Write a configuration file template to the specified file.\n    \x1b[1m-D\x1b[m, \x1b[1m--defaults\x1b[m\n        Display default configuration values.\n    \x1b[1m--test-syntax\x1b[m\n        Check configuration file and exit.\n    \x1b[1m--list-policies\x1b[m\n        Display the policies of the configuration (JSON) and exit.\n");
     s
 }
 

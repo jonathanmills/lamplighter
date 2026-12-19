@@ -306,6 +306,12 @@ code, .code { font-family: var(--mono); }
 .pe-ln { color: var(--text-3); text-align: right; padding-right: 10px; user-select: none; }
 .pe-txt { padding-right: 10px; }
 .pe-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.pe-configured { min-width: 0; overflow-wrap: anywhere; max-width: 110ch; }
+.pe-configured, .pe-configured + td { vertical-align: top; }
+.panel-body > p > code.cmd { white-space: normal; overflow-wrap: anywhere; }
+.pe-configured summary { cursor: pointer; color: var(--accent); margin-top: 4px; }
+.pe-configured .pe-raw { margin-top: 8px; }
+.pe-block { padding: 8px 12px; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
 .pe-confirm { display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .pe-impact { font-size: 16px; }
 .pe-sample { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }

@@ -19,8 +19,25 @@ status `invalid`. **The default now applies to directories only.**
   have it on purpose.
 - The files' statuses are corrected as scans or changelogs update them.
 
+### New: every policy in the configuration can be listed
+
+`lamplighter -f <config> --list-policies` checks the configuration as
+`--test-syntax` does, then prints every policy in it as JSON: scope,
+rules, action, triggers, limits, and the file and line of each block. It
+runs nothing and does not use the database; database settings are never in
+its output.
+
 ### Web UI
 
+- **Policies written by hand are shown, read-only**, on the Policy editor
+  page ("Defined in configuration files"): what each one does in plain
+  words, whether it deletes data or runs a command, and its configuration
+  with the file and line. Those who may see the editor's policies see them
+  too (the `policy.view` permission: managers, data managers, policy
+  editors, approvers and administrators). Commands and their arguments are
+  shown: keep passwords out of them. The page shows what the files say
+  now; the daemon may still run what it loaded earlier. It needs the
+  Policy editor to be enabled.
 - **The version is shown** next to the name, and links to that version's
   release notes on GitHub. The name and the logo link to the Overview.
 

@@ -19,6 +19,7 @@ import difflib
 import shlex
 import logging
 import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
@@ -33,7 +34,7 @@ from .policyeditor.checker import CoreSyntaxChecker
 from .policyeditor.impact import estimate, load_cells, sample
 from .policyeditor.managed import ManagedDir
 from .db import make_engine
-from .policyeditor import approval
+from .policyeditor import approval, listing
 from .policyeditor.reconcile import (Editor, Identity, NeedsManagement, OverCeiling, SchemaChange, SelfApproval,
                                      parse_doc, schema_errors)
 from sqlalchemy import text
@@ -183,6 +184,33 @@ def list_policies(request: Request, p: Principal = Depends(require(Perm.POLICY_V
                     "summary": summary(d) if d else None, "problems": problems})
     return {"policies": out, "write_enabled": ed.write_enabled,
             "restart_required": bool(rep and rep.restart_required)}
+
+
+# The listing starts the engine: requests close together share one answer.
+CONFIGURED_SECONDS = 10
+_configured_lock = threading.Lock()
+
+
+@router.get("/configured")
+def configured_policies(request: Request, p: Principal = Depends(require(Perm.POLICY_VIEW))) -> dict:
+    """The policies in the site's own configuration files, read-only: as
+    they are on disk now, which may not be what the daemon has loaded."""
+    ed, state = _editor(request), request.app.state
+    with _configured_lock:
+        cached = getattr(state, "configured_policies", None)
+        if cached and time.monotonic() - cached[0] < CONFIGURED_SECONDS:
+            return cached[1]
+        res = ed.checker.list_policies()
+        errors = [{"message": e.message, "file": e.file, "line": e.line} for e in res.errors]
+        if res.listing is None:
+            return {"available": False, "errors": errors}
+        if res.listing.get("format") != 1:
+            return {"available": False, "errors": [{"message": "The engine and the web UI are different versions.",
+                                                    "file": None, "line": None}]}
+        out = {"available": True, "as_of": int(time.time()), "policies": listing.describe(res.listing),
+               "warnings": [w.message for w in res.warnings]}
+        state.configured_policies = (time.monotonic(), out)
+        return out
 
 
 @router.get("/policies/{policy_id}")

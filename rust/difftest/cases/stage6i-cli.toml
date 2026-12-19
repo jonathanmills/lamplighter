@@ -14,6 +14,9 @@ reference = ["{ref}/src/robinhood/lamplighter"]
 candidate = ["{rust}/lamplighter"]
 argv0 = "lamplighter"
 stderr = true
+# --list-policies (1.4.2) is Lamplighter's own
+fixed = "C's help does not have --list-policies, an option of Lamplighter's own"
+fix_ref = { stdout = [["^(        Check configuration file and exit\\.)$", "\\1\n    \u001b[1m--list-policies\u001b[m\n        Display the policies of the configuration (JSON) and exit."]] }
 argsets = [["--help"], ["-h"], ["--version"], ["-V"], ["--hel"], ["--template"], ["-T", "/nonexistent/dir/t.conf"],
            ["--defaults"], ["-D"], ["--templ"],
            ["--test-syntax", "-f", "/nonexistent.conf"],

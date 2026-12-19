@@ -29,6 +29,7 @@ pub mod chglogcfg;
 pub mod cvt;
 pub mod helpers;
 mod lexer;
+pub mod listing;
 pub mod load;
 pub mod logs;
 pub mod modules;

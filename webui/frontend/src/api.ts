@@ -239,6 +239,14 @@ export interface PePolicy extends PeApproval { id: string; revision: number; doc
   errors: PeFieldError[]; text: string | null; summary: string | null;
   history: { revision: number; action: string; at: number; by: string }[] }
 
+/** Policies in the site's own configuration files, read-only. deletes,
+ *  command (it may do anything), acts, or idle (no rule does anything) */
+export interface PeBlock { at: { file: string | null; line: number }; text: string }
+export interface PeConfigured { name: string; at: PeBlock["at"]; summary: string; effect: "deletes" | "command" | "acts" | "idle";
+  blocks: PeBlock[] }
+export type PeConfiguredList = { available: false; errors: PeCheckError[] } |
+  { available: true; as_of: number; policies: PeConfigured[]; warnings: string[] };
+
 export interface PeAmount { entries: number; bytes: number }
 export type PeImpact = { available: false; reason: string } | {
   available: true; run_id: number; as_of: number; total_entries: number;
@@ -316,6 +324,7 @@ export const api = {
   runReport: (id: number) => send<ReportRunSummary>("POST", `/reports/${id}/run`),
   peSchema: () => get<PeSchema>("/policy-editor/schema"),
   pePolicies: () => get<{ policies: PeListItem[]; write_enabled: boolean; restart_required: boolean }>("/policy-editor/policies"),
+  peConfigured: () => get<PeConfiguredList>("/policy-editor/configured"),
   pePolicy: (id: string) => get<PePolicy>(`/policy-editor/policies/${encodeURIComponent(id)}`),
   pePreview: (doc: PeDoc, tier2 = true) => send<PePreview>("POST", "/policy-editor/preview", { doc, tier2 }),
   peCreate: (doc: PeDoc) => peSend("POST", "/policies", { doc }),

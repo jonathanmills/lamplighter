@@ -39,13 +39,22 @@ pub enum SetExpr {
     Inter(Box<SetExpr>, Box<SetExpr>),
 }
 
+/// Where a block starts: the file and line of its opening brace. (Not in
+/// the C parser, which kept a block's last line only; for
+/// `lamplighter --list-policies`.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub file: std::sync::Arc<[u8]>,
+    pub line: u32,
+}
+
 /// One item of a configuration (`generic_item`). `line` is the line the C
 /// parser records: the scanner's line when the item is built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     /// `name [id] { ... }`. A block holding a boolean expression or a set
     /// has that single item as its content.
-    Block { name: Vec<u8>, id: Vec<u8>, content: Vec<Item>, line: u32 },
+    Block { name: Vec<u8>, id: Vec<u8>, content: Vec<Item>, line: u32, start: Place },
     /// `name = value [(args)];`
     Affect { name: Vec<u8>, value: Vec<u8>, args: Option<Vec<Vec<u8>>>, line: u32 },
     BoolExpr { expr: BoolExpr, line: u32 },
@@ -206,7 +215,7 @@ fn dump_items(out: &mut Vec<u8>, items: &[Item], depth: usize) {
     for it in items {
         out.extend(std::iter::repeat(b' ').take(depth * 2));
         match it {
-            Item::Block { name, id, content, line } => {
+            Item::Block { name, id, content, line, .. } => {
                 out.extend_from_slice(format!("BLOCK line={line} name=").as_bytes());
                 esc(out, name);
                 out.extend_from_slice(b" id=");

@@ -29,10 +29,14 @@ checker processes run at once.
 
 The checker is run with an argument list (never a shell), a minimal
 environment, a timeout, and as the (unprivileged) web UI user.
+
+list_policies() runs ``--list-policies`` on the same kind of copy, with an
+empty managed index: the policies the site wrote itself (listing.py).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -60,8 +64,19 @@ class CheckResult:
     available: bool = True     # False: no checker could run (Tier 2 unavailable)
 
 
+@dataclass(frozen=True)
+class ListResult:
+    """The engine's listing of the site's own configuration (its JSON, with
+    the site's paths), or why there is none."""
+    listing: dict | None
+    errors: tuple[CheckError, ...] = ()
+    warnings: tuple[CheckError, ...] = ()
+
+
 class SyntaxChecker(Protocol):
     def validate(self, files: dict[str, str]) -> CheckResult: ...
+
+    def list_policies(self) -> ListResult: ...
 
 
 class CheckerUnavailable(Exception):
@@ -247,12 +262,18 @@ class CoreSyntaxChecker:
     def site_uses_manager(self, manager: str) -> bool | None:
         return site_uses_manager(self.main_config, self.managed_dir, manager)
 
-    def validate(self, files: dict[str, str]) -> CheckResult:
+    def _blocked(self) -> CheckResult | None:
+        """Why the engine cannot be run at all, if it cannot."""
         if not os.access(self.binary, os.X_OK):
             return CheckResult(False, (CheckError(f"syntax checker {self.binary} not found"),),
                                available=False)
         if not os.access(self.main_config, os.R_OK):
             return CheckResult(False, (CheckError(f"cannot read {self.main_config}"),), available=False)
+        return None
+
+    def validate(self, files: dict[str, str]) -> CheckResult:
+        if (blocked := self._blocked()) is not None:
+            return blocked
         if not _RUNS.acquire(timeout=self.timeout):
             return CheckResult(False, (CheckError("the syntax checker is busy; try again"),), available=False)
         try:
@@ -260,42 +281,98 @@ class CoreSyntaxChecker:
         finally:
             _RUNS.release()
 
-    def _run(self, files: dict[str, str]) -> CheckResult:
+    def list_policies(self) -> ListResult:
+        """The policies in the site's own files (not the editor's)."""
+        if (blocked := self._blocked()) is not None:
+            return ListResult(None, blocked.errors)
+        if not _RUNS.acquire(timeout=self.timeout):
+            return ListResult(None, (CheckError("the syntax checker is busy; try again"),))
+        try:
+            with tempfile.TemporaryDirectory(prefix="lamplighter-pe-", dir=self.scratch_parent) as scratch:
+                return self._list(scratch)
+        finally:
+            _RUNS.release()
+
+    def _list(self, scratch: str) -> ListResult:
+        # (a site whose configuration does not include the index yet is
+        # listed too)
+        p, _, originals = self._engine(scratch, {INDEX_NAME: ""}, "--list-policies")
+        if isinstance(p, CheckResult):
+            return ListResult(None, p.errors)
+        # warnings (an unknown parameter) are in what the engine logs
+        found = parse_output((p.stderr if p.returncode == 0 else p.stdout + p.stderr).strip(), p.returncode,
+                             scratch, self.managed_dir, originals)
+        if p.returncode != 0:
+            return ListResult(None, found)
+        try:
+            listing = json.loads(p.stdout)
+        except ValueError:
+            return ListResult(None, (CheckError("unexpected output from the engine's --list-policies"),))
+        _site_paths(listing, scratch, originals)
+        return ListResult(listing, warnings=found)
+
+    def _engine(self, scratch: str, files: dict[str, str], option: str) \
+            -> tuple[subprocess.CompletedProcess | CheckResult, int, dict[str, str]]:
+        """Run the engine with ``option`` on the scratch copy: its result (or
+        why it could not run), the includes of the managed index found, and
+        the copies' original paths."""
         index = os.path.join(self.managed_dir, INDEX_NAME)
+        pdir = Path(scratch, "policies.d")
+        pdir.mkdir()
+        for name, text in files.items():
+            if "/" in name or name.startswith("."):
+                raise ValueError(f"bad managed file name {name!r}")
+            Path(pdir, name).write_text(text, encoding="utf-8")
+        dummy = Path(scratch, "dummy-password")
+        dummy.write_text("x\n", encoding="utf-8")
+        main_copy, found, originals = copy_site_config(
+            self.main_config, scratch, index, str(pdir / INDEX_NAME), str(dummy))
+        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C", **self.extra_env}
+        try:
+            p = subprocess.run([self.binary, "-f", main_copy, option],
+                               cwd=scratch, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=self.timeout, check=False)
+        except subprocess.TimeoutExpired:
+            return (CheckResult(False, (CheckError(f"the syntax checker took longer than {self.timeout:g}s"),),
+                                available=False), found, originals)
+        output = (p.stdout + p.stderr).strip()
+        if p.returncode in (126, 127) or "error while loading shared libraries" in output:
+            # the checker could not even start (missing library, not
+            # executable): that says nothing about the policy
+            return (CheckResult(False, (CheckError(f"the syntax checker cannot run: {output[-300:]}"),),
+                                output, available=False), found, originals)
+        return p, found, originals
+
+    def _run(self, files: dict[str, str]) -> CheckResult:
         with tempfile.TemporaryDirectory(prefix="lamplighter-pe-", dir=self.scratch_parent) as scratch:
-            pdir = Path(scratch, "policies.d")
-            pdir.mkdir()
-            for name, text in files.items():
-                if "/" in name or name.startswith("."):
-                    raise ValueError(f"bad managed file name {name!r}")
-                Path(pdir, name).write_text(text, encoding="utf-8")
-            dummy = Path(scratch, "dummy-password")
-            dummy.write_text("x\n", encoding="utf-8")
-            main_copy, found, originals = copy_site_config(
-                self.main_config, scratch, index, str(pdir / INDEX_NAME), str(dummy))
+            p, found, originals = self._engine(scratch, files, "--test-syntax")
             if found == 0:
+                index = os.path.join(self.managed_dir, INDEX_NAME)
                 return CheckResult(False, (CheckError(
                     f'neither {self.main_config} nor a file it includes has the line %include "{index}": '
                     "add it so the core reads the editor's policies"),), available=False)
-            env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C", **self.extra_env}
-            try:
-                p = subprocess.run([self.binary, "-f", main_copy, "--test-syntax"],
-                                   cwd=scratch, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                   text=True, timeout=self.timeout, check=False)
-            except subprocess.TimeoutExpired:
-                return CheckResult(False, (CheckError(f"the syntax checker took longer than {self.timeout:g}s"),),
-                                   available=False)
+            if isinstance(p, CheckResult):
+                return p
             output = (p.stdout + p.stderr).strip()
-            if p.returncode in (126, 127) or "error while loading shared libraries" in output:
-                # the checker could not even start (missing library, not
-                # executable): that says nothing about the policy
-                return CheckResult(False, (CheckError(f"the syntax checker cannot run: {output[-300:]}"),),
-                                   output, available=False)
             errors = parse_output(output, p.returncode, scratch, self.managed_dir, originals)
             ok = p.returncode == 0 and not errors and "has been read successfully" in output
             if not ok and not errors:
                 errors = (CheckError(f"unexpected checker output (exit {p.returncode})"),)
             return CheckResult(ok, errors, _unscratch(output, scratch, self.managed_dir, originals))
+
+
+def _site_paths(listing, scratch: str, originals: dict[str, str]) -> None:
+    """Every {"file", "line"} of a listing, in place: the site's own path."""
+    if isinstance(listing, list):
+        for x in listing:
+            _site_paths(x, scratch, originals)
+    elif isinstance(listing, dict):
+        at = listing.get("at")
+        if isinstance(at, dict) and isinstance(at.get("file"), str):
+            f = originals.get(at["file"], at["file"])
+            at["file"] = None if f.startswith(scratch) else f
+        for x in listing.values():
+            _site_paths(x, scratch, originals)
 
 
 @dataclass
@@ -305,3 +382,6 @@ class UnavailableChecker:
 
     def validate(self, files: dict[str, str]) -> CheckResult:
         return CheckResult(False, (CheckError(self.reason),), available=False)
+
+    def list_policies(self) -> ListResult:
+        return ListResult(None, (CheckError(self.reason),))

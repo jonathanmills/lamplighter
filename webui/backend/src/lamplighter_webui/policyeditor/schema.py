@@ -386,7 +386,7 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
     PolicyType(
         key="checksum", title="Checksum",
         description="Compute and verify file checksums with lamplighter-cksum.sh. Adds columns to "
-                    "Robinhood's database: it takes effect after a maintenance step (--alter-db).",
+                    "the database: it takes effect after a maintenance step (--alter-db).",
         destructive=False, action="cmd(\"/usr/sbin/lamplighter-cksum.sh '{output}' '{path}'\")",
         scope="type == file", status_manager="checker",
         sort_attrs=("last_check", "last_mod", "size", "none"),
@@ -398,7 +398,7 @@ POLICY_TYPES: dict[str, PolicyType] = {t.key: t for t in (
     PolicyType(
         key="archive", title="Archive (Lustre HSM)",
         description="Copy new and modified files to the HSM archive (lhsm.archive). Needs Lustre HSM, and "
-                    "Robinhood's HSM columns (added by a maintenance step if no HSM policy exists yet).",
+                    "the HSM columns (added by a maintenance step if no HSM policy exists yet).",
         destructive=False, action="lhsm.archive",
         scope="type == file and no_archive != 1 and (status == new or status == modified)",
         status_manager="lhsm(archive)", extra_definition=("status_current = archiving;",),

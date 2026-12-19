@@ -40,6 +40,8 @@ pub struct Loaded {
     pub registry: Registry,
     /// log_config as the C code would hold it (initial value, then Log's)
     pub log_state: LogState,
+    /// the parsed file (LoadOptions::keep_items)
+    pub items: Option<Vec<crate::tree::Item>>,
 }
 
 /// The modules, in rbh_cfg.c's order, with the C module names.
@@ -70,6 +72,8 @@ pub struct LoadOptions {
     /// many bytes, as C's parser did (1023), to compare with C an input
     /// with longer values. The tools never set it.
     pub c_value_cut: Option<usize>,
+    /// keep the parsed file in Loaded::items (`--list-policies`)
+    pub keep_items: bool,
 }
 
 /// Load the named modules, as a tool with these options does.
@@ -142,6 +146,9 @@ pub fn load_with(path: &[u8], wanted: &[&str], opts: &LoadOptions) -> Result<Loa
         if let Err(e) = r {
             return Err(LoadError(cat!(format!("Error {} reading {} configuration:\n", e.rc, cname), e.msg)));
         }
+    }
+    if opts.keep_items {
+        out.items = Some(cfg.items);
     }
     Ok(out)
 }

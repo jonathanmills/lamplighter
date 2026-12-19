@@ -11,7 +11,7 @@
 
 use crate::lexer::{cstr, snprintf, Fatal, Lexer};
 use crate::tables::*;
-use crate::tree::{BoolExpr, Item, Op, SetExpr};
+use crate::tree::{BoolExpr, Item, Op, Place, SetExpr};
 
 /// The grammar's tokens, by name (their symbol numbers come from YYTNAME).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +89,18 @@ enum Sv {
     List(Vec<Item>),
     Item(Item),
     Args(Vec<Vec<u8>>),
+    /// an opening brace: where it is
+    Place(Place),
 }
 
 impl Sv {
+    fn place(self) -> Place {
+        match self {
+            Sv::Place(p) => p,
+            // (every rule that builds a block has a brace here)
+            _ => Place { file: Vec::new().into(), line: 0 },
+        }
+    }
     fn str(self) -> Vec<u8> {
         match self {
             Sv::Str(s) => s,
@@ -263,12 +272,13 @@ fn action(rule: i32, mut rhs: Vec<Sv>, lx: &mut Lexer) -> Sv {
         4 | 8 => Sv::List(Vec::new()),
         // block: IDENTIFIER IDENTIFIER { listitems } | IDENTIFIER { listitems }
         5 | 6 => {
+            let start = take(if rule == 5 { 2 } else { 1 }).place();
             let (name, id, content) = if rule == 5 {
                 (take(0).str(), take(1).str(), take(3).list())
             } else {
                 (take(0).str(), Vec::new(), take(2).list())
             };
-            Sv::Item(Item::Block { name: cstr(&name).to_vec(), id: cstr(&id).to_vec(), content, line })
+            Sv::Item(Item::Block { name: cstr(&name).to_vec(), id: cstr(&id).to_vec(), content, line, start })
         }
         // definition: extended_affect | subblock
         9 | 10 => take(0),
@@ -362,13 +372,14 @@ fn action(rule: i32, mut rhs: Vec<Sv>, lx: &mut Lexer) -> Sv {
             let named = rule == 39 || rule == 40;
             let name = take(0).str();
             let id = if named { take(1).str() } else { Vec::new() };
+            let start = take(if named { 2 } else { 1 }).place();
             let body = take(if named { 3 } else { 2 });
             let content = match body {
                 Sv::List(l) => l,
                 Sv::Item(i) => vec![i],
                 _ => Vec::new(),
             };
-            Sv::Item(Item::Block { name: cstr(&name).to_vec(), id: cstr(&id).to_vec(), content, line })
+            Sv::Item(Item::Block { name: cstr(&name).to_vec(), id: cstr(&id).to_vec(), content, line, start })
         }
         _ => {
             // rules without an action: $$ = $1
@@ -406,7 +417,9 @@ pub fn parse(lx: &mut Lexer) -> Outcome {
                     match lx.next() {
                         Err(f) => return Outcome::Fatal(f),
                         Ok(lexeme) => {
-                            let v = if lexeme.value.is_empty() && !matches!(lexeme.token, Token::Identifier | Token::NonIdentifierValue | Token::EnvVar) {
+                            let v = if matches!(lexeme.token, Token::BeginBlock | Token::BeginSubBlock) {
+                                Sv::Place(Place { file: cstr(&lx.current_file).into(), line: lx.yylineno })
+                            } else if lexeme.value.is_empty() && !matches!(lexeme.token, Token::Identifier | Token::NonIdentifierValue | Token::EnvVar) {
                                 Sv::None
                             } else {
                                 Sv::Str(lexeme.value)

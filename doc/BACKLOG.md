@@ -519,7 +519,7 @@ slot is at least 3:1. Released in 1.3.3 (the maintainer's decision,
 
 ## 14. The 1.4.2 list
 
-Opened 2026-12-18. No code is written yet.
+Opened 2026-12-18. 14a, 14b and 14c are written; the release is not made yet.
 
 ### 14a. Show every policy, read-only (feature)
 
@@ -547,22 +547,22 @@ would break existing configurations (`doc/COMPATIBILITY.md`), make the
 engine depend on the web UI, and shut out sites that keep their
 configuration in Git or Ansible; root could still edit the files.
 
-**Proposed shape:**
-- The engine's own parser lists the policies it finds, includes
-  resolved, in a form the web UI can read (a new option or tool, to
-  design). The web UI never parses the configuration itself.
-- Each policy is marked as made in the editor or defined in
-  configuration files, with its file and line. The second kind cannot be
-  edited there, and is marked as not approved through Lamplighter.
-- A plain-language summary of each ("removes world-write permission from
-  files").
-
-**To settle:**
-- What to leave out: passwords and other secrets never leave the parser.
-- The files say what is configured, not what the daemon has loaded. The
-  page must say so.
-- How the web UI gets the list: its service account may not be able to
-  read all of the configuration.
+**Done (2026-12-19):**
+- `lamplighter --list-policies` (`listing.rs`) loads the configuration as
+  `--test-syntax` does and prints its policies as JSON, each block with its
+  file and line. It reads only the policies' blocks, their status
+  managers' `<module>_config` and the fileclasses: never the database
+  settings.
+- The web UI runs it on the syntax checker's scratch copy, with the
+  editor's own policies left out, and writes the plain-language summaries
+  (`policyeditor/listing.py`, `GET /api/v1/policy-editor/configured`).
+- The Policy editor page shows them under "Defined in configuration
+  files", read-only, as not approved there, and says that the daemon may
+  have loaded an earlier version.
+- Command lines and action parameters are shown to everyone with
+  `policy.view`.
+- **Limits:** it needs the Policy editor enabled, and a configuration the
+  web UI's service account can read (it says which file it cannot).
 
 ### 14b. Modeguard adds setgid to files by default (bug, from Robinhood)
 

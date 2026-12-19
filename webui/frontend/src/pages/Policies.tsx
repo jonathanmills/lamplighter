@@ -38,7 +38,7 @@ export default function Policies() {
       <div className="page-head">
         <div>
           <h1>Fileclasses & policies</h1>
-          <p>What the fileclasses and policies in Robinhood's configuration cover{data ? `, as of the collector run ${ago(now - data.as_of)}` : ""}.</p>
+          <p>What the fileclasses and policies in the configuration cover{data ? `, as of the collector run ${ago(now - data.as_of)}` : ""}.</p>
         </div>
       </div>
 
@@ -62,7 +62,7 @@ export default function Policies() {
           ) : (
             <section className="panel span-7" aria-label="No fileclasses">
               <div className="panel-head"><h2>No fileclasses yet</h2></div>
-              <div className="panel-body"><p className="muted">Fileclasses are defined in Robinhood's configuration
+              <div className="panel-body"><p className="muted">Fileclasses are defined in the configuration
                 (<code>FileClass</code> blocks) and matched when entries are scanned.</p></div>
             </section>
           )}

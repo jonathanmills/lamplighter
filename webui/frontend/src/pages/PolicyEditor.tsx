@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Jonathan Mills
 // The Policy Editor (doc/policy-editor.md): policies kept in the web UI's
 // table and written to their own config files, never to hand-written ones.
-//   /policy-editor               the policies, and the reconcile report
+//   /policy-editor               the policies, those in configuration files
+//                                (read-only), and the reconcile report
 //   /policy-editor/new           step 1: choose a policy type
 //   /policy-editor/new/:type     step 2: configure it (qualified context)
 //   /policy-editor/edit/:id      change or delete a policy
@@ -13,7 +14,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
-  api, ApiError, PeRejected, PeSchemaChange, type PeAttribute, type PeCheck, type PeCondition, type PeDoc, type PeFieldError,
+  api, ApiError, PeRejected, PeSchemaChange, type PeAttribute, type PeBlock, type PeCheck, type PeCondition, type PeConfiguredList, type PeConfigured, type PeDoc, type PeFieldError,
   type Me, type PeFiles, type PeLevel, type PeGroup, type PeImpact, type PeSaved, type PeListItem, type PePolicy, type PePreview, type PeReport, type PeRule,
   type PeSample, type PeSchema, type PeTrigger, type PeType,
 } from "../api";
@@ -99,7 +100,7 @@ export function PolicyEditorList() {
       <div className="page-head">
         <div><h1>Policy editor</h1>
           <p>Policies made here are stored by the web UI and written to their own files in <code>{schema.editor.managed_dir}</code>.
-            Hand-written configuration is never changed.</p></div>
+            Hand-written configuration is shown below, and never changed.</p></div>
         {mayEdit && <div className="actions"><Link className="btn" to="/policy-editor/new">New policy</Link></div>}
       </div>
       <Banners writeEnabled={list.write_enabled} restart={list.restart_required} fsName={schema.editor.fs_name} />
@@ -128,7 +129,7 @@ export function PolicyEditorList() {
                           <span className="badge-dot pe-warn-dot" aria-hidden="true">?</span>awaiting approval
                           {p.approved_revision ? ` · rev. ${p.approved_revision} in force` : " · not in force"}</span>
                     : p.changes_schema && p.enabled && p.schema !== "ready"
-                      ? <span className="status bad pe-pending" title="Its columns are not in Robinhood's database yet">
+                      ? <span className="status bad pe-pending" title="Its columns are not in the database yet">
                           <span className="badge-dot pe-warn-dot" aria-hidden="true">⚙</span>{p.schema === "staged"
                             ? "schema change staged: run --alter-db" : p.schema === "pending" ? "needs a schema change" : "schema unknown"}</span>
                     : p.enabled ? <span className="status ok"><span className="badge-dot" aria-hidden="true">✓</span>enabled</span>
@@ -139,6 +140,8 @@ export function PolicyEditorList() {
             </table>)}
         </div>
       </section>
+
+      <ConfiguredPolicies />
 
       <section className="panel" aria-label="Reconcile">
         <div className="panel-head">
@@ -164,6 +167,65 @@ export function PolicyEditorList() {
         </div>
       </section>
     </>
+  );
+}
+
+// ---- policies in the site's own configuration files (read-only) ------------
+
+const EFFECT: Record<PeConfigured["effect"], ReactNode> = {
+  deletes: <span className="status bad" title="Deletes data"><span className="badge-dot" aria-hidden="true">!</span>destructive</span>,
+  command: <span className="status bad pe-pending" title="What it does depends on the command">
+    <span className="badge-dot pe-warn-dot" aria-hidden="true">?</span>runs a command</span>,
+  acts: <span className="chip">deletes nothing</span>,
+  idle: <span className="muted">does nothing</span>,
+};
+
+const where = (at: PeBlock["at"]) => `${at.file ?? "(unknown file)"}:${at.line}`;
+
+function ConfiguredPolicies() {
+  const [list, setList] = useState<PeConfiguredList | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api.peConfigured().then(setList).catch((e) => setErr(String(e.message ?? e))); }, []);
+  const n = list?.available ? list.policies.length : 0;
+  return (
+    <section className="panel" aria-label="Policies defined in configuration files">
+      <div className="panel-head"><h2>Defined in configuration files</h2>
+        <span className="meta">{list?.available ? `${n} polic${n === 1 ? "y" : "ies"} · read-only` : "read-only"}</span></div>
+      <div className="panel-body">
+        <p className="muted" style={{ marginBottom: 10 }}>Written by an administrator, outside this page: nobody approved them here, and they
+          are changed only in their files. This is what the files say now; the daemon may still run what it loaded earlier.</p>
+        {err ? <p className="error-line">{err}</p>
+          : !list ? <p className="muted">Reading the configuration…</p>
+          : !list.available ? (
+            <div><p className="error-line">The configuration could not be read, so its policies are not shown.</p>
+              <ul className="pe-list">{list.errors.map((e, i) =>
+                <li key={i}>{e.message}{e.file && <> (<code>{e.file}{e.line ? `:${e.line}` : ""}</code>)</>}</li>)}</ul></div>)
+          : !n ? <p className="muted">No policy is defined in the configuration files.</p> : (
+            <div style={{ overflowX: "auto" }}>
+              <table className="data-table pe-table">
+                <thead><tr><th>Policy</th><th>Effect</th></tr></thead>
+                <tbody>{list.policies.map((p) => (
+                  <tr key={p.name}>
+                    <td className="pe-wrap pe-configured">
+                      <code>{p.name}</code><span className="muted"> · {where(p.at)}</span>
+                      <div className="muted pe-small">{p.summary}</div>
+                      <details className="pe-small"><summary>Show its configuration</summary>
+                        {p.blocks.map((b, i) => (
+                          <div key={i} className="pe-raw">
+                            <div className="pe-raw-head"><span className="muted">{where(b.at)}</span></div>
+                            <pre className="pe-code pe-block">{b.text}</pre>
+                          </div>))}
+                      </details>
+                    </td>
+                    <td>{EFFECT[p.effect]}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>)}
+        {list?.available && list.warnings.length > 0 && (
+          <div className="note pe-warn pe-small" style={{ marginTop: 10 }}>The engine warns about the configuration:
+            <ul className="pe-list">{list.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>)}
+      </div>
+    </section>
   );
 }
 
@@ -197,7 +259,7 @@ function ReconcileReport({ report }: { report: PeReport }) {
             <li key={id}><Link to={`/policy-editor/edit/${id}`}><code>{id}</code></Link>: {why.join("; ")}</li>)}</ul></div>)}
       {report.protected.length > 0 && (
         <p className="note pe-warn pe-small">Kept in place: {report.protected.map((n) => <code key={n}> {n}</code>)}. Each defines columns in
-          Robinhood's database; removing it is a schema change (delete the policy, confirming it, during maintenance).</p>)}
+          the database; removing it is a schema change (delete the policy, confirming it, during maintenance).</p>)}
       {report.pruned.length > 0 && (
         <p className="muted pe-small">History: {report.pruned.length} old cop{report.pruned.length === 1 ? "y" : "ies"} past
           retention {report.mode === "report" ? "would be" : "were"} deleted (the stored history keeps their text).</p>)}
@@ -429,7 +491,7 @@ export function PolicyEditorForm() {
           deleting it takes effect at once.</p>)}
       {ptype.changes_schema && (stored
         ? <SchemaPanel p={stored} onChange={() => api.pePolicy(stored.id).then(setStored).catch(() => {})} />
-        : <p className="note pe-warn">This type adds columns to Robinhood's database. Once saved, it is written only after an operator
+        : <p className="note pe-warn">This type adds columns to the database. Once saved, it is written only after an operator
             stages the schema change for a maintenance window and runs <code>lamplighter --alter-db</code>: the daemon will not start
             with it before then.</p>)}
       {stored?.pending_approval && <ApprovalPanel p={stored} onApproved={(files) => {
@@ -783,10 +845,10 @@ function SchemaPanel({ p, onChange }: { p: PePolicy; onChange: () => void }) {
       .catch((e) => setMsg({ ok: false, text: String(e.message ?? e) }));
   };
   const text: Record<string, string> = {
-    ready: "Its columns are in Robinhood's database: the policy is written like any other. Disabling it keeps its definition (and the columns); deleting it, or changing its type, drops them and is a maintenance step.",
-    pending: "Its columns are not in Robinhood's database yet, so it is not written: the daemon would not start with it. Stage the schema change for a maintenance window, then run the steps below.",
+    ready: "Its columns are in the database: the policy is written like any other. Disabling it keeps its definition (and the columns); deleting it, or changing its type, drops them and is a maintenance step.",
+    pending: "Its columns are not in the database yet, so it is not written: the daemon would not start with it. Stage the schema change for a maintenance window, then run the steps below.",
     staged: "Staged: its file is written, but its columns do not exist yet. Run the steps below before the daemon next starts (it will refuse to start until then).",
-    unknown: "Robinhood's database schema cannot be read just now.",
+    unknown: "The database schema cannot be read just now.",
   };
   return (
     <section className={"panel" + (p.schema === "ready" ? "" : " pe-approval")} aria-label="Schema change">

@@ -173,6 +173,13 @@ Display default configuration values.
 .B
 \fB--test-syntax\fP
 Check configuration file and exit.
+.TP
+.B
+\fB--list-policies\fP
+Check the configuration file like \fB--test-syntax\fP, display every policy it
+defines (scope, rules, action, triggers, limits, and the file and line of each)
+as JSON on the standard output, and exit. Nothing is run, and the database is
+not used.
 .SH LOG OPTIONS
 
 .TP

@@ -465,7 +465,7 @@ class Editor:
         if columns is None or self.has_columns(prefix, columns) or (on_disk and self.has_columns(on_disk, columns)):
             raise SchemaChange(
                 f"{'deleting' if new is None else 'changing the type of'} {old.id} drops its columns from "
-                "Robinhood's database: the daemon will not start until 'lamplighter --alter-db' has run. "
+                "the database: the daemon will not start until 'lamplighter --alter-db' has run. "
                 "Disable it instead, or confirm the schema change for a maintenance window")
 
     def _manager_still_used(self, manager: str, policy_id: str) -> bool:
@@ -501,7 +501,7 @@ class Editor:
                 raise Conflict(f"{doc.policy_type.title} policies change no schema")
             columns = self._columns(fresh=True)
             if columns is None:
-                raise Conflict("Robinhood's database schema cannot be read just now; try again")
+                raise Conflict("The database schema cannot be read just now; try again")
             if staged and self.schema_ready(doc, columns):
                 raise Conflict("its columns exist already: nothing to stage")
             self.repo.set_schema_staged(policy_id, staged)
@@ -647,7 +647,7 @@ class Editor:
             schema_files = {n for n, t in files.items() if _status_manager_of(t)}
             if columns is None and (schema_files or any(d.policy_type.changes_schema for d in good)):
                 rep.status = "schema-unknown"
-                rep.message = ("Robinhood's database schema cannot be read, and a policy changes it: "
+                rep.message = ("The database schema cannot be read, and a policy changes it: "
                                "nothing is written")
                 return rep
             columns = columns or set()

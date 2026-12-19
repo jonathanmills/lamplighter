@@ -40,6 +40,8 @@ const FORCE_USER_MIGR: i32 = 275;
 const FORCE_GROUP_MIGR: i32 = 276;
 const FORCE_CLASS_MIGR: i32 = 277;
 const MIGR_ONE_FILE: i32 = 278;
+// (Lamplighter's own)
+const LIST_POLICIES: i32 = 279;
 
 // getopt's state (glibc's globals, which the libc crate does not declare)
 extern "C" {
@@ -70,7 +72,7 @@ fn option_tab() -> Vec<(&'static str, i32, i32)> {
         ("alter-db", NO_ARG, ALTER_DB), ("alterdb", NO_ARG, ALTER_DB),
         ("force-all", NO_ARG, FORCE_ALL), ("forceall", NO_ARG, FORCE_ALL),
         ("config-file", REQ_ARG, c('f')), ("template", OPT_ARG, c('T')), ("defaults", NO_ARG, c('D')),
-        ("test-syntax", NO_ARG, TEST_SYNTAX),
+        ("test-syntax", NO_ARG, TEST_SYNTAX), ("list-policies", NO_ARG, LIST_POLICIES),
         ("log-file", REQ_ARG, c('L')), ("log-level", REQ_ARG, c('l')),
         ("help", NO_ARG, c('h')), ("version", NO_ARG, c('V')), ("pid-file", REQ_ARG, c('p')),
         ("partial-scan", REQ_ARG, PARTIAL_SCAN),
@@ -104,6 +106,7 @@ pub struct Opts {
     pub write_defaults: bool,
     pub pid_file: Option<Vec<u8>>,
     pub test_syntax: bool,
+    pub list_policies: bool,
     pub partial_scan: Option<Vec<u8>>,
     pub policy_string: Vec<u8>,
     pub target_string: Vec<u8>,
@@ -295,6 +298,7 @@ pub fn parse(args: &[Vec<u8>], bin: &str, parse_target_usage: impl Fn(&[u8]) -> 
                 o.write_template = true;
             }
             TEST_SYNTAX => o.test_syntax = true,
+            LIST_POLICIES => o.list_policies = true,
             0x44 /* D */ => o.write_defaults = true,
             0x4c /* L */ => o.forced_log = optarg,
             0x6c /* l */ => {
