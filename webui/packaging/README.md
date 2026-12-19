@@ -19,6 +19,8 @@ No PHP, no Node.js and no compiler is needed on the server. The PHP GUI (`robinh
 
 ## Building the RPM
 
+Use the same version as the engine's packages (`lamplighter-*`), and upgrade them together: different versions side by side are not supported or tested.
+
 On any Rocky Linux / RHEL 9 build host (x86-64 or ARM), from a git clone:
 
 ```sh

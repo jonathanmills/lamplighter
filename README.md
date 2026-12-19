@@ -221,6 +221,8 @@ The design for everything web-related is in [doc/webui-design.md](doc/webui-desi
 
 You build RPMs from a git clone (for 1.4.1, check out the tag `v1.4.1`). Any Rocky Linux or RHEL 9 host can be the build host, x86-64 or ARM. You get a source RPM (SRPM), and `rpmbuild --rebuild` turns it into RPMs for the build host's architecture.
 
+**Use one version for everything.** Each release has two source RPMs, `lamplighter` (the engine) and `lamplighter-webui` (the web UI). Build both from the same release, and upgrade them together. Running different versions side by side is not supported or tested.
+
 ### The engine
 
 ```sh
@@ -271,7 +273,7 @@ See [webui/devenv/README.md](webui/devenv/README.md).
 
 | Path | Contents |
 |---|---|
-| `src/` | The Robinhood engine, daemon and command-line tools (C) |
+| `rust/` | The engine, daemon and command-line tools (Rust, translated from Robinhood's C) |
 | `webui/backend/` | Web UI back end and collector (Python, FastAPI) |
 | `webui/frontend/` | Web UI front end (React, TypeScript) |
 | `webui/checkmk/` | Checkmk 2.5 plugin |

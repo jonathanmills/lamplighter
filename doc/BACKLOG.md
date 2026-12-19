@@ -7,13 +7,21 @@ questions to settle first, and how it fits the project's standing rules
 (`CLAUDE.md`, `doc/COMPATIBILITY.md`). The order is the order the ideas
 were proposed, not a priority.
 
-## Where things stand (updated 2026-12-13)
+## Where things stand (updated 2026-12-18)
 
 Start here to pick the work up again.
 
 **Current release: 1.4.1 (2026-12-13)**: web UI tweaks. The Triage
 page is now Activity (URL, API, permission and report sources), without
 "Robinhood" in its panels, and the Solar theme is calmer.
+
+**Planned for 1.4.2** (list opened 2026-12-18, no code written yet): a
+read-only view of the policies defined in configuration files,
+modeguard no longer adding setgid to files by default, a version label
+linked to its release, and the one-version rule in the documentation
+(item 14).
+**Planned for 1.5.0:** modeguard in the Policy editor, one policy with
+many rules, and its symlink fix (item 15).
 
 1.4.0 (2026-12-10): Lamplighter is written in Rust.
 The daemon, `lamplighter-diff`, `-undelete`, `-rebind` and `lhsmtool_cmd`
@@ -508,3 +516,168 @@ point. The categorical palette passes the lightness, chroma, adjacent CVD
 (>= 9.0) and normal-vision (>= 18.7) checks against the panel, and every
 slot is at least 3:1. Released in 1.3.3 (the maintainer's decision,
 2026-12-08), not held for 1.4.0.
+
+## 14. The 1.4.2 list
+
+Opened 2026-12-18. No code is written yet.
+
+### 14a. Show every policy, read-only (feature)
+
+**Why:** full disclosure. People whose data a policy acts on should be
+able to see that it exists. Today the Policy editor page lists only the
+policies made in it. Fileclasses & policies shows entry counts for a
+hand-written policy that has a status column (modeguard, for example),
+but not its rules, triggers or action; a hand-written policy without one
+(a plain purge) appears nowhere.
+
+**Decided (the maintainer's, 2026-12-18):** start with a read-only view
+of the policies that exist in configuration files, outside the web UI.
+
+**Not chosen:** requiring every policy to be created in the web UI. It
+would break existing configurations (`doc/COMPATIBILITY.md`), make the
+engine depend on the web UI, and shut out sites that keep their
+configuration in Git or Ansible; root could still edit the files.
+
+**Proposed shape:**
+- The engine's own parser lists the policies it finds, includes
+  resolved, in a form the web UI can read (a new option or tool, to
+  design). The web UI never parses the configuration itself.
+- Each policy is marked as made in the editor or defined in
+  configuration files, with its file and line. The second kind cannot be
+  edited there, and is marked as not approved through Lamplighter.
+- A plain-language summary of each ("removes world-write permission from
+  files").
+
+**To settle:**
+- Who sees what. Suggested: the summary for every logged-in user; full
+  rules, paths and commands only with a tighter permission, since they
+  can be sensitive. Passwords and other secrets never leave the parser.
+- The files say what is configured, not what the daemon has loaded. The
+  page must say so.
+- How the web UI gets the list: its service account may not be able to
+  read all of the configuration.
+
+### 14b. Modeguard adds setgid to files by default (bug, from Robinhood)
+
+`set_mask` defaults to `2000` (setgid) when `modeguard_config` does not
+give it (`DEFAULT_SET_MASK` in Robinhood's `modeguard.c`, copied in the
+Rust engine). The default was meant for directories, but applies to
+whatever the policy's scope covers. With only `clear_mask = "0002"`, on
+files:
+- 0666 becomes 2664, not 0664, and a 0777 executable becomes 2775: it
+  then runs with its group's privileges;
+- every file without setgid has the status `invalid`, so a rule on
+  `modeguard.status != ok` selects nearly all of them.
+
+**Workaround, for Robinhood v3 too:** always write both masks, with
+`set_mask = "0000"` for files. "Fixing invalid mode" lines in the log
+give each entry's old and new mode. Do not remove setgid from every file
+to repair the damage: some have it legitimately.
+
+**Proposed fix:** the implicit setgid applies to directories only; an
+explicit `set_mask` works as before. The status and the action must
+follow the same rule (`status.rs`, `actions.rs`, `smcfg.rs`). It departs
+from C, so list it in `doc/RUST-PLAN.md` ("C bugs fixed") and the release
+notes, with tests for files, directories and an explicit mask. Say in the
+modeguard template that both masks should be written.
+
+### 14c. A version label linked to its release (feature)
+
+**Why:** the web UI does not show which version is running, and the name
+at the top left is not a link. A co-worker of the maintainer suggested
+linking the name to the release on GitHub.
+
+**Decided (the maintainer's, 2026-12-18):**
+- A small version label ("v1.4.1") links to that version's release page,
+  `https://github.com/jonathanmills/lamplighter/releases/tag/v<version>`,
+  in a new tab.
+- The name and logo link to the Overview page, as people expect of a
+  logo.
+
+**Details:**
+- The label goes next to the name or at the bottom of the sidebar (to
+  choose when building; check phone width and all four themes).
+- It shows the web UI's version (`__version__`). The engine is a separate
+  package and can differ; showing its version too is a later idea.
+- A development build, which has no release page, shows plain text.
+- Only after login: the login page does not show the version.
+- The user's browser opens the link; the server never contacts GitHub, so
+  it works on servers without internet access.
+
+### 14d. One version for everything (documentation)
+
+**Decided (the maintainer's, 2026-12-18):** the engine and the web UI are
+built from the same release and upgraded together. Mismatched versions
+are not supported or tested, and nothing is built to allow for them.
+
+- Done 2026-12-18: said in `README.md` and `webui/packaging/README.md`;
+  the README's repository layout lists `rust/`, not `src/`.
+- To do: say it in the upgrade instructions of the 1.4.2 release notes.
+
+### Later, not in 1.4.2 unless decided
+
+- **Modeguard in the Policy editor:** planned for 1.5.0 (item 15).
+- **A strict setting** (an idea, off by default): refuse destructive
+  policies defined outside the editor, for sites that want every one
+  approved.
+
+## 15. Modeguard in the Policy editor (planned for 1.5.0)
+
+Asked for by the maintainer, 2026-12-18. Nothing is built yet.
+
+**Why:** sites want to keep modes in order in many places at once. For
+example: every `~/.ssh` directory 0700, ssh private keys 0600, home
+directories held to a mode the site chooses, and no world-writable files.
+
+**Decided (the maintainer's, 2026-12-18):**
+- One modeguard policy per filesystem, with many rules, shown as such in
+  the web UI.
+- The symlink fix (below) ships in 1.5.0, with this.
+
+**Proposed design:**
+- **Each rule has its own mode.** Today all modeguard policies share the
+  masks of one `modeguard_config` block, and each policy adds its own
+  status column. One policy with many rules needs one column and one
+  maintenance step (`--alter-db`), and adding a rule needs neither. Rules
+  already take `action_params`, which could carry the mode. The engine
+  work: the status, not only the action, must use the mode of the rule
+  that matches the entry.
+- **Rules are ordered, and the first match decides.** The page lets
+  people reorder them, and warns when an earlier rule hides a later one.
+- **"At most" or "exactly".** "At most 0711" only removes permissions, so
+  a user who chose 0700 keeps it, and a 0400 key is left alone. It is the
+  default. "Exactly" can open up what a user closed, so it needs an extra
+  confirmation.
+- **The site chooses the modes.** The editor suggests none for home
+  directories, says in words what a mode means (0711: others can pass
+  through but not list), and never offers setuid.
+- **Entries out of line, per rule:** counted by the collector, never on a
+  request.
+- **Approval:** suggested, a second person, although it deletes nothing:
+  a wrong mode can lock users out or expose data.
+
+**Compatibility:** "only one" is the editor's rule, not the engine's:
+hand-written configurations with several modeguard policies keep working,
+and a rule without its own mode uses `modeguard_config`. If a
+hand-written modeguard exists, the editor shows it read-only (item 14a)
+and does not create a second; its rules can be imported, and the admin
+removes the hand-written one.
+
+**The symlink fix (from Robinhood; found by reading the code, not
+tested):** `modeguard.enforce_mode` calls `chmod(2)` as root on the
+entry's path, and `chmod` follows symbolic links. A user who replaces the
+entry, or a directory above it, with a link between the scan and the
+policy run could have root change the mode of another file. First check
+whether an earlier step of the policy run already catches some of this.
+The fix: open the entry without following links, check that it is the
+entry in the database (as the delete actions do), change the mode of what
+was opened, and skip and log anything else. List it in
+`doc/RUST-PLAN.md` ("C bugs fixed"), with tests that swap the entry and a
+parent directory. Rules on home directories must not ship without it.
+
+**Limits to state in the UI:**
+- Lamplighter sees metadata only: private keys are found by name
+  (`id_*`, not `*.pub`), so a key with another name is missed, unless a
+  rule covers everything in `.ssh` but known public files.
+- It corrects, it does not prevent: soon after the change with
+  changelogs, otherwise after the next scan.
