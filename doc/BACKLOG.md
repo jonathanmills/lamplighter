@@ -523,15 +523,24 @@ Opened 2026-12-18. No code is written yet.
 
 ### 14a. Show every policy, read-only (feature)
 
-**Why:** full disclosure. People whose data a policy acts on should be
-able to see that it exists. Today the Policy editor page lists only the
-policies made in it. Fileclasses & policies shows entry counts for a
+**Why:** full disclosure to the people who oversee the filesystem: every
+policy in its configuration, not only the editor's. Today the Policy
+editor page lists only the policies made in it. Fileclasses & policies shows entry counts for a
 hand-written policy that has a status column (modeguard, for example),
 but not its rules, triggers or action; a hand-written policy without one
 (a plain purge) appears nowhere.
 
 **Decided (the maintainer's, 2026-12-18):** start with a read-only view
 of the policies that exist in configuration files, outside the web UI.
+
+**Who sees it (the maintainer's, 2026-12-18):** the access control model
+does not change. The view needs the existing `policy.view` permission, so
+`manager` is the role for seeing every policy read-only, and `user` and
+`viewer` see none of them, not even a summary. The other roles that hold
+`policy.view` (`data-manager`, `policy-editor`, the approvers, `admin`)
+see it too. Policies made in the editor are still edited with
+`policy.edit` (the `policy-editor` role, for example); those in
+configuration files are read-only for everyone.
 
 **Not chosen:** requiring every policy to be created in the web UI. It
 would break existing configurations (`doc/COMPATIBILITY.md`), make the
@@ -549,9 +558,7 @@ configuration in Git or Ansible; root could still edit the files.
   files").
 
 **To settle:**
-- Who sees what. Suggested: the summary for every logged-in user; full
-  rules, paths and commands only with a tighter permission, since they
-  can be sensitive. Passwords and other secrets never leave the parser.
+- What to leave out: passwords and other secrets never leave the parser.
 - The files say what is configured, not what the daemon has loaded. The
   page must say so.
 - How the web UI gets the list: its service account may not be able to
@@ -574,8 +581,10 @@ files:
 give each entry's old and new mode. Do not remove setgid from every file
 to repair the damage: some have it legitimately.
 
-**Proposed fix:** the implicit setgid applies to directories only; an
-explicit `set_mask` works as before. The status and the action must
+**Decided fix (the maintainer's, 2026-12-18):** the implicit setgid
+applies to directories only; an explicit `set_mask` works as before
+(`"2000"` gives the old behaviour). Lamplighter goes its own way where
+Robinhood's behaviour is wrong; `doc/COMPATIBILITY.md` still holds. The status and the action must
 follow the same rule (`status.rs`, `actions.rs`, `smcfg.rs`). It departs
 from C, so list it in `doc/RUST-PLAN.md` ("C bugs fixed") and the release
 notes, with tests for files, directories and an explicit mask. Say in the
